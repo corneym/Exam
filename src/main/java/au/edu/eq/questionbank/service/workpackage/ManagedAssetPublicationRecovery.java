@@ -41,21 +41,22 @@ public final class ManagedAssetPublicationRecovery {
 
 	static void recoverPending(ApplicationConfig config, ManagedAssetPublicationLock lock)
 			throws IOException, SQLException {
-		recoverPending(config, lock, true, null);
+		recoverPending(config, lock, true, true, null);
 	}
 
 	static void recoverPendingForDisposal(ApplicationConfig config, ManagedAssetPublicationLock lock)
 			throws IOException, SQLException {
-		recoverPending(config, lock, false, null);
+		recoverPending(config, lock, false, false, null);
 	}
 
 	static void recoverPendingForDisposal(ApplicationConfig config, ManagedAssetPublicationLock lock, UUID assignmentId)
 			throws IOException, SQLException {
-		recoverPending(config, lock, true, Objects.requireNonNull(assignmentId, "assignmentId"));
+		recoverPending(config, lock, false, true, Objects.requireNonNull(assignmentId, "assignmentId"));
 	}
 
 	private static void recoverPending(ApplicationConfig config, ManagedAssetPublicationLock lock,
-			boolean requireNoPlannedDisposal, UUID allowedPlannedAssignmentId) throws IOException, SQLException {
+			boolean recoverPlannedDisposals, boolean requireNoPlannedDisposal, UUID allowedPlannedAssignmentId)
+			throws IOException, SQLException {
 		lock.requireHeld(config.dataRoot());
 		new ContributionPublicationJournal(new SqliteDatabase(config.databasePath()),
 				new ManagedDataLayout(config.dataRoot())).recoverPending(lock);
@@ -74,6 +75,9 @@ public final class ManagedAssetPublicationRecovery {
 					recoverEntry(config, lock, name, entry);
 				}
 			}
+		}
+		if (recoverPlannedDisposals) {
+			disposalRecovery.recoverPlanned(lock);
 		}
 		if (requireNoPlannedDisposal) {
 			disposalRecovery.requireNoPlanned(lock, allowedPlannedAssignmentId);

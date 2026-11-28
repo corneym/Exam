@@ -241,15 +241,21 @@ class ContributorAssignmentCorpusDisposalServiceTest {
 		Path question = fixture.config().dataRoot().resolve(WorkAssignmentArchiveFixture.QUESTION_PATH);
 		Files.writeString(question, "changed after planning");
 		assertThrows(IOException.class, () -> fixture.service().releaseSubmitted(fixture.assignmentId()));
+		assertThrows(IOException.class, () -> ManagedAssetPublicationRecovery.recoverPending(fixture.config()));
 		assertEquals("PLANNED", scalar(fixture.database(), "SELECT state FROM corpus_disposal_operations"));
+		assertEquals(ContributionExportOutcomeInspector.State.PUBLISHED_DATABASE_DISPOSAL_REQUIRED,
+				new ContributionExportOutcomeInspector(fixture.database(),
+						new ManagedDataLayout(fixture.config().dataRoot()))
+						.inspect(fixture.assignmentId(), directory.resolve("missing-contribution.examwork")).state());
 		assertEquals(1, count(fixture.database(), "SELECT COUNT(*) FROM exams"));
 		assertEquals(0, count(fixture.database(), "SELECT COUNT(*) FROM portable_entity_cache_evictions"));
 		Files.write(question, WorkAssignmentArchiveFixture.QUESTION_BYTES);
-		assertEquals(State.VERIFIED, fixture.service().releaseSubmitted(fixture.assignmentId()).state());
+		ManagedAssetPublicationRecovery.recoverPending(fixture.config());
+		assertEquals("VERIFIED", scalar(fixture.database(), "SELECT state FROM corpus_disposal_operations"));
 	}
 
 	@Test
-	void plannedDisposalBlocksOrdinaryRecoveryButExactServiceRetryCompletes() throws Exception {
+	void plannedDisposalResumesThroughApplicationRecovery() throws Exception {
 		Fixture fixture = fixture("planned-startup-blocker");
 		var planOnly = new ContributorAssignmentCorpusDisposalService(fixture.database(),
 				new ManagedDataLayout(fixture.config().dataRoot()), point -> {
@@ -258,11 +264,11 @@ class ContributorAssignmentCorpusDisposalServiceTest {
 					}
 				});
 		assertThrows(IOException.class, () -> planOnly.releaseSubmitted(fixture.assignmentId()));
-		assertThrows(IOException.class, () -> ManagedAssetPublicationRecovery.recoverPending(fixture.config()));
 		assertEquals("PLANNED", scalar(fixture.database(), "SELECT state FROM corpus_disposal_operations"));
 		assertEquals(1, count(fixture.database(), "SELECT COUNT(*) FROM contributor_assignment_sessions"));
 		assertEquals(1, count(fixture.database(), "SELECT COUNT(*) FROM exams"));
-		assertEquals(State.VERIFIED, fixture.service().releaseSubmitted(fixture.assignmentId()).state());
+		ManagedAssetPublicationRecovery.recoverPending(fixture.config());
+		assertEquals("VERIFIED", scalar(fixture.database(), "SELECT state FROM corpus_disposal_operations"));
 		assertEquals(0, count(fixture.database(), "SELECT COUNT(*) FROM contributor_assignment_sessions"));
 		assertEquals(0, count(fixture.database(), "SELECT COUNT(*) FROM exams"));
 	}
@@ -273,6 +279,10 @@ class ContributorAssignmentCorpusDisposalServiceTest {
 		Path question = fixture.config().dataRoot().resolve(WorkAssignmentArchiveFixture.QUESTION_PATH);
 		Path answer = fixture.config().dataRoot().resolve(WorkAssignmentArchiveFixture.ANSWER_PATH);
 		stopAfterDatabaseRelease(fixture);
+		var inspector = new ContributionExportOutcomeInspector(fixture.database(),
+				new ManagedDataLayout(fixture.config().dataRoot()));
+		assertEquals(ContributionExportOutcomeInspector.State.PUBLISHED_MANAGED_FILE_CLEANUP_REQUIRED,
+				inspector.inspect(fixture.assignmentId(), directory.resolve("missing-contribution.examwork")).state());
 		var interruptedRecovery = new ContributorAssignmentCorpusDisposalRecovery(fixture.config(), point -> {
 			if (point == ContributorAssignmentCorpusDisposalRecovery.FaultPoint.AFTER_ASSET_DELETE) {
 				throw new IOException("simulated interruption after exact file deletion");
@@ -285,6 +295,8 @@ class ContributorAssignmentCorpusDisposalServiceTest {
 		assertEquals(1, (Files.exists(question) ? 1 : 0) + (Files.exists(answer) ? 1 : 0));
 		ManagedAssetPublicationRecovery.recoverPending(fixture.config());
 		assertEquals("VERIFIED", scalar(fixture.database(), "SELECT state FROM corpus_disposal_operations"));
+		assertEquals(ContributionExportOutcomeInspector.State.COMPLETED,
+				inspector.inspect(fixture.assignmentId(), directory.resolve("missing-contribution.examwork")).state());
 		assertFalse(Files.exists(question));
 		assertFalse(Files.exists(answer));
 		fixture.database().verifySchema();

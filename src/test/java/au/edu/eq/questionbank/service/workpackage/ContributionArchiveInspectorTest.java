@@ -3666,6 +3666,10 @@ class ContributionArchiveInspectorTest {
 		Fixture fixture = fixture();
 		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PREPARED,
 				"prepared-recovery.examwork");
+		assertEquals(ContributionExportOutcomeInspector.State.PUBLICATION_FAILED,
+				new ContributionExportOutcomeInspector(fixture.contributor(),
+						new ManagedDataLayout(fixture.contributorRoot()))
+						.inspect(fixture.assignmentId(), pending.destination()).state());
 		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
 			pending.journal().recoverPending(lock);
 		}
@@ -3686,14 +3690,23 @@ class ContributionArchiveInspectorTest {
 		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
 				"exact-recovery.examwork");
 		Files.copy(pending.staging(), pending.destination());
+		var inspector = new ContributionExportOutcomeInspector(fixture.contributor(),
+				new ManagedDataLayout(fixture.contributorRoot()));
+		var unresolved = inspector.inspect(fixture.assignmentId(), pending.destination());
+		assertEquals(ContributionExportOutcomeInspector.State.PUBLICATION_UNCERTAIN, unresolved.state());
+		assertEquals(pending.destination().toAbsolutePath().normalize(), unresolved.archivePath().orElseThrow());
 		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			pending.journal().recoverPending(lock);
+			ManagedAssetPublicationRecovery.recoverPending(ApplicationConfig.fromDataRoot(fixture.contributorRoot()),
+					lock);
 		}
 		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
 		assertFalse(Files.exists(pending.staging()));
 		assertTrue(Files.exists(pending.destination()));
+		assertEquals(ContributionExportOutcomeInspector.State.COMPLETED,
+				inspector.inspect(fixture.assignmentId(), pending.destination()).state());
 		assertEquals(pending.manifest().packageId(), new SqliteContributionReturnLedger(fixture.contributor())
 				.findLatest(fixture.assignmentId()).orElseThrow().packageId());
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
 		assertThrows(IllegalStateException.class,
 				() -> new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
 						.export(fixture.assignmentId(), directory.resolve("duplicate-after-recovery.examwork")));
@@ -3708,15 +3721,14 @@ class ContributionArchiveInspectorTest {
 				"published-state-recovery.examwork");
 		Files.copy(pending.staging(), pending.destination());
 		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			pending.journal().recoverPending(lock);
+			ManagedAssetPublicationRecovery.recoverPending(ApplicationConfig.fromDataRoot(fixture.contributorRoot()),
+					lock);
 		}
 		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
 		assertFalse(Files.exists(pending.staging()));
 		assertEquals(pending.manifest().packageId(), new SqliteContributionReturnLedger(fixture.contributor())
 				.findLatest(fixture.assignmentId()).orElseThrow().packageId());
-		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED,
-				new SqliteContributorAssignmentVisibilityRepository(fixture.contributor()).find(fixture.assignmentId())
-						.orElseThrow());
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
 		fixture.contributor().verifySchema();
 		fixture.contributor().verifyIntegrity();
 	}

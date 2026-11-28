@@ -265,6 +265,12 @@ final class ContributionPublicationJournal {
 			deleteStaging(paths.staging());
 			Attempt published = attempt.state() == State.PUBLISHING ? markPublished(attempt, lock) : attempt;
 			finalisePublished(published, manifest, lock);
+
+			// Recovery owns the same final lifecycle as the original export. Once the
+			// exact archive has established terminal evidence, resume disposal rather
+			// than leaving a hidden submitted working corpus behind.
+			new ContributorAssignmentCorpusDisposalService(database, layout).releaseSubmitted(attempt.assignmentId(),
+					lock);
 		}
 	}
 

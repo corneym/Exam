@@ -25,8 +25,11 @@ import au.edu.eq.questionbank.ManagedAssetPublicationLock;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
+import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentCorpusDisposalPlanner.Reason;
 
-/** Resumes exact managed-file release for database-released assignments. */
+/**
+ * Resumes exact planned, database and managed-file contributor corpus release.
+ */
 final class ContributorAssignmentCorpusDisposalRecovery {
 
 	private final ApplicationConfig config;
@@ -48,6 +51,25 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 		while (recoverNext(lock)) {
 
 			// Reopen the authoritative reference snapshot after each committed operation.
+		}
+	}
+
+	void recoverPlanned(ManagedAssetPublicationLock lock) throws IOException, SQLException {
+		lock.requireHeld(config.dataRoot());
+		while (true) {
+			PlannedOperation operation;
+			try (Connection connection = new SqliteDatabase(config.databasePath()).openConnection()) {
+				operation = readNextPlanned(connection);
+			}
+			if (operation == null) {
+				return;
+			}
+			var service = new ContributorAssignmentCorpusDisposalService(new SqliteDatabase(config.databasePath()),
+					layout);
+			switch (operation.reason()) {
+			case SUBMITTED -> service.releaseSubmitted(operation.assignmentId(), lock);
+			case REMOVED_UNCHANGED -> service.releaseRemovedUnchanged(operation.assignmentId(), lock);
+			}
 		}
 	}
 
@@ -168,6 +190,32 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 		}
 	}
 
+	private PlannedOperation readNextPlanned(Connection connection) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT scope_id, reason
+				FROM corpus_disposal_operations
+				WHERE policy = 'CONTRIBUTOR_ASSIGNMENT'
+				  AND policy_version = 1
+				  AND state = 'PLANNED'
+				ORDER BY planned_at, operation_id
+				LIMIT 1
+				"""); ResultSet row = statement.executeQuery()) {
+			if (!row.next()) {
+				return null;
+			}
+			try {
+				String persistedId = row.getString("scope_id");
+				UUID assignmentId = UUID.fromString(persistedId);
+				if (!assignmentId.toString().equals(persistedId)) {
+					throw new IllegalArgumentException("Noncanonical UUID");
+				}
+				return new PlannedOperation(assignmentId, Reason.valueOf(row.getString("reason")));
+			} catch (IllegalArgumentException | NullPointerException failure) {
+				throw new SQLException("Invalid planned corpus disposal recovery evidence", failure);
+			}
+		}
+	}
+
 	private boolean recoverNext(ManagedAssetPublicationLock lock) throws IOException, SQLException {
 		try (ManagedAssetRecoveryReferences references = new ManagedAssetRecoveryReferences(config, lock)) {
 			Connection connection = references.connection();
@@ -248,6 +296,9 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 	}
 
 	private record FileState(Path path, BasicFileAttributes attributes) {
+	}
+
+	private record PlannedOperation(UUID assignmentId, Reason reason) {
 	}
 
 	enum FaultPoint {

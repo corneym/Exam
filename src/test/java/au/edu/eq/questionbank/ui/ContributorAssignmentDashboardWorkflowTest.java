@@ -998,8 +998,15 @@ class ContributorAssignmentDashboardWorkflowTest {
 		Platform.runLater(() -> invoke("startAssignmentContributionExport",
 				new Class<?>[] { Stage.class, ApplicationConfig.class, UUID.class, Path.class }, primaryStage,
 				contributor, first.assignmentId(), contribution));
-		acknowledgeDialog(robot, "Assignment Contribution Submitted",
-				"The contribution package was created and validated.");
+		DialogPane submitted = awaitDialog(robot, "Assignment Contribution Submitted");
+		robot.interact(() -> {
+			assertTrue(submitted.getHeaderText().startsWith("The contribution package was created and validated."),
+					submitted.getHeaderText());
+			assertTrue(submitted.getContentText().contains("local assignment working copy has been removed"),
+					submitted.getContentText());
+			assertFalse(submitted.getContentText().contains("assignment is now read-only"), submitted.getContentText());
+			((ButtonBase) submitted.lookupButton(ButtonType.OK)).fire();
+		});
 		assertTrue(Files.isRegularFile(contribution));
 		awaitDashboardExam(robot, second.examLocalId(), 1);
 		assertEquals(second.assignmentId(), sessions().active().orElseThrow().assignmentId());
