@@ -9,13 +9,13 @@ import java.util.UUID;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
- * Validates historical reconciliation evidence carried within a whole-Exam
- * assignment context.
+ * Validates optional historical reconciliation evidence in previously issued
+ * whole-Exam assignment contexts. New assignment exports omit this evidence.
  *
  * <p>
- * Structural validation does not authorise modification of contributor records.
- * Local assignment and publication evidence must also be verified before
- * applying any mapping.
+ * This compatibility check does not apply mappings or authorise modification of
+ * contributor records. Installation uses the complete authoritative baseline
+ * without consulting historical reconciliation mappings.
  */
 final class AssignmentReconciliationEvidenceValidator {
 
@@ -100,8 +100,7 @@ final class AssignmentReconciliationEvidenceValidator {
 		String contributorRecordId = mapping.path("contributor_record_id").asText();
 		String canonicalRecordId = mapping.path("canonical_record_id").asText();
 
-		// Reconstruct the deterministic identity used by the
-		// coordinator evidence reader.
+		// Preserve the deterministic identity used by historical assignment writers.
 		String identity = "assignment-reconciliation-v1:" + reviewId + ":" + type + ":" + contributorRecordId;
 		UUID expectedEvidenceId = UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
 		if (!expectedEvidenceId.equals(evidenceId)) {

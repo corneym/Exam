@@ -25,7 +25,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -76,7 +75,8 @@ public final class WorkAssignmentExporter {
 	 * <p>
 	 * All database records are read from one consistent snapshot. The immutable
 	 * baseline records and initial contributor records therefore have identical
-	 * values and revisions at issuance.
+	 * values and revisions at issuance. Historical reconciliation evidence is not
+	 * emitted; each assignment carries the complete authoritative baseline.
 	 *
 	 * @param request validated coordinator assignment request
 	 * @return manifest of the published archive
@@ -129,10 +129,8 @@ public final class WorkAssignmentExporter {
 			// Preserve the original record values and revision tokens.
 			// Contributor modifications must never overwrite this entry.
 			addStructuredEntry(sources, entries, BASELINE_PATH, EntryRole.BASELINE, initialRecords);
-			List<ExchangeRecord> reconciliationEvidence = new AssignmentReconciliationEvidenceReader(snapshotDatabase)
-					.read(examPortableId, request.contributorId());
 			ExchangeRecord assignmentContext = assignmentContext(request, masterId, subjectPortableId, examPortableId,
-					currentSyllabusId, legacySyllabusId, baselineId, issuedAt, reconciliationEvidence);
+					currentSyllabusId, legacySyllabusId, baselineId, issuedAt);
 			addStructuredEntry(sources, entries, ASSIGNMENT_CONTEXT_PATH, EntryRole.RECORDS,
 					encodeRecords(List.of(assignmentContext)));
 			addStructuredEntry(sources, entries, ExamWorkAssetIndex.INDEX_PATH, EntryRole.INDEX,
@@ -188,8 +186,7 @@ public final class WorkAssignmentExporter {
 	}
 
 	private ExchangeRecord assignmentContext(Request request, UUID masterId, UUID subjectId, UUID examId,
-			UUID currentSyllabusId, UUID legacySyllabusId, UUID baselineId, Instant issuedAt,
-			List<ExchangeRecord> reconciliationEvidence) {
+			UUID currentSyllabusId, UUID legacySyllabusId, UUID baselineId, Instant issuedAt) {
 		ObjectNode values = JsonNodeFactory.instance.objectNode();
 		values.put("assignment_id", request.assignmentId().toString());
 		values.put("baseline_snapshot_id", baselineId.toString());
@@ -203,16 +200,6 @@ public final class WorkAssignmentExporter {
 		values.put("subject_id", subjectId.toString());
 		if (legacySyllabusId != null) {
 			values.put("legacy_syllabus_id", legacySyllabusId.toString());
-		}
-
-		// Carry accepted historical identity mappings inside the
-		// integrity-checked assignment context. No separate receipt
-		// exchange is required.
-		ArrayNode evidence = values.putArray("reconciliation_evidence");
-		for (ExchangeRecord record : reconciliationEvidence) {
-			ObjectNode entry = evidence.addObject();
-			entry.put("evidence_id", record.recordId().toString());
-			entry.set("mapping", record.values());
 		}
 		return new ExchangeRecord(ExchangeRecord.CURRENT_RECORD_VERSION, "WORK_ASSIGNMENT_CONTEXT",
 				request.assignmentId(), baselineId, null, values);

@@ -751,70 +751,6 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void historicalReconciliationEvidenceContainsAcceptedMappings() throws Exception {
-		Fixture fixture = fixture();
-		var assignment = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
-		var reader = new AssignmentReconciliationEvidenceReader(fixture.master());
-		UUID examId = assignment.examPortableId();
-
-		// No contribution has yet been accepted.
-		assertTrue(reader.read(examId, assignment.contributorId()).isEmpty());
-		addNewContributorQuestionAndAnswer(fixture);
-		Path contribution = directory.resolve("reconciliation-evidence.examwork");
-		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
-				.export(fixture.assignmentId(), contribution);
-		var published = new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId())
-				.orElseThrow();
-		var intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(contribution).received().packageId();
-
-		// Receiving a contribution is not evidence of acceptance.
-		assertTrue(reader.read(examId, assignment.contributorId()).isEmpty());
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-
-		// Recording approval alone is not evidence of application.
-		assertTrue(reader.read(examId, assignment.contributorId()).isEmpty());
-		new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(), contribution,
-				new ManagedDataLayout(directory.resolve("coordinator")));
-		var evidence = reader.read(examId, assignment.contributorId());
-		assertFalse(evidence.isEmpty());
-		var questionEvidence = evidence.stream()
-				.filter(record -> record.values().path("record_type").asText().equals("QUESTION")).findFirst()
-				.orElseThrow();
-		var answerEvidence = evidence.stream()
-				.filter(record -> record.values().path("record_type").asText().equals("ANSWER")).findFirst()
-				.orElseThrow();
-		assertNotEquals(questionEvidence.values().path("contributor_record_id").asText(),
-				questionEvidence.values().path("canonical_record_id").asText());
-		assertNotEquals(answerEvidence.values().path("contributor_record_id").asText(),
-				answerEvidence.values().path("canonical_record_id").asText());
-		for (ExchangeRecord record : evidence) {
-			var values = record.values();
-			assertEquals(fixture.assignmentId().toString(), values.path("assignment_id").asText());
-			assertEquals(published.packageId().toString(), values.path("return_package_id").asText());
-			assertEquals(published.baselineSnapshotId().toString(), values.path("baseline_snapshot_id").asText());
-			assertEquals(published.masterInstallationId().toString(), values.path("master_installation_id").asText());
-			assertEquals(published.contributorId().toString(), values.path("contributor_id").asText());
-			assertEquals(published.originInstallationId().toString(), values.path("origin_installation_id").asText());
-			assertEquals(published.archiveSha256(), values.path("archive_sha256").asText());
-			assertEquals(review.reviewId().toString(), values.path("review_id").asText());
-			assertTrue(values.hasNonNull("proposed_revision_id"));
-			assertTrue(values.hasNonNull("resulting_revision_id"));
-		}
-
-		// Evidence must not escape its Exam or contributor scope.
-		assertTrue(reader.read(examId, UUID.randomUUID()).isEmpty());
-		assertTrue(reader.read(UUID.randomUUID(), assignment.contributorId()).isEmpty());
-
-		// Repeated reads must preserve deterministic evidence identities.
-		assertEquals(evidence, reader.read(examId, assignment.contributorId()));
-		fixture.master().verifySchema();
-		fixture.master().verifyIntegrity();
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@Test
 	void knownMasterViewRejectsUnacknowledgedReceiptIdentity() throws Exception {
 		Fixture fixture = fixture();
 		var service = new ContributorKnownMasterRebaseService(fixture.contributor());
@@ -3455,63 +3391,86 @@ class ContributionArchiveInspectorTest {
 		fixture.master().verifyIntegrity();
 	}
 
-	@Test
-	void reconciliationEvidenceRejectsForeignAndDuplicateMappings() throws Exception {
+	@ParameterizedTest
+	@ValueSource(strings = { "foreign-contributor", "foreign-master", "duplicate", "invalid-digest", "invalid-identity",
+			"invalid-uuid", "not-array", "unsupported-type" })
+	void historicalReconciliationEvidenceRejectsMalformedPackages(String defect) throws Exception {
 		Fixture fixture = fixture();
-		var assignment = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
-		addNewContributorQuestionAndAnswer(fixture);
-		Path contribution = directory.resolve("validation-contribution.examwork");
-		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
-				.export(fixture.assignmentId(), contribution);
-		UUID packageId = new MasterContributionIntake(fixture.master()).receive(contribution).received().packageId();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(), contribution,
-				new ManagedDataLayout(directory.resolve("coordinator")));
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		Path archive = directory.resolve("validation-assignment.examwork");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), assignment.contributorId(),
-						assignment.contributorName(), false, archive));
-		var inspection = new WorkAssignmentPackageInspector().inspect(archive, ApplicationVersion.current(),
+		Path historical = historicalAssignmentWithReconciliationEvidence(fixture);
+		var inspector = new WorkAssignmentPackageInspector();
+		var inspection = inspector.inspect(historical, ApplicationVersion.current(),
 				SqliteDatabase.latestSchemaVersion());
-		ExchangeRecord original = inspection.context();
-		var validator = new AssignmentReconciliationEvidenceValidator();
-		assertDoesNotThrow(() -> validator.validate(inspection.manifest(), original));
+		ExchangeRecord context = inspection.context();
+		ObjectNode values = (ObjectNode) context.values();
+		ArrayNode evidence = (ArrayNode) values.path("reconciliation_evidence");
+		ObjectNode entry = (ObjectNode) evidence.get(0);
+		ObjectNode mapping = (ObjectNode) entry.path("mapping");
+		switch (defect) {
+		case "foreign-contributor" -> mapping.put("contributor_id", UUID.randomUUID().toString());
+		case "foreign-master" -> mapping.put("master_installation_id", UUID.randomUUID().toString());
+		case "duplicate" -> evidence.add(entry.deepCopy());
+		case "invalid-digest" -> mapping.put("archive_sha256", "invalid");
+		case "invalid-identity" -> entry.put("evidence_id", UUID.randomUUID().toString());
+		case "invalid-uuid" -> mapping.put("return_package_id", "invalid");
+		case "not-array" -> values.put("reconciliation_evidence", "invalid");
+		case "unsupported-type" -> mapping.put("record_type", "EXAM");
+		default -> throw new IllegalArgumentException(defect);
+		}
+		Path malformed = repackage(historical, "records/assignment-context.jsonl",
+				encode(List.of(withValues(context, values))));
 
-		// Original-format assignment contexts remain readable.
-		ObjectNode legacy = (ObjectNode) original.values();
-		legacy.remove("reconciliation_evidence");
-		assertDoesNotThrow(() -> validator.validate(inspection.manifest(), contextWithValues(original, legacy)));
-
-		// Foreign contributor.
-		ObjectNode foreignContributor = (ObjectNode) original.values();
-		((ObjectNode) foreignContributor.path("reconciliation_evidence").get(0).path("mapping")).put("contributor_id",
-				UUID.randomUUID().toString());
+		// Recomputed checksums make these semantic-validation failures, not ZIP
+		// integrity failures. Both public entry points must reject the context.
+		assertArchiveWellFormed(malformed, fixture.contributor());
 		assertThrows(PackageFormatException.class,
-				() -> validator.validate(inspection.manifest(), contextWithValues(original, foreignContributor)));
-
-		// Foreign coordinator.
-		ObjectNode foreignMaster = (ObjectNode) original.values();
-		((ObjectNode) foreignMaster.path("reconciliation_evidence").get(0).path("mapping"))
-				.put("master_installation_id", UUID.randomUUID().toString());
-		assertThrows(PackageFormatException.class,
-				() -> validator.validate(inspection.manifest(), contextWithValues(original, foreignMaster)));
-
-		// Duplicate evidence.
-		ObjectNode duplicate = (ObjectNode) original.values();
-		ArrayNode entries = (ArrayNode) duplicate.path("reconciliation_evidence");
-		entries.add(entries.get(0).deepCopy());
-		assertThrows(PackageFormatException.class,
-				() -> validator.validate(inspection.manifest(), contextWithValues(original, duplicate)));
-
-		// Invalid contribution digest.
-		ObjectNode invalidDigest = (ObjectNode) original.values();
-		((ObjectNode) invalidDigest.path("reconciliation_evidence").get(0).path("mapping")).put("archive_sha256",
-				"invalid");
-		assertThrows(PackageFormatException.class,
-				() -> validator.validate(inspection.manifest(), contextWithValues(original, invalidDigest)));
+				() -> inspector.inspect(malformed, ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion()));
+		assertThrows(PackageFormatException.class, () -> new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(malformed));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor())
+				.find(inspection.manifest().assignmentId()).isEmpty());
+		assertEquals(0, count(fixture.contributor(), "SELECT COUNT(*) FROM questions"));
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		assertEquals(1, count(fixture.contributor(), "SELECT COUNT(*) FROM contributor_return_packages"));
 		fixture.master().verifyIntegrity();
+		fixture.contributor().verifySchema();
 		fixture.contributor().verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void historicalAssignmentReconciliationEvidenceRemainsInspectableAndInstallable(boolean freshContributor)
+			throws Exception {
+		Fixture fixture = fixture();
+		Path historical = historicalAssignmentWithReconciliationEvidence(fixture);
+		var inspection = new WorkAssignmentPackageInspector().inspect(historical, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertEquals(1, inspection.context().values().path("reconciliation_evidence").size());
+		assertEquals(inspection.baseline(), inspection.records());
+		assertArrayEquals(
+				new WorkAssignmentLedger(fixture.master()).readBaseline(inspection.manifest().assignmentId()).records(),
+				readEntry(historical, "baseline/initial-records.jsonl"));
+		Path dataRoot = freshContributor ? directory.resolve("fresh-historical-contributor")
+				: fixture.contributorRoot();
+		ApplicationConfig config = ApplicationConfig.fromDataRoot(dataRoot);
+		Files.createDirectories(dataRoot);
+		SqliteDatabase database = new SqliteDatabase(config.databasePath());
+		database.initialiseSchema();
+		var installer = new WorkAssignmentInstallationCoordinator(config);
+		var installed = installer.install(historical);
+		assertEquals(inspection.manifest().assignmentId(), installed.assignmentId());
+		assertFalse(installed.replay());
+		requireExactInstalledBaseline(database, installed.assignmentId(), "historical-installed-baseline.db");
+		assertEquals("Biology question", questionTextForCode(database, "1"));
+		assertEquals("New contributor question", questionTextForCode(database, "2"));
+		assertTrue(installer.install(historical).replay());
+
+		// Legacy mappings are accepted as historical metadata, even when this
+		// installation has no local return to reconcile.
+		assertEquals(freshContributor ? 0 : 1, count(database, "SELECT COUNT(*) FROM contributor_return_packages"));
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		database.verifySchema();
+		database.verifyIntegrity();
+		fixture.master().verifyIntegrity();
 	}
 
 	@Test
@@ -3880,9 +3839,15 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void subsequentAssignmentContainsHistoricalReconciliationEvidence() throws Exception {
+	void newAssignmentsOmitReconciliationEvidenceAndPreserveCanonicalBaseline() throws Exception {
 		Fixture fixture = fixture();
-		var assignment = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
+		var inspector = new WorkAssignmentPackageInspector();
+		var initial = inspector.inspect(directory.resolve("issued.examwork"), ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertFalse(initial.context().values().has("reconciliation_evidence"));
+		assertEquals(initial.baseline(), initial.records());
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var assignment = ledger.find(fixture.assignmentId()).orElseThrow();
 		addNewContributorQuestionAndAnswer(fixture);
 		Path contribution = directory.resolve("evidence-contribution.examwork");
 		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
@@ -3894,36 +3859,58 @@ class ContributionArchiveInspectorTest {
 				new ManagedDataLayout(directory.resolve("coordinator")));
 		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
 		UUID newAssignmentId = UUID.randomUUID();
-		Path newAssignment = directory.resolve("assignment-with-evidence.examwork");
+		Path newAssignment = directory.resolve("assignment-without-evidence.examwork");
 		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
 				.issue(new WorkAssignmentExporter.Request(exam, newAssignmentId, assignment.contributorId(),
 						assignment.contributorName(), false, newAssignment));
-		var inspection = new WorkAssignmentPackageInspector().inspect(newAssignment, ApplicationVersion.current(),
+		var inspection = inspector.inspect(newAssignment, ApplicationVersion.current(),
 				SqliteDatabase.latestSchemaVersion());
-		var expected = new AssignmentReconciliationEvidenceReader(fixture.master()).read(assignment.examPortableId(),
-				assignment.contributorId());
-		var actual = inspection.context().values().path("reconciliation_evidence");
-		assertTrue(actual.isArray());
-		assertFalse(expected.isEmpty());
-		assertEquals(expected.size(), actual.size());
-		for (int i = 0; i < expected.size(); i++) {
-			ExchangeRecord record = expected.get(i);
-			var entry = actual.get(i);
-			assertEquals(record.recordId().toString(), entry.path("evidence_id").asText());
-			assertEquals(record.values(), entry.path("mapping"));
-		}
-
-		// Historical evidence is metadata, not additional
-		// authoritative domain records or baseline changes.
+		assertFalse(inspection.context().values().has("reconciliation_evidence"));
 		assertEquals(inspection.baseline(), inspection.records());
 		assertTrue(inspection.records().stream()
 				.noneMatch(record -> record.recordType().equals("ASSIGNMENT_RECONCILIATION_EVIDENCE")));
+		assertArrayEquals(ledger.readBaseline(newAssignmentId).records(),
+				readEntry(newAssignment, "baseline/initial-records.jsonl"));
+		assertArrayEquals(readEntry(newAssignment, "records/subject-graph.jsonl"),
+				readEntry(newAssignment, "baseline/initial-records.jsonl"));
+		assertEquals(2, inspection.records().stream().filter(record -> record.recordType().equals("QUESTION")).count());
+		assertEquals(2, inspection.records().stream().filter(record -> record.recordType().equals("ANSWER")).count());
+
+		// Accepted identities and revisions remain authoritative baseline records.
+		// Removing their historical context copy must not remove coordinator mappings.
+		try (Connection connection = fixture.master().openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						SELECT mapping.record_type, mapping.record_id, mapping.canonical_record_id,
+						       outcome.resulting_revision_id
+						FROM contribution_application_entity_mappings mapping
+						JOIN contribution_application_results outcome
+						  ON outcome.review_id = mapping.review_id
+						 AND outcome.record_type = mapping.record_type
+						 AND outcome.record_id = mapping.record_id
+						WHERE mapping.review_id = ?
+						""")) {
+			statement.setString(1, review.reviewId().toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				int mappings = 0;
+				while (rows.next()) {
+					String type = rows.getString("record_type");
+					UUID canonicalId = UUID.fromString(rows.getString("canonical_record_id"));
+					UUID revisionId = UUID.fromString(rows.getString("resulting_revision_id"));
+					assertNotEquals(rows.getString("record_id"), canonicalId.toString());
+					assertTrue(inspection.baseline().stream().anyMatch(record -> record.recordType().equals(type)
+							&& record.recordId().equals(canonicalId) && record.revisionId().equals(revisionId)));
+					mappings++;
+				}
+				assertEquals(2, mappings);
+			}
+		}
+		var installed = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(newAssignment);
+		assertEquals(newAssignmentId, installed.assignmentId());
+		requireExactInstalledBaseline(fixture.contributor(), newAssignmentId, "without-evidence-baseline.db");
+		assertEquals("New contributor question", questionTextForCode(fixture.contributor(), "2"));
 		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		assertEquals(1, count(fixture.contributor(), """
-				SELECT COUNT(*)
-				FROM contributor_return_packages
-				WHERE assignment_id = '%s'
-				""".formatted(fixture.assignmentId())));
+		assertEquals(1, count(fixture.contributor(), "SELECT COUNT(*) FROM contributor_return_packages"));
 		fixture.master().verifySchema();
 		fixture.master().verifyIntegrity();
 		fixture.contributor().verifyIntegrity();
@@ -4309,9 +4296,70 @@ class ContributionArchiveInspectorTest {
 				database.schemaVersion()));
 	}
 
-	private ExchangeRecord contextWithValues(ExchangeRecord original, ObjectNode values) {
-		return new ExchangeRecord(original.recordVersion(), original.recordType(), original.recordId(),
-				original.revisionId(), original.baselineRevisionId(), values);
+	private Path historicalAssignmentWithReconciliationEvidence(Fixture fixture) throws Exception {
+		var assignment = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
+		addNewContributorQuestionAndAnswer(fixture);
+		Path contribution = directory.resolve("historical-evidence-contribution.examwork");
+		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
+				.export(fixture.assignmentId(), contribution);
+		var published = new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId())
+				.orElseThrow();
+		var intake = new MasterContributionIntake(fixture.master());
+		UUID packageId = intake.receive(contribution).received().packageId();
+		ExchangeRecord proposal = intake.proposedChanges(packageId).stream()
+				.filter(record -> record.recordType().equals("QUESTION")).findFirst().orElseThrow();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		var applied = new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(),
+				contribution, new ManagedDataLayout(directory.resolve("coordinator")));
+		var outcome = applied.outcomes().stream().filter(result -> result.key().recordId().equals(proposal.recordId()))
+				.findFirst().orElseThrow();
+		assertEquals(MasterContributionApplicationCoordinator.Outcome.APPLIED, outcome.outcome());
+		String canonicalId;
+		try (Connection connection = fixture.master().openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						SELECT canonical_record_id
+						FROM contribution_application_entity_mappings
+						WHERE review_id = ? AND record_type = 'QUESTION' AND record_id = ?
+						""")) {
+			statement.setString(1, review.reviewId().toString());
+			statement.setString(2, proposal.recordId().toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				assertTrue(rows.next());
+				canonicalId = rows.getString("canonical_record_id");
+				assertFalse(rows.next());
+			}
+		}
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		Path archive = directory.resolve("historical-assignment-base.examwork");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), assignment.contributorId(),
+						assignment.contributorName(), false, archive));
+		var inspection = new WorkAssignmentPackageInspector().inspect(archive, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		ObjectNode values = (ObjectNode) inspection.context().values();
+
+		// Reconstruct the released optional context from actual applied work.
+		// This fixture deliberately owns the legacy shape and identity algorithm;
+		// it must not rely on a production evidence writer.
+		ObjectNode entry = values.putArray("reconciliation_evidence").addObject();
+		String identity = "assignment-reconciliation-v1:" + review.reviewId() + ":QUESTION:" + proposal.recordId();
+		entry.put("evidence_id", UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+		ObjectNode mapping = entry.putObject("mapping");
+		mapping.put("assignment_id", fixture.assignmentId().toString());
+		mapping.put("return_package_id", published.packageId().toString());
+		mapping.put("baseline_snapshot_id", published.baselineSnapshotId().toString());
+		mapping.put("master_installation_id", published.masterInstallationId().toString());
+		mapping.put("contributor_id", published.contributorId().toString());
+		mapping.put("origin_installation_id", published.originInstallationId().toString());
+		mapping.put("archive_sha256", published.archiveSha256());
+		mapping.put("review_id", review.reviewId().toString());
+		mapping.put("record_type", "QUESTION");
+		mapping.put("contributor_record_id", proposal.recordId().toString());
+		mapping.put("canonical_record_id", canonicalId);
+		mapping.put("proposed_revision_id", proposal.revisionId().toString());
+		mapping.put("resulting_revision_id", outcome.resultingRevisionId().toString());
+		return repackage(archive, "records/assignment-context.jsonl",
+				encode(List.of(withValues(inspection.context(), values))));
 	}
 
 	private byte[] digest(byte[] bytes) {
