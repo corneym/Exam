@@ -19,7 +19,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import java.util.stream.IntStream;
 
 import org.apache.pdfbox.Loader;
@@ -56,84 +55,12 @@ import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 
 class PrintableAssessmentWriterTest {
 
-	private PrintableAssessmentWriter createWriter(Path root) {
-
-		// Rendering fixtures contain two independently authoritative source Exams.
-		return new PrintableAssessmentWriter(new PdfStore(root), subject -> new ContributorCorpusScope(subject.getId(),
-				ContributorCorpusScope.Context.COORDINATOR, null, Set.of(1L, 2L)));
-	}
-
 	@TempDir
 	Path tempDir;
-
-	@Test
-	void examinationOutputRequiresFreshPermittedAuthorityForEveryEntryPoint() throws Exception {
-		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
-		for (ContributorCorpusScope.Context context : List.of(ContributorCorpusScope.Context.CONTRIBUTOR,
-				ContributorCorpusScope.Context.ASSIGNMENT_ONLY)) {
-			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir),
-					subject -> new ContributorCorpusScope(subject.getId(), context,
-							context == ContributorCorpusScope.Context.CONTRIBUTOR ? UUID.randomUUID() : null,
-							context == ContributorCorpusScope.Context.CONTRIBUTOR ? Set.of(1L) : Set.of()));
-			try (PDDocument document = new PDDocument()) {
-				assertThrows(IllegalStateException.class, () -> writer.appendPaperOne(document,
-						createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
-				assertThrows(IllegalStateException.class, () -> writer.appendPaperTwo(document,
-						createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
-				assertThrows(IllegalStateException.class, () -> writer.appendMultipleChoiceBooklet(document,
-						createStudentTestFonts(), "Chemistry", 2027, plan));
-				assertThrows(IllegalStateException.class,
-						() -> writer.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan));
-			}
-			assertThrows(IllegalStateException.class,
-					() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan,
-							tempDir.resolve("denied"),
-							(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts()));
-		}
-		assertFalse(Files.exists(tempDir.resolve("denied")));
-		try (PDDocument document = new PDDocument()) {
-			assertThrows(IllegalStateException.class, () -> new PrintableAssessmentWriter(new PdfStore(tempDir))
-					.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan));
-		}
-	}
-
-	@Test
-	void hodExaminationOutputRemainsFunctionalWithoutManagedFinalisation() throws Exception {
-		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir),
-				subject -> new ContributorCorpusScope(subject.getId(), ContributorCorpusScope.Context.HOD, null,
-						Set.of(1L)));
-		Path output = tempDir.resolve("hod-output");
-		writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
-				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
-		assertTrue(extractText(output.resolve("Marking Guide.pdf")).contains("Equilibrium constant = 25"));
-		assertTrue(Files.exists(output.resolve("Paper 2.pdf")));
-	}
-
-	@Test
-	void examinationPublicationRechecksAuthorityAfterAllRendering() throws Exception {
-		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
-		AtomicInteger checks = new AtomicInteger();
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir), subject -> {
-
-			// Initial check, MCQ, Paper 1, Paper 2 and marking guide succeed;
-			// the final publication boundary must independently reject stale authority.
-			if (checks.incrementAndGet() == 6) {
-				throw new IllegalStateException("Authority changed before publication");
-			}
-			return new ContributorCorpusScope(subject.getId(), ContributorCorpusScope.Context.COORDINATOR, null,
-					Set.of(1L));
-		});
-		Path output = tempDir.resolve("stale-examination");
-		assertThrows(IllegalStateException.class,
-				() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
-						(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts()));
-		assertEquals(6, checks.get());
-		assertFalse(Files.exists(output));
-	}
 
 	@Test
 	void allowsOversizedQuestionToContinueAcrossPages() throws Exception {
@@ -268,6 +195,59 @@ class PrintableAssessmentWriterTest {
 			assertEquals(IntStream.rangeClosed(1, 10).mapToObj(number -> number + ".").toList(), rowNumbers);
 		}
 		assertArrayEquals(sourceBefore, Files.readAllBytes(tempDir.resolve("questions.pdf")));
+	}
+
+	@Test
+	void examinationOutputRequiresFreshPermittedAuthorityForEveryEntryPoint() throws Exception {
+		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
+		for (ContributorCorpusScope.Context context : List.of(ContributorCorpusScope.Context.CONTRIBUTOR,
+				ContributorCorpusScope.Context.ASSIGNMENT_ONLY)) {
+			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir),
+					subject -> new ContributorCorpusScope(subject.getId(), context,
+							context == ContributorCorpusScope.Context.CONTRIBUTOR ? UUID.randomUUID() : null,
+							context == ContributorCorpusScope.Context.CONTRIBUTOR ? Set.of(1L) : Set.of()));
+			try (PDDocument document = new PDDocument()) {
+				assertThrows(IllegalStateException.class, () -> writer.appendPaperOne(document,
+						createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
+				assertThrows(IllegalStateException.class, () -> writer.appendPaperTwo(document,
+						createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
+				assertThrows(IllegalStateException.class, () -> writer.appendMultipleChoiceBooklet(document,
+						createStudentTestFonts(), "Chemistry", 2027, plan));
+				assertThrows(IllegalStateException.class,
+						() -> writer.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan));
+			}
+			assertThrows(IllegalStateException.class,
+					() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan,
+							tempDir.resolve("denied"),
+							(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts()));
+		}
+		assertFalse(Files.exists(tempDir.resolve("denied")));
+		try (PDDocument document = new PDDocument()) {
+			assertThrows(IllegalStateException.class, () -> new PrintableAssessmentWriter(new PdfStore(tempDir))
+					.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan));
+		}
+	}
+
+	@Test
+	void examinationPublicationRechecksAuthorityAfterAllRendering() throws Exception {
+		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
+		AtomicInteger checks = new AtomicInteger();
+		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir), subject -> {
+
+			// Initial check, MCQ, Paper 1, Paper 2 and marking guide succeed;
+			// the final publication boundary must independently reject stale authority.
+			if (checks.incrementAndGet() == 6) {
+				throw new IllegalStateException("Authority changed before publication");
+			}
+			return new ContributorCorpusScope(subject.getId(), ContributorCorpusScope.Context.COORDINATOR, null,
+					Set.of(1L));
+		});
+		Path output = tempDir.resolve("stale-examination");
+		assertThrows(IllegalStateException.class,
+				() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
+						(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts()));
+		assertEquals(6, checks.get());
+		assertFalse(Files.exists(output));
 	}
 
 	@Test
@@ -545,7 +525,7 @@ class PrintableAssessmentWriterTest {
 				full.getMultipleChoice().stream().map(PrintableQuestionNumbering.NumberedQuestion::question).toList(),
 				List.of(), List.of());
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("mcq-only");
 		writer.generate(settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
@@ -623,6 +603,19 @@ class PrintableAssessmentWriterTest {
 		assertFalse(guide.contains("Short response: Paper 2"));
 		assertFalse(Files.exists(output.resolve("MCQ.pdf")));
 		assertFalse(Files.exists(output.resolve("Paper 2.pdf")));
+	}
+
+	@Test
+	void hodExaminationOutputRemainsFunctionalWithoutManagedFinalisation() throws Exception {
+		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
+		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir),
+				subject -> new ContributorCorpusScope(subject.getId(), ContributorCorpusScope.Context.HOD, null,
+						Set.of(1L)));
+		Path output = tempDir.resolve("hod-output");
+		writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
+				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
+		assertTrue(extractText(output.resolve("Marking Guide.pdf")).contains("Equilibrium constant = 25"));
+		assertTrue(Files.exists(output.resolve("Paper 2.pdf")));
 	}
 
 	@Test
@@ -1002,6 +995,13 @@ class PrintableAssessmentWriterTest {
 				new PDType1Font(Standard14Fonts.FontName.TIMES_BOLD),
 				new PDType1Font(Standard14Fonts.FontName.TIMES_ITALIC),
 				new PDType1Font(Standard14Fonts.FontName.TIMES_BOLD_ITALIC));
+	}
+
+	private PrintableAssessmentWriter createWriter(Path root) {
+
+		// Rendering fixtures contain two independently authoritative source Exams.
+		return new PrintableAssessmentWriter(new PdfStore(root), subject -> new ContributorCorpusScope(subject.getId(),
+				ContributorCorpusScope.Context.COORDINATOR, null, Set.of(1L, 2L)));
 	}
 
 	private PrintableAssessmentPlan createWrittenAssessmentPlan() throws IOException {
