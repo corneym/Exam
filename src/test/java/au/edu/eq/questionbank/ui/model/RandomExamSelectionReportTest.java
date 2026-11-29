@@ -151,6 +151,27 @@ class RandomExamSelectionReportTest {
 	}
 
 	@Test
+	void missingTopicCoverageIsNotPerfectSubtopicBalance() {
+		WholeQuestionCandidate first = single(1, 1, QuestionResponseType.MULTIPLE_CHOICE, 101, 201, 301, 0);
+		WholeQuestionCandidate second = single(2, 1, QuestionResponseType.MULTIPLE_CHOICE, 101, 202, 302, 0);
+		RandomExamSelectionRequest request = request(Composition.MCQ_ONLY, 1, 1, 0, 0, 0, 50,
+				List.of(new UnitAllocation(3, 101, 100, Map.of(201L, 50, 202L, 50))),
+				SelectionStrategy.SUBTOPIC_BALANCED);
+		RandomExamSelectionReport report = RandomExamSelectionReport.evaluate(request,
+				Map.of(Section.MULTIPLE_CHOICE, List.of(first)), List.of(first, second));
+
+		// The wide Topic tolerance permits this examination,
+		// but the optional balancing objective remains unsatisfied.
+		assertTrue(report.compliant());
+		assertTrue(report.failures().isEmpty());
+		assertTrue(report.optionalPenalty() > 0.0);
+		var missingTopic = report.units().getFirst().topics().stream().filter(topic -> topic.topicId() == 202L)
+				.findFirst().orElseThrow();
+		assertEquals(0.0, missingTopic.marks().achieved());
+		assertEquals(10.0, missingTopic.subtopicImbalance());
+	}
+
+	@Test
 	void reportAndEngineUseIdenticalComplianceRules() {
 		WholeQuestionCandidate first = single(1, 1, QuestionResponseType.MULTIPLE_CHOICE, 101, 201, 301, 0);
 		WholeQuestionCandidate second = single(2, 1, QuestionResponseType.MULTIPLE_CHOICE, 101, 201, 301, 0);
@@ -192,18 +213,19 @@ class RandomExamSelectionReportTest {
 				SelectionStrategy.FULLY_RANDOM);
 		WholeQuestionCandidate mcqA = single(1, 1, QuestionResponseType.MULTIPLE_CHOICE, 101, 201, 301, 0);
 		WholeQuestionCandidate mcqB = single(2, 1, QuestionResponseType.MULTIPLE_CHOICE, 101, 201, 301, 0);
-		WholeQuestionCandidate written = single(3, 5, QuestionResponseType.WRITTEN_RESPONSE, 101, 201, 301, 0);
+		WholeQuestionCandidate written = single(3, 4, QuestionResponseType.WRITTEN_RESPONSE, 101, 201, 301, 0);
 		RandomExamSelectionReport report = RandomExamSelectionReport.evaluate(request,
 				Map.of(Section.MULTIPLE_CHOICE, List.of(mcqA, mcqB), Section.PAPER_ONE_WRITTEN, List.of(written)),
 				List.of(mcqA, mcqB, written));
-		Set<FailureKind> failures = report.failures().stream().map(failure -> failure.kind())
-				.collect(java.util.stream.Collectors.toSet());
 		assertFalse(report.compliant());
-		assertTrue(failures.contains(FailureKind.TOTAL_MARKS));
-		assertTrue(failures.contains(FailureKind.PAPER_TWO_MARKS));
-		assertTrue(failures.contains(FailureKind.MISSING_PAPER_TWO));
-		assertFalse(failures.contains(FailureKind.MISSING_PAPER_ONE));
-		assertEquals(7.0, report.total().achieved());
+		assertTrue(hasFailure(report, FailureKind.TOTAL_MARKS));
+		assertTrue(hasFailure(report, FailureKind.PAPER_TWO_MARKS));
+		assertTrue(hasFailure(report, FailureKind.MISSING_PAPER_TWO));
+		assertFalse(hasFailure(report, FailureKind.MISSING_PAPER_ONE));
+		assertFalse(hasFailure(report, FailureKind.PAPER_ONE_MARKS));
+		assertEquals(6.0, report.total().achieved());
+		assertEquals(4.0, report.sections().get(Section.PAPER_ONE_WRITTEN).requested());
+		assertEquals(6.0, report.sections().get(Section.PAPER_TWO_WRITTEN).requested());
 		assertTrue(report.summary().contains("does not establish mathematical infeasibility"));
 	}
 

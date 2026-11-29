@@ -10,25 +10,29 @@ import java.util.Set;
  * Immutable, validated configuration for random examination Question selection.
  *
  * <p>
+ * Paper 1 includes both multiple-choice and written-response marks. Paper
+ * percentages are relative to the complete examination mark target.
+ *
+ * <p>
  * Curriculum allocations use persistent node identifiers. Topic percentages are
  * relative to their containing Unit, while Unit percentages are relative to the
  * entire examination.
  *
- * @param composition            requested examination structure
- * @param totalMarks             target total examination marks
- * @param mcqMarks               exact target multiple-choice marks
- * @param paperTwoWrittenPercent percentage of written marks allocated to Paper
- *                               2
- * @param totalMarksTolerance    permitted absolute total-mark deviation
- * @param unitTolerance          permitted Unit deviation in percentage points
- * @param topicTolerance         permitted Topic deviation in percentage points
- * @param units                  immutable selected Unit allocations
- * @param strategy               selection strategy within Topics
- * @param randomSeed             seed for reproducible random selection
+ * @param composition         requested examination structure
+ * @param totalMarks          target total examination marks
+ * @param mcqMarks            exact target multiple-choice marks within Paper 1
+ * @param paperTwoPercent     percentage of total examination marks allocated to
+ *                            Paper 2
+ * @param totalMarksTolerance permitted absolute total-mark deviation
+ * @param unitTolerance       permitted Unit deviation in percentage points
+ * @param topicTolerance      permitted Topic deviation in percentage points
+ * @param units               immutable selected Unit allocations
+ * @param strategy            selection strategy within Topics
+ * @param randomSeed          seed for reproducible random selection
  */
-public record RandomExamSelectionRequest(Composition composition, int totalMarks, int mcqMarks,
-		int paperTwoWrittenPercent, int totalMarksTolerance, int unitTolerance, int topicTolerance,
-		List<UnitAllocation> units, SelectionStrategy strategy, long randomSeed) {
+public record RandomExamSelectionRequest(Composition composition, int totalMarks, int mcqMarks, int paperTwoPercent,
+		int totalMarksTolerance, int unitTolerance, int topicTolerance, List<UnitAllocation> units,
+		SelectionStrategy strategy, long randomSeed) {
 
 	/** Default permitted total-mark deviation. */
 	public static final int DEFAULT_TOTAL_MARKS_TOLERANCE = 2;
@@ -36,22 +40,22 @@ public record RandomExamSelectionRequest(Composition composition, int totalMarks
 	public static final int DEFAULT_UNIT_TOLERANCE = 5;
 	/** Default permitted Topic deviation in percentage points. */
 	public static final int DEFAULT_TOPIC_TOLERANCE = 5;
-	/** Default Paper 2 share of written-response marks for a two-paper exam. */
-	public static final int DEFAULT_PAPER_TWO_WRITTEN_PERCENT = 50;
+	/** Default Paper 2 share of the complete examination mark target. */
+	public static final int DEFAULT_PAPER_TWO_PERCENT = 50;
 
 	/**
 	 * Creates a validated random examination selection request.
 	 *
-	 * @param composition            requested examination structure
-	 * @param totalMarks             target total marks
-	 * @param mcqMarks               exact target multiple-choice marks
-	 * @param paperTwoWrittenPercent Paper 2 percentage of written marks
-	 * @param totalMarksTolerance    permitted total-mark deviation
-	 * @param unitTolerance          permitted Unit percentage-point deviation
-	 * @param topicTolerance         permitted Topic percentage-point deviation
-	 * @param units                  selected Unit allocations, defensively copied
-	 * @param strategy               within-Topic selection strategy
-	 * @param randomSeed             reproducible random seed
+	 * @param composition         requested examination structure
+	 * @param totalMarks          target total marks
+	 * @param mcqMarks            exact target multiple-choice marks within Paper 1
+	 * @param paperTwoPercent     Paper 2 percentage of total examination marks
+	 * @param totalMarksTolerance permitted total-mark deviation
+	 * @param unitTolerance       permitted Unit percentage-point deviation
+	 * @param topicTolerance      permitted Topic percentage-point deviation
+	 * @param units               selected Unit allocations, defensively copied
+	 * @param strategy            within-Topic selection strategy
+	 * @param randomSeed          reproducible random seed
 	 * @throws NullPointerException     if a required argument is null
 	 * @throws IllegalArgumentException if marks, tolerances, composition or
 	 *                                  curriculum allocations are invalid
@@ -60,7 +64,7 @@ public record RandomExamSelectionRequest(Composition composition, int totalMarks
 		Objects.requireNonNull(composition, "composition");
 		Objects.requireNonNull(strategy, "strategy");
 		units = List.copyOf(Objects.requireNonNull(units, "units"));
-		validateMarks(composition, totalMarks, mcqMarks, paperTwoWrittenPercent);
+		validateMarks(composition, totalMarks, mcqMarks, paperTwoPercent);
 		if (totalMarksTolerance < 0 || totalMarksTolerance >= totalMarks) {
 			throw new IllegalArgumentException(
 					"Total marks tolerance must be non-negative " + "and less than total marks.");
@@ -68,6 +72,15 @@ public record RandomExamSelectionRequest(Composition composition, int totalMarks
 		validatePercentage(unitTolerance, "Unit tolerance");
 		validatePercentage(topicTolerance, "Topic tolerance");
 		validateUnits(units);
+	}
+
+	/**
+	 * Returns the complete Paper 1 mark target.
+	 *
+	 * @return combined MCQ and Paper 1 written-response marks
+	 */
+	public int paperOneTotalMarks() {
+		return totalMarks - paperTwoTargetMarks();
 	}
 
 	/**
@@ -81,7 +94,7 @@ public record RandomExamSelectionRequest(Composition composition, int totalMarks
 		Objects.requireNonNull(section, "section");
 		return switch (section) {
 		case MULTIPLE_CHOICE -> mcqMarks;
-		case PAPER_ONE_WRITTEN -> writtenMarks() - paperTwoTargetMarks();
+		case PAPER_ONE_WRITTEN -> paperOneTotalMarks() - mcqMarks;
 		case PAPER_TWO_WRITTEN -> paperTwoTargetMarks();
 		};
 	}
@@ -110,42 +123,42 @@ public record RandomExamSelectionRequest(Composition composition, int totalMarks
 			return 0;
 		}
 
-		// Round only one section so the two written targets
-		// always add to the complete written-response budget.
-		return roundedPercentage(writtenMarks(), paperTwoWrittenPercent);
+		// Split the complete examination, not the written budget.
+		// Paper 1 receives the remainder, including all MCQ marks.
+		return roundedPercentage(totalMarks, paperTwoPercent);
 	}
 
 	private static int roundedPercentage(int marks, int percentage) {
 		return (int) (((long) marks * percentage + 50) / 100);
 	}
 
-	private static void validateMarks(Composition composition, int totalMarks, int mcqMarks,
-			int paperTwoWrittenPercent) {
+	private static void validateMarks(Composition composition, int totalMarks, int mcqMarks, int paperTwoPercent) {
 		if (totalMarks <= 0) {
 			throw new IllegalArgumentException("Total marks must be positive.");
 		}
 		if (mcqMarks <= 0 || mcqMarks > totalMarks) {
 			throw new IllegalArgumentException("MCQ marks must be positive and must not " + "exceed total marks.");
 		}
-		validatePercentage(paperTwoWrittenPercent, "Paper 2 written percentage");
+		validatePercentage(paperTwoPercent, "Paper 2 percentage");
 		int writtenMarks = totalMarks - mcqMarks;
 		switch (composition) {
 		case MCQ_ONLY -> {
-			if (writtenMarks != 0 || paperTwoWrittenPercent != 0) {
+			if (writtenMarks != 0 || paperTwoPercent != 0) {
 				throw new IllegalArgumentException("An MCQ-only examination cannot " + "contain written marks.");
 			}
 		}
 		case MCQ_P1 -> {
-			if (writtenMarks <= 0 || paperTwoWrittenPercent != 0) {
+			if (writtenMarks <= 0 || paperTwoPercent != 0) {
 				throw new IllegalArgumentException(
 						"Paper 1 requires positive written marks " + "and no Paper 2 allocation.");
 			}
 		}
 		case MCQ_P1_P2 -> {
-			int paperTwoMarks = roundedPercentage(writtenMarks, paperTwoWrittenPercent);
-			if (paperTwoMarks <= 0 || paperTwoMarks >= writtenMarks) {
-				throw new IllegalArgumentException(
-						"Both papers must receive positive " + "written-response mark targets.");
+			int paperTwoMarks = roundedPercentage(totalMarks, paperTwoPercent);
+			int paperOneWrittenMarks = totalMarks - paperTwoMarks - mcqMarks;
+			if (paperTwoMarks <= 0 || paperOneWrittenMarks <= 0) {
+				throw new IllegalArgumentException("The paper split must leave positive "
+						+ "written-response marks in both papers " + "after allocating MCQ marks to Paper 1.");
 			}
 		}
 		}

@@ -462,6 +462,34 @@ class PrintableAssessmentWriterTest {
 	}
 
 	@Test
+	void generatesMcqOnlyExaminationWithoutWrittenResponsePages() throws IOException {
+		PrintableAssessmentPlan full = createWrittenAssessmentPlan();
+		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(
+				full.getMultipleChoice().stream().map(PrintableQuestionNumbering.NumberedQuestion::question).toList(),
+				List.of(), List.of());
+		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60);
+		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		Path output = tempDir.resolve("mcq-only");
+		writer.generate(settings, plan, output,
+				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
+		try (var files = Files.list(output)) {
+			assertEquals(List.of("MCQ.pdf", "Marking Guide.pdf", "Paper 1.pdf"),
+					files.map(path -> path.getFileName().toString()).sorted().toList());
+		}
+		String mcq = extractText(output.resolve("MCQ.pdf"));
+		String paperOne = extractText(output.resolve("Paper 1.pdf"));
+		String guide = extractText(output.resolve("Marking Guide.pdf"));
+		assertTrue(mcq.contains("Select the correct species."));
+		assertTrue(paperOne.contains("Section 1"));
+		assertFalse(paperOne.contains("Section 2"));
+		assertFalse(paperOne.contains("ADDITIONAL PAGE FOR STUDENT RESPONSES"));
+		assertTrue(guide.contains("Multiple choice"));
+		assertFalse(guide.contains("Short response: Paper 1"));
+		assertFalse(guide.contains("Short response: Paper 2"));
+		assertFalse(Files.exists(output.resolve("Paper 2.pdf")));
+	}
+
+	@Test
 	void generatesPaperOneOnlyWithOneCombinedMarkingGuide() throws Exception {
 		PrintableAssessmentPlan full = createWrittenAssessmentPlan();
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(

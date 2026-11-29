@@ -154,20 +154,26 @@ public final class PrintableAssessmentWriter {
 	/**
 	 * Appends the complete Paper 1 question and response book.
 	 *
+	 * <p>
+	 * MCQ-only examinations contain the cover and multiple-choice answer grid
+	 * without an empty short-response section or additional written-response pages.
+	 *
 	 * @param document       destination PDF document
 	 * @param fonts          student examination fonts
 	 * @param subject        assessment subject
 	 * @param year           mock assessment year
-	 * @param perusalMinutes perusal time in minutes
-	 * @param workingMinutes working time in minutes
+	 * @param perusalMinutes permitted perusal time
+	 * @param workingMinutes permitted working time
 	 * @param plan           numbered assessment selections
-	 * @throws IOException if PDF processing fails
+	 * @throws IOException if PDF content cannot be reproduced
 	 */
 	public void appendPaperOne(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			int perusalMinutes, int workingMinutes, PrintableAssessmentPlan plan) throws IOException {
 		appendPaperOneOpening(document, fonts, subject, year, perusalMinutes, workingMinutes, plan);
-		appendShortResponse(document, fonts, 1, plan.getPaperOneQuestionCount(), plan.getPaperOneShortResponseMarks(),
-				plan.getPaperOne());
+		if (!plan.getPaperOne().isEmpty()) {
+			appendShortResponse(document, fonts, 1, plan.getPaperOneQuestionCount(),
+					plan.getPaperOneShortResponseMarks(), plan.getPaperOne());
+		}
 	}
 
 	/**

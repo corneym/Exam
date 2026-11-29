@@ -229,6 +229,7 @@ import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
 import au.edu.eq.questionbank.ui.model.CurriculumSelectionModelFactory;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
+import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
 import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
 import au.edu.eq.questionbank.ui.pdf.PdfFilePicker;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
@@ -4416,6 +4417,41 @@ public class QuestionBankApplication extends Application {
 		continueLegacyQuestionImport(primaryStage, config, pending, true);
 	}
 
+	private void recoverAssignmentContributionExportFailure(ApplicationConfig config, UUID assignmentId,
+			Path destination, Throwable exportFailure) {
+		Task<ContributionExportOutcomeInspector.Outcome> recovery = new ApplicationBackgroundTask<>(() -> {
+			try {
+				ManagedAssetPublicationRecovery.recoverPending(config);
+			} catch (IOException | SQLException | RuntimeException recoveryFailure) {
+
+				// A failed recovery is itself durable-state evidence. Preserve it for the
+				// diagnostic message, then classify the state that remains.
+				exportFailure.addSuppressed(recoveryFailure);
+			}
+			return new ContributionExportOutcomeInspector(new SqliteDatabase(config.databasePath()),
+					new ManagedDataLayout(config.dataRoot())).inspect(assignmentId, destination);
+		});
+		recovery.setOnSucceeded(
+				_ -> showAssignmentContributionExportOutcome(recovery.getValue(), destination, exportFailure));
+		recovery.setOnFailed(_ -> {
+			exportFailure.addSuppressed(recovery.getException());
+			refreshAfterContributorAssignmentClosed(refreshFailure -> {
+				contributionExportRunning = false;
+				updateContributorAssignmentActions();
+				String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
+						: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
+				showAlert(Alert.AlertType.ERROR, "Contribution Export Status Unavailable",
+						"The export outcome could not be confirmed.",
+						failureMessage(exportFailure) + refreshDetail + "\n\nSelected destination:\n" + destination
+								+ "\n\nDo not export this assignment again until application recovery "
+								+ "has confirmed the durable outcome.");
+			});
+		});
+		Thread worker = new Thread(recovery, "examwork-assignment-contribution-recovery");
+		worker.setDaemon(true);
+		worker.start();
+	}
+
 	private void refreshActiveExamContext() {
 
 		// Generic and Dashboard capture permit structural navigation. Search-owned
@@ -5493,6 +5529,51 @@ public class QuestionBankApplication extends Application {
 		alert.showAndWait();
 	}
 
+	private void showAssignmentContributionExportOutcome(ContributionExportOutcomeInspector.Outcome outcome,
+			Path destination, Throwable exportFailure) {
+		if (outcome.state() == ContributionExportOutcomeInspector.State.PUBLICATION_FAILED) {
+			contributionExportRunning = false;
+			updateContributorAssignmentActions();
+			showAlert(Alert.AlertType.ERROR, "Contribution Export Failed", "The contribution was not published.",
+					failureMessage(exportFailure) + "\n\nThe assignment remains available. "
+							+ "Correct the reported problem before retrying.");
+			return;
+		}
+		refreshAfterContributorAssignmentClosed(refreshFailure -> {
+			contributionExportRunning = false;
+			updateContributorAssignmentActions();
+			String archiveDetail = outcome.archivePath().map(path -> "\n\nAuthenticated archive:\n" + path)
+					.orElse("\n\nSelected destination:\n" + destination
+							+ "\nThe archive could not be authenticated at that location.");
+			String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
+					: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
+			switch (outcome.state()) {
+			case PUBLICATION_UNCERTAIN -> showAlert(Alert.AlertType.ERROR, "Contribution Publication Unresolved",
+					"The publication outcome remains uncertain.",
+					failureMessage(exportFailure) + archiveDetail + refreshDetail
+							+ "\n\nDo not export another Contribution. Retain every file at the selected "
+							+ "destination and restart the application so exact recovery can retry.");
+			case PUBLISHED_DATABASE_DISPOSAL_REQUIRED ->
+				showAlert(Alert.AlertType.WARNING, "Contribution Published — Recovery Required",
+						"The Contribution was published, but local database disposal did not complete.",
+						failureMessage(exportFailure) + archiveDetail + refreshDetail
+								+ "\n\nDo not export another Contribution. Retain the original archive; "
+								+ "application recovery will retry the validated disposal plan.");
+			case PUBLISHED_MANAGED_FILE_CLEANUP_REQUIRED ->
+				showAlert(Alert.AlertType.WARNING, "Contribution Published — Cleanup Required",
+						"The Contribution and database disposal completed, but managed-file cleanup remains.",
+						failureMessage(exportFailure) + archiveDetail + refreshDetail
+								+ "\n\nDo not export another Contribution. Retain the original archive; "
+								+ "application recovery will retry exact unreferenced-file cleanup.");
+			case COMPLETED -> showAlert(Alert.AlertType.INFORMATION, "Assignment Contribution Submitted",
+					"The Contribution was published and the local assignment was closed.",
+					"Recovery confirmed the durable outcome." + archiveDetail + refreshDetail
+							+ "\n\nSend the retained archive to the coordinator. Do not export another Contribution.");
+			case PUBLICATION_FAILED -> throw new IllegalStateException("Unreachable unpublished outcome");
+			}
+		});
+	}
+
 	private BackupFailureDecision showAutomaticBackupFailure(Stage primaryStage, Throwable failure) {
 		ButtonType retryButton = new ButtonType("Retry", ButtonBar.ButtonData.OK_DONE);
 		ButtonType exitWithoutBackupButton = new ButtonType("Exit Without Backup", ButtonBar.ButtonData.NO);
@@ -6147,12 +6228,20 @@ public class QuestionBankApplication extends Application {
 				database);
 		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
 		SqliteMockExamStore mockExamStore = new SqliteMockExamStore(database);
-		ExamBuilderDialog.AnnualQuestionSelector annualSelector = (owner, section, cohortYear, lockedQuestionIds) -> {
+		ExamBuilderDialog.CompleteQuestionSelector completeSelector = (owner, section, cohortYear,
+				lockedQuestionIds) -> {
 			ExamQuestionSelectionDialog selection = new ExamQuestionSelectionDialog(owner, draft, section,
 					curriculumRepository, retrievalService, questionRepository::findAll, previewService,
 					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds);
-			return selection.showAndWait();
+			return selection.showSelection();
 		};
+
+		// Retain the section-only adapter for the existing Exam Builder
+		// construction and managed-examination APIs.
+		ExamBuilderDialog.AnnualQuestionSelector annualSelector = (owner, section, cohortYear,
+				lockedQuestionIds) -> completeSelector.select(owner, section, cohortYear, lockedQuestionIds)
+						.filter(ExamSelectionOutcome.Manual.class::isInstance)
+						.map(ExamSelectionOutcome.Manual.class::cast).map(ExamSelectionOutcome.Manual::questions);
 		ExamBuilderDialog dialog = new ExamBuilderDialog(primaryStage, draft,
 				(owner, section) -> annualSelector.select(owner, section, mockExamStore.currentYear(), Set.of()),
 				questionRepository::findAll);
@@ -6162,6 +6251,7 @@ public class QuestionBankApplication extends Application {
 		SqlitePortableIdentityRepository identities = new SqlitePortableIdentityRepository(database);
 		dialog.configureDraftFiles(new ExamBuilderDraftFile(identities, questionRepository, mockExamStore));
 		dialog.configureManagedExams(mockExamStore, locallyAuthoritative, annualSelector);
+		dialog.configureCompleteQuestionSelector(completeSelector);
 		dialog.showAndWait();
 	}
 
@@ -7109,86 +7199,6 @@ public class QuestionBankApplication extends Application {
 		worker.setDaemon(true);
 		progress.show();
 		worker.start();
-	}
-
-	private void recoverAssignmentContributionExportFailure(ApplicationConfig config, UUID assignmentId,
-			Path destination, Throwable exportFailure) {
-		Task<ContributionExportOutcomeInspector.Outcome> recovery = new ApplicationBackgroundTask<>(() -> {
-			try {
-				ManagedAssetPublicationRecovery.recoverPending(config);
-			} catch (IOException | SQLException | RuntimeException recoveryFailure) {
-
-				// A failed recovery is itself durable-state evidence. Preserve it for the
-				// diagnostic message, then classify the state that remains.
-				exportFailure.addSuppressed(recoveryFailure);
-			}
-			return new ContributionExportOutcomeInspector(new SqliteDatabase(config.databasePath()),
-					new ManagedDataLayout(config.dataRoot())).inspect(assignmentId, destination);
-		});
-		recovery.setOnSucceeded(
-				_ -> showAssignmentContributionExportOutcome(recovery.getValue(), destination, exportFailure));
-		recovery.setOnFailed(_ -> {
-			exportFailure.addSuppressed(recovery.getException());
-			refreshAfterContributorAssignmentClosed(refreshFailure -> {
-				contributionExportRunning = false;
-				updateContributorAssignmentActions();
-				String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
-						: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
-				showAlert(Alert.AlertType.ERROR, "Contribution Export Status Unavailable",
-						"The export outcome could not be confirmed.",
-						failureMessage(exportFailure) + refreshDetail + "\n\nSelected destination:\n" + destination
-								+ "\n\nDo not export this assignment again until application recovery "
-								+ "has confirmed the durable outcome.");
-			});
-		});
-		Thread worker = new Thread(recovery, "examwork-assignment-contribution-recovery");
-		worker.setDaemon(true);
-		worker.start();
-	}
-
-	private void showAssignmentContributionExportOutcome(ContributionExportOutcomeInspector.Outcome outcome,
-			Path destination, Throwable exportFailure) {
-		if (outcome.state() == ContributionExportOutcomeInspector.State.PUBLICATION_FAILED) {
-			contributionExportRunning = false;
-			updateContributorAssignmentActions();
-			showAlert(Alert.AlertType.ERROR, "Contribution Export Failed", "The contribution was not published.",
-					failureMessage(exportFailure) + "\n\nThe assignment remains available. "
-							+ "Correct the reported problem before retrying.");
-			return;
-		}
-		refreshAfterContributorAssignmentClosed(refreshFailure -> {
-			contributionExportRunning = false;
-			updateContributorAssignmentActions();
-			String archiveDetail = outcome.archivePath().map(path -> "\n\nAuthenticated archive:\n" + path)
-					.orElse("\n\nSelected destination:\n" + destination
-							+ "\nThe archive could not be authenticated at that location.");
-			String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
-					: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
-			switch (outcome.state()) {
-			case PUBLICATION_UNCERTAIN -> showAlert(Alert.AlertType.ERROR, "Contribution Publication Unresolved",
-					"The publication outcome remains uncertain.",
-					failureMessage(exportFailure) + archiveDetail + refreshDetail
-							+ "\n\nDo not export another Contribution. Retain every file at the selected "
-							+ "destination and restart the application so exact recovery can retry.");
-			case PUBLISHED_DATABASE_DISPOSAL_REQUIRED ->
-				showAlert(Alert.AlertType.WARNING, "Contribution Published — Recovery Required",
-						"The Contribution was published, but local database disposal did not complete.",
-						failureMessage(exportFailure) + archiveDetail + refreshDetail
-								+ "\n\nDo not export another Contribution. Retain the original archive; "
-								+ "application recovery will retry the validated disposal plan.");
-			case PUBLISHED_MANAGED_FILE_CLEANUP_REQUIRED ->
-				showAlert(Alert.AlertType.WARNING, "Contribution Published — Cleanup Required",
-						"The Contribution and database disposal completed, but managed-file cleanup remains.",
-						failureMessage(exportFailure) + archiveDetail + refreshDetail
-								+ "\n\nDo not export another Contribution. Retain the original archive; "
-								+ "application recovery will retry exact unreferenced-file cleanup.");
-			case COMPLETED -> showAlert(Alert.AlertType.INFORMATION, "Assignment Contribution Submitted",
-					"The Contribution was published and the local assignment was closed.",
-					"Recovery confirmed the durable outcome." + archiveDetail + refreshDetail
-							+ "\n\nSend the retained archive to the coordinator. Do not export another Contribution.");
-			case PUBLICATION_FAILED -> throw new IllegalStateException("Unreachable unpublished outcome");
-			}
-		});
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive) {

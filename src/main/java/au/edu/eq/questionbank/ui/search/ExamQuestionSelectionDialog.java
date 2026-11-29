@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -18,6 +19,11 @@ import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 import au.edu.eq.questionbank.ui.ScreenAwareWindows;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
+import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionEngine;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionPool;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionReport;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionRequest;
 import javafx.geometry.Pos;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.control.Button;
@@ -26,6 +32,8 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -60,6 +68,10 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 	private final CheckBox availableOnlyCheckBox = new CheckBox("Show available questions only");
 	private final int cohortYear;
 	private final Set<Long> lockedQuestionIds;
+	private final RandomExamSelectionPane randomPane;
+	private final Tab randomTab = new Tab("Random selection");
+	private ExamSelectionOutcome.Generated acceptedGenerated;
+	private final ButtonType useCandidateButtonType = new ButtonType("Use Candidate", ButtonBar.ButtonData.OTHER);
 
 	/**
 	 * Creates a read-only examination Question selector without an external annual
@@ -93,9 +105,15 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 	 * Selecting one constituent selects the entire top-level Question. A
 	 * reservation affecting any constituent makes the whole Question unavailable.
 	 *
+	 * <p>
+	 * Manual selection returns Questions for the requested section. Random
+	 * selection generates and previews a candidate for the complete examination
+	 * without modifying the existing draft.
+	 *
 	 * @param owner                         owning window
 	 * @param draft                         current examination draft
-	 * @param section                       destination examination section
+	 * @param section                       destination examination section for
+	 *                                      manual selection
 	 * @param curriculumRepository          curriculum hierarchy lookup
 	 * @param retrievalService              curriculum-aware Question retrieval
 	 * @param allQuestionsSupplier          complete stored Question retrieval
@@ -129,11 +147,44 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 
 		// Exam Builder must not modify the source Question Bank.
 		searchPane.setReadOnlyQuestionPredicate(_ -> true);
+		randomPane = new RandomExamSelectionPane(draft.getSubject(), curriculumRepository,
+				request -> generateRandomPreview(request, curriculumRepository, retrievalService,
+						outputApplicabilityRepository));
 		configureDialog();
 		configureSelection();
 		configureGeometry();
-		setOnShowing(_ -> searchPane.resetToAllQuestionsOnOpen());
-		setOnHidden(_ -> searchPane.dispose());
+		setOnShowing(_ -> {
+			randomTab.getTabPane().getSelectionModel().selectFirst();
+			searchPane.resetToAllQuestionsOnOpen();
+		});
+		setOnHidden(_ -> {
+			randomPane.dispose();
+			searchPane.dispose();
+		});
+	}
+
+	/**
+	 * Displays the selector and returns the explicitly accepted selection.
+	 *
+	 * <p>
+	 * A manual outcome contains Questions for the requested section. A generated
+	 * outcome contains the candidate for the entire examination. Closing or
+	 * cancelling the dialog produces no selection.
+	 *
+	 * <p>
+	 * This method must be invoked on the JavaFX application thread. It does not
+	 * modify the existing examination draft.
+	 *
+	 * @return accepted selection outcome, or an empty optional if cancelled
+	 */
+	public Optional<ExamSelectionOutcome> showSelection() {
+		acceptedGenerated = null;
+		Optional<List<Question>> selected = showAndWait();
+		if (acceptedGenerated != null) {
+			return Optional.of(acceptedGenerated);
+		}
+		return selected.filter(questions -> !questions.isEmpty())
+				.<ExamSelectionOutcome>map(ExamSelectionOutcome.Manual::new);
 	}
 
 	private void clearSelection() {
@@ -148,8 +199,8 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		setResizable(true);
 		getDialogPane().setId("exam-question-selection-dialog");
 		availableOnlyCheckBox.setId("exam-question-available-only");
-		availableOnlyCheckBox.setTooltip(new Tooltip("Hide Questions that cannot be added to this examination. "
-				+ "Pending selections remain checked when filters change."));
+		availableOnlyCheckBox.setTooltip(new Tooltip("Hide Questions that cannot be added " + "to this examination. "
+				+ "Pending selections remain checked " + "when filters change."));
 		availableOnlyCheckBox.selectedProperty()
 				.addListener((_, _, selected) -> searchPane.setExamAvailableOnly(selected));
 		selectionSummary.setId("exam-question-selection-summary");
@@ -159,10 +210,31 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		HBox selectionRow = new HBox(12, selectionSummary, clearSelectionButton);
 		selectionRow.setAlignment(Pos.CENTER_LEFT);
 		HBox.setHgrow(selectionSummary, Priority.ALWAYS);
-		VBox content = new VBox(8, availableOnlyCheckBox, searchPane, selectionRow);
+		VBox manualContent = new VBox(8, availableOnlyCheckBox, searchPane, selectionRow);
 		VBox.setVgrow(searchPane, Priority.ALWAYS);
-		getDialogPane().setContent(content);
+		Tab manualTab = new Tab("Manual selection", manualContent);
+		manualTab.setId("exam-question-manual-tab");
+		manualTab.setClosable(false);
+		randomTab.setId("exam-question-random-tab");
+		randomTab.setClosable(false);
+		randomTab.setContent(randomPane);
+		randomTab.setDisable(draft.isFinalised());
+		TabPane modes = new TabPane(manualTab, randomTab);
+		modes.setId("exam-question-selection-modes");
+		getDialogPane().setContent(modes);
 		getDialogPane().getButtonTypes().setAll(addButtonType, ButtonType.CANCEL);
+		randomTab.selectedProperty().addListener((_, _, selected) -> {
+			if (selected) {
+				setHeaderText("Random examination selection — Cohort " + cohortYear);
+				randomPane.activate();
+			} else {
+				setHeaderText(section + " — Cohort " + cohortYear);
+			}
+
+			// The existing Add action belongs only to manual
+			// selection. Preserve pending manual selections.
+			updateSelectionSummary();
+		});
 	}
 
 	private void configureGeometry() {
@@ -177,18 +249,41 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 	private void configureSelection() {
 		Button addButton = (Button) getDialogPane().lookupButton(addButtonType);
 		addButton.setId("exam-question-selection-add");
-		addButton.setTooltip(new Tooltip(
-				"Add all checked eligible Questions. " + "Selecting any constituent part selects the entire "
-						+ "multipart Question. Selections remain checked " + "when filters change."));
+		addButton.setTooltip(
+				new Tooltip("Add all checked eligible Questions. " + "Selecting any constituent part selects "
+						+ "the entire multipart Question. " + "Selections remain checked " + "when filters change."));
+		getDialogPane().getButtonTypes().add(1, useCandidateButtonType);
+		Button useCandidateButton = (Button) getDialogPane().lookupButton(useCandidateButtonType);
+		useCandidateButton.setId("random-exam-use-candidate");
+		useCandidateButton.setTooltip(new Tooltip("Accept the complete generated examination candidate. "
+				+ "This does not finalise the examination " + "or reserve its Questions."));
+
+		// Manual and random selection have separate acceptance actions.
+		addButton.visibleProperty().bind(randomTab.selectedProperty().not());
+		addButton.managedProperty().bind(addButton.visibleProperty());
+		useCandidateButton.visibleProperty().bind(randomTab.selectedProperty());
+		useCandidateButton.managedProperty().bind(useCandidateButton.visibleProperty());
+		useCandidateButton.disableProperty()
+				.bind(randomTab.selectedProperty().not().or(randomPane.candidateAvailableProperty().not()));
 		searchPane.configureExamSelection(section.responseType(), this::resolveWholeQuestion, this::unavailableReason,
 				checkedQuestions, this::updateSelectionSummary);
 		setResultConverter(buttonType -> {
-			if (buttonType != addButtonType || checkedQuestions.isEmpty()) {
+			if (buttonType == useCandidateButtonType) {
+				RandomExamSelectionPane.Preview preview = randomPane.preview();
+				if (randomTab.isSelected() && randomPane.candidateAvailableProperty().get() && preview != null) {
+
+					// Preserve the generated outcome independently
+					// of the existing single-section return contract.
+					acceptedGenerated = new ExamSelectionOutcome.Generated(preview.request(), preview.result());
+				}
+				return null;
+			}
+			if (buttonType != addButtonType || randomTab.isSelected() || checkedQuestions.isEmpty()) {
 				return null;
 			}
 
-			// Validate complete pending groups before returning them
-			// to the owning examination.
+			// Validate complete pending groups before returning
+			// them to the owning examination.
 			for (Question question : checkedQuestions.values()) {
 				List<Question> group = resolveWholeQuestion(question);
 				if (group.isEmpty()
@@ -199,6 +294,21 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 			return List.copyOf(checkedQuestions.values());
 		});
 		updateSelectionSummary();
+	}
+
+	private RandomExamSelectionPane.Preview generateRandomPreview(RandomExamSelectionRequest request,
+			CurriculumRepository curriculumRepository, QuestionRetrievalService retrievalService,
+			QuestionOutputApplicabilityRepository outputApplicabilityRepository) {
+
+		// Generate against a separate empty draft. Questions already
+		// in the current editable draft remain available for a
+		// proposed complete replacement.
+		ExamBuilderDraft generationDraft = new ExamBuilderDraft(draft.getSubject());
+		var pool = RandomExamSelectionPool.load(request, generationDraft, getCorpus(), lockedQuestionIds,
+				curriculumRepository, retrievalService, outputApplicabilityRepository);
+		var result = RandomExamSelectionEngine.generate(request, pool);
+		RandomExamSelectionReport report = RandomExamSelectionReport.evaluate(request, result.selections(), pool);
+		return new RandomExamSelectionPane.Preview(request, result, report);
 	}
 
 	private synchronized List<Question> getCorpus() {
@@ -281,7 +391,7 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		int marks = checkedQuestions.values().stream().mapToInt(Question::getMarks).sum();
 		selectionSummary.setText("%d selected — %d %s".formatted(count, marks, marks == 1 ? "mark" : "marks"));
 		Button addButton = (Button) getDialogPane().lookupButton(addButtonType);
-		addButton.setDisable(count == 0 || !valid);
+		addButton.setDisable(randomTab.isSelected() || count == 0 || !valid);
 		clearSelectionButton.setDisable(checkedQuestions.isEmpty());
 	}
 }

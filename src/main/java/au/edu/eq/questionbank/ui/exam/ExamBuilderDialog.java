@@ -27,6 +27,8 @@ import au.edu.eq.questionbank.pdf.PrintableQuestionNumbering;
 import au.edu.eq.questionbank.ui.ScreenAwareWindows;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
+import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionRequest;
 import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.concurrent.Task;
@@ -118,6 +120,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private final Button printButton = new Button("Print PDF...");
 	private boolean printing;
 	private final Label printStatus = new Label();
+	private CompleteQuestionSelector completeQuestionSelector;
 
 	/**
 	 * Creates an examination builder supporting standalone Question selection.
@@ -159,6 +162,28 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		configureHandlers();
 		configureLayout();
 		refresh();
+	}
+
+	/**
+	 * Configures a selector supporting both manual Question additions and complete
+	 * generated examination candidates.
+	 *
+	 * <p>
+	 * Call before displaying the Exam Builder. When configured, this selector
+	 * supersedes the existing section-only selector for Question selection
+	 * operations.
+	 *
+	 * @param selector selection operation supporting both modes
+	 * @throws NullPointerException  if the selector is null
+	 * @throws IllegalStateException if the dialog is already showing or the
+	 *                               complete selector has already been configured
+	 */
+	public void configureCompleteQuestionSelector(CompleteQuestionSelector selector) {
+		if (isShowing() || completeQuestionSelector != null) {
+			throw new IllegalStateException(
+					"The complete Question selector must be configured " + "once, before displaying the Exam Builder.");
+		}
+		completeQuestionSelector = Objects.requireNonNull(selector, "selector");
 	}
 
 	/**
@@ -414,6 +439,74 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		worker.start();
 	}
 
+	private void acceptGeneratedCandidate(ExamSelectionOutcome.Generated generated, int cohortYear)
+			throws SQLException {
+		if (draft.isFinalised() || generating) {
+			return;
+		}
+		if (corpusSupplier == null) {
+			throw new IllegalStateException(
+					"Complete candidate acceptance requires " + "the authoritative Question corpus.");
+		}
+		var result = generated.result();
+		var request = generated.request();
+		boolean replacing = !draft.isEmpty();
+		boolean bestEffort = !result.compliant();
+		if (replacing || bestEffort) {
+			StringBuilder message = new StringBuilder();
+			if (replacing) {
+				message.append("All existing Question selections will be replaced.\n\n");
+			}
+			message.append(
+					"The generated candidate contains %d whole Questions ".formatted(result.wholeQuestionCount()));
+			message.append("worth %d marks.\n\n".formatted(result.totalMarks()));
+			if (bestEffort) {
+				message.append("WARNING: This candidate does not satisfy " + "all mandatory generation constraints.\n\n"
+						+ "Review and manually adjust its Questions " + "before finalising the examination.\n\n");
+			}
+			message.append("The examination identity and assessment settings "
+					+ "will be preserved. No Questions will be " + "reserved by accepting this candidate.");
+			if (!confirmManagedAction("Use generated candidate",
+					replacing ? "Replace the current examination selections?" : "Accept this best-effort candidate?",
+					message.toString(), "Use Candidate")) {
+				statusLabel.setText("Random candidate not accepted. " + "Existing draft unchanged.");
+				return;
+			}
+		}
+
+		// Re-read the authoritative corpus and reservation state
+		// after the selector and any confirmation dialog have closed.
+		List<Question> corpus = List.copyOf(corpusSupplier.get());
+		Set<Long> currentLocks = managedStore == null ? Set.of()
+				: managedStore.lockedQuestionIds(draft.getSubject(), cohortYear);
+		draft.replaceWithGeneratedSelection(result, corpus, currentLocks);
+
+		// Composition is determined by the accepted configuration,
+		// not by the section from which the selector was opened.
+		managedIncludePaperTwo = request.composition() == RandomExamSelectionRequest.Composition.MCQ_P1_P2;
+		updatePaperTwoControls();
+
+		// Select the first populated section, including MCQ-only
+		// candidates and best-effort candidates with missing sections.
+		for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
+			if (!draft.getQuestions(section).isEmpty()) {
+				sectionBox.setValue(section);
+				break;
+			}
+		}
+		changed();
+		var selectedSection = sectionBox.getValue();
+		if (selectedSection != null && !draft.getQuestions(selectedSection).isEmpty()) {
+			selectQuestion(draft.getQuestions(selectedSection).getFirst().getId());
+		}
+		statusLabel.setText(bestEffort
+				? "Best-effort candidate accepted. " + "Review its mandatory constraint failures "
+						+ "before finalising."
+				: "Random candidate accepted — "
+						+ "%d Questions, %d marks. ".formatted(draft.getTopLevelSelectedCount(), result.totalMarks())
+						+ "The examination remains an editable draft.");
+	}
+
 	private void addQuestion() {
 		if (draft.isFinalised() || generating) {
 			return;
@@ -430,19 +523,39 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			return;
 		}
 		try {
-			int cohortYear = managedStore == null ? 0 : readInteger(yearField, "Assessment year");
-			if (managedStore != null && cohortYear < 1) {
+			int cohortYear = managedStore == null && completeQuestionSelector == null ? 0
+					: readInteger(yearField, "Assessment year");
+			if ((managedStore != null || completeQuestionSelector != null) && cohortYear < 1) {
 				throw new IllegalArgumentException("Assessment year must be positive.");
 			}
 			Window owner = getDialogPane().getScene().getWindow();
-			Optional<List<Question>> selection;
-			if (managedStore == null) {
-				selection = questionSelector.apply(owner, section);
+			List<Question> selected;
+			if (completeQuestionSelector != null) {
+				Set<Long> locked = managedStore == null ? Set.of()
+						: managedStore.lockedQuestionIds(draft.getSubject(), cohortYear);
+				Optional<ExamSelectionOutcome> selection = completeQuestionSelector.select(owner, section, cohortYear,
+						locked);
+				if (selection.isEmpty()) {
+					return;
+				}
+				ExamSelectionOutcome outcome = selection.orElseThrow();
+				if (outcome instanceof ExamSelectionOutcome.Generated generated) {
+					acceptGeneratedCandidate(generated, cohortYear);
+					return;
+				}
+				selected = ((ExamSelectionOutcome.Manual) outcome).questions();
 			} else {
-				Set<Long> locked = managedStore.lockedQuestionIds(draft.getSubject(), cohortYear);
-				selection = managedQuestionSelector.select(owner, section, cohortYear, locked);
+
+				// Preserve the existing section-specific selection API.
+				Optional<List<Question>> selection;
+				if (managedStore == null) {
+					selection = questionSelector.apply(owner, section);
+				} else {
+					Set<Long> locked = managedStore.lockedQuestionIds(draft.getSubject(), cohortYear);
+					selection = managedQuestionSelector.select(owner, section, cohortYear, locked);
+				}
+				selected = selection.orElse(List.of());
 			}
-			List<Question> selected = selection.orElse(List.of());
 			if (selected.isEmpty()) {
 				return;
 			}
@@ -454,8 +567,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 					: List.copyOf(corpusSupplier.get());
 			if (managedStore != null) {
 
-				// Revalidate reservations that may have
-				// changed while the chooser was open.
+				// Revalidate reservations that may have changed
+				// while the chooser was open.
 				Set<Long> currentLocks = managedStore.lockedQuestionIds(draft.getSubject(), cohortYear);
 				for (Question candidate : selected) {
 					List<Question> group = draft.eligibleWholeQuestion(section, candidate, corpus);
@@ -1450,6 +1563,26 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		 * @return selected Questions, or empty when selection is cancelled
 		 */
 		Optional<List<Question>> select(Window owner, ExamBuilderDraft.Section section, int cohortYear,
+				Set<Long> lockedQuestionIds);
+	}
+
+	/**
+	 * Opens a Question selector supporting manual selections and generated complete
+	 * examination candidates.
+	 */
+	@FunctionalInterface
+	public interface CompleteQuestionSelector {
+
+		/**
+		 * Opens the selector with the current annual reservation snapshot.
+		 *
+		 * @param owner             owning window
+		 * @param section           destination section for manual selection
+		 * @param cohortYear        examination cohort calendar year
+		 * @param lockedQuestionIds snapshot of reserved Question identifiers
+		 * @return accepted selection outcome, or empty if cancelled
+		 */
+		Optional<ExamSelectionOutcome> select(Window owner, ExamBuilderDraft.Section section, int cohortYear,
 				Set<Long> lockedQuestionIds);
 	}
 

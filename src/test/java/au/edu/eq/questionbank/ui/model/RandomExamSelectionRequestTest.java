@@ -113,14 +113,16 @@ class RandomExamSelectionRequestTest {
 
 	@Test
 	void derivesTwoPaperTargets() {
-		var request = createRequest(Composition.MCQ_P1_P2, 100, 20, 50, singleUnit());
-		assertTargets(request, 20, 40, 40);
+		var request = createRequest(Composition.MCQ_P1_P2, 110, 20, 50, singleUnit());
+		assertTargets(request, 20, 35, 55);
+		assertEquals(55, request.paperOneTotalMarks());
 	}
 
 	@Test
 	void derivesUnequalWrittenPaperTargets() {
 		var request = createRequest(Composition.MCQ_P1_P2, 100, 20, 25, singleUnit());
-		assertTargets(request, 20, 60, 20);
+		assertTargets(request, 20, 55, 25);
+		assertEquals(75, request.paperOneTotalMarks());
 	}
 
 	@Test
@@ -198,9 +200,18 @@ class RandomExamSelectionRequestTest {
 	}
 
 	@Test
+	void rejectsPaperSplitThatLeavesNoPaperOneWrittenMarks() {
+		assertThrows(IllegalArgumentException.class,
+				() -> createRequest(Composition.MCQ_P1_P2, 100, 20, 80, singleUnit()));
+		assertThrows(IllegalArgumentException.class,
+				() -> createRequest(Composition.MCQ_P1_P2, 100, 20, 90, singleUnit()));
+	}
+
+	@Test
 	void roundsWrittenTargetsWithoutLosingMarks() {
 		var request = createRequest(Composition.MCQ_P1_P2, 101, 20, 50, singleUnit());
-		assertTargets(request, 20, 40, 41);
+		assertTargets(request, 20, 30, 51);
+		assertEquals(50, request.paperOneTotalMarks());
 		assertEquals(81, request.writtenMarks());
 	}
 

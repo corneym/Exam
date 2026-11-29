@@ -518,21 +518,33 @@ public final class RandomExamSelectionReport {
 		 * Returns the optional deviation from equal Subtopic marks.
 		 *
 		 * <p>
-		 * Only eligible Subtopics count toward the balancing objective. Zero indicates
-		 * an equal distribution or no available Subtopics.
+		 * A Topic with available Subtopics but no selected marks receives the maximum
+		 * imbalance penalty. Marks without a Subtopic attribution also contribute to
+		 * the imbalance.
 		 *
-		 * @return non-negative normalised imbalance penalty
+		 * @return imbalance penalty between zero and ten
 		 */
 		public double subtopicImbalance() {
-			if (availableSubtopics.isEmpty() || marks.achieved() <= EPSILON) {
-				return 0;
+			if (availableSubtopics.isEmpty()) {
+				return 0.0;
 			}
-			double target = marks.achieved() / availableSubtopics.size();
-			double deviation = 0;
+			if (marks.achieved() <= EPSILON) {
+				return 10.0;
+			}
+			double targetShare = 1.0 / availableSubtopics.size();
+			double deviation = 0.0;
+			double classifiedMarks = 0.0;
 			for (long subtopicId : availableSubtopics) {
-				deviation += Math.abs(subtopicMarks.getOrDefault(subtopicId, 0.0) - target);
+				double actualMarks = subtopicMarks.getOrDefault(subtopicId, 0.0);
+				classifiedMarks += actualMarks;
+				double actualShare = actualMarks / marks.achieved();
+				deviation += Math.abs(actualShare - targetShare);
 			}
-			return 10.0 * deviation / marks.achieved();
+
+			// Include Topic marks that cannot be attributed to an
+			// available Subtopic in the optional balancing penalty.
+			double unattributedShare = Math.max(0.0, (marks.achieved() - classifiedMarks) / marks.achieved());
+			return 10.0 * Math.min(1.0, (deviation + unattributedShare) / 2.0);
 		}
 	}
 

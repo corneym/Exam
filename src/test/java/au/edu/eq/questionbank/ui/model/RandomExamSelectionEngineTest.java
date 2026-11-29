@@ -232,14 +232,14 @@ class RandomExamSelectionEngineTest {
 	void generatesTwoPaperExaminationWithoutDuplicateQuestions() {
 		var request = request(Composition.MCQ_P1_P2, 22, 2, 50, 0, singleUnit(), 12345L);
 		List<WholeQuestionCandidate> pool = List.of(mcq(1, subtopicThreeOne), mcq(2, subtopicThreeOne),
-				written(3, 5, subtopicThreeOne), written(4, 5, subtopicThreeOne), written(5, 5, subtopicThreeOne),
-				written(6, 5, subtopicThreeOne), written(7, 5, subtopicThreeOne));
+				written(3, 4, subtopicThreeOne), written(4, 5, subtopicThreeOne), written(5, 5, subtopicThreeOne),
+				written(6, 6, subtopicThreeOne));
 		SearchResult result = RandomExamSelectionEngine.generate(request, pool);
 		assertTrue(result.compliant());
 		assertEquals(22, result.totalMarks());
 		assertEquals(2, result.marks(Section.MULTIPLE_CHOICE));
-		assertEquals(10, result.marks(Section.PAPER_ONE_WRITTEN));
-		assertEquals(10, result.marks(Section.PAPER_TWO_WRITTEN));
+		assertEquals(9, result.marks(Section.PAPER_ONE_WRITTEN));
+		assertEquals(11, result.marks(Section.PAPER_TWO_WRITTEN));
 		assertEquals(6, result.wholeQuestionCount());
 		assertEquals(6, selectedQuestionIds(result).size());
 	}
@@ -429,14 +429,14 @@ class RandomExamSelectionEngineTest {
 
 	@Test
 	void usesRequestedUnequalPaperSplit() {
-		var request = request(Composition.MCQ_P1_P2, 22, 2, 25, 0, singleUnit(), 12345L);
+		var request = request(Composition.MCQ_P1_P2, 24, 2, 25, 0, singleUnit(), 12345L);
 		List<WholeQuestionCandidate> pool = List.of(mcq(1, subtopicThreeOne), mcq(2, subtopicThreeOne),
-				written(3, 5, subtopicThreeOne), written(4, 5, subtopicThreeOne), written(5, 5, subtopicThreeOne),
-				written(6, 5, subtopicThreeOne));
+				written(3, 8, subtopicThreeOne), written(4, 8, subtopicThreeOne), written(5, 6, subtopicThreeOne));
 		SearchResult result = RandomExamSelectionEngine.generate(request, pool);
 		assertTrue(result.compliant());
-		assertEquals(15, result.marks(Section.PAPER_ONE_WRITTEN));
-		assertEquals(5, result.marks(Section.PAPER_TWO_WRITTEN));
+		assertEquals(16, result.marks(Section.PAPER_ONE_WRITTEN));
+		assertEquals(6, result.marks(Section.PAPER_TWO_WRITTEN));
+		assertEquals(24, result.totalMarks());
 	}
 
 	private Question createQuestion(long id, String code, int marks, QuestionResponseType responseType,
