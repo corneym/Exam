@@ -325,41 +325,30 @@ class ContributorCorpusScopeResolverTest {
 	@Test
 	void outputAuthorityExcludesEntireMultipartQuestionWhenAnyConstituentIsProhibited() throws Exception {
 		Question baseline = new SqliteQuestionRepository(database).findAll().getFirst();
-
 		SourceQuestion source = new SourceQuestion(9000, baseline.getBooklet(), "21");
-
 		Question first = new Question(9001, baseline.getBooklet(), "21a", "First part", 1, List.of(),
 				baseline.getClassification(), false, source, null, QuestionResponseType.WRITTEN_RESPONSE);
-
 		Question second = new Question(9002, baseline.getBooklet(), "21b", "Second part", 1, List.of(),
 				baseline.getClassification(), false, source, null, QuestionResponseType.WRITTEN_RESPONSE);
-
 		second.setAnswer(new Answer(9002, "Answer", List.of()));
-
 		List<Question> corpus = List.of(first, baseline, second);
-
 		Set<Long> visibleExams = Set.of(baseline.getExam().getId());
-
 		ContributorCorpusScope permitted = new ContributorCorpusScope(subject.getId(), Context.HOD, null, visibleExams);
-
 		assertEquals(corpus, permitted.selectWholeOutputQuestions(corpus));
 
 		// A prohibited Question excludes its otherwise permitted sibling.
 		ContributorCorpusScope hiddenQuestion = new ContributorCorpusScope(subject.getId(), Context.HOD, null,
 				visibleExams, Set.of(second.getId()), Set.of());
-
 		assertEquals(List.of(baseline), hiddenQuestion.selectWholeOutputQuestions(corpus));
 
 		// A prohibited Answer has the same whole-Question consequence.
 		ContributorCorpusScope hiddenAnswer = new ContributorCorpusScope(subject.getId(), Context.HOD, null,
 				visibleExams, Set.of(), Set.of(second.getAnswer().getId()));
-
 		assertEquals(List.of(baseline), hiddenAnswer.selectWholeOutputQuestions(corpus));
 
 		// Assignment-only context cannot generate examination output.
 		ContributorCorpusScope prohibited = new ContributorCorpusScope(subject.getId(), Context.ASSIGNMENT_ONLY, null,
 				Set.of());
-
 		assertThrows(IllegalStateException.class, () -> prohibited.selectWholeOutputQuestions(corpus));
 	}
 

@@ -83,12 +83,9 @@ public record ContributorCorpusScope(long subjectId, Context context, UUID assig
 		if (!permitsOutput()) {
 			throw new IllegalStateException("Examination output is unavailable in the current context.");
 		}
-
 		List<Question> snapshot = List.copyOf(questions);
-
 		record SourceGroup(long bookletId, long sourceId) {
 		}
-
 		Set<SourceGroup> excludedGroups = new HashSet<>();
 
 		// Identify prohibited multipart groups before removing individual
@@ -99,7 +96,6 @@ public record ContributorCorpusScope(long subjectId, Context context, UUID assig
 						.add(new SourceGroup(question.getBooklet().getId(), question.getSourceQuestion().getId()));
 			}
 		}
-
 		return snapshot.stream().filter(this::includesAnswer)
 				.filter(question -> question.getSourceQuestion() == null || !excludedGroups
 						.contains(new SourceGroup(question.getBooklet().getId(), question.getSourceQuestion().getId())))
