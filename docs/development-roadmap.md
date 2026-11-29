@@ -215,11 +215,12 @@ The packaged launcher path was manually verified with both a jpackage applicatio
 Sprint 24 implements the first shared-faculty operating model. The one standard application uses independent local data roots and typed `.examwork` files rather than accounts, a server, shared SQLite or two-way synchronisation.
 
 - Locally authoritative Subjects are editable, subject to Exam assignment locks. A coordinator issues one whole-Exam Work Assignment and accepts one final Contribution for that exact outstanding assignment or explicitly cancels it. Late, duplicate or foreign returns do not mutate the authoritative corpus.
-- Contributors capture new assigned work and correct their own unsent additions; issued baseline content/structure remains protected. A successful final export closes the assignment locally and preserves the original archive for resend. The current implementation retains submitted working data; #301 will simplify this rather than extend worker-side historical reconciliation.
+- Contributors capture new assigned work and correct their own unsent additions; issued baseline content/structure remains protected. Under #301, durable final publication closes the assignment locally and recoverably disposes of its exclusive working corpus without coordinator acknowledgement. Detached baseline/submission/replay evidence and the original archive remain available for resend. Later assignments install independent complete baselines without prior-return acceptance evidence.
+- Under #303, operational context scopes contributor Search/inspection to the selected active assignment and prohibits revision/examination output and Exam Builder there. Submitted/removed assignment-only content is hidden; independent local and HoD browsing/output remains available in ordinary context.
 - HoD installations can import multiple independent read-only Subjects and approve subsequent snapshots from the correct originating authority. Initial and refresh imports preserve portable identity, provenance, accepted revision/freshness evidence, validation, automatic full backups and transactional managed-asset recovery.
 - Read-only protection is enforced beyond the UI. The final P1 audit correction resolves ownership from persisted records and guards ordinary Exam, capture, curriculum, asset, legacy-import, issuance and snapshot-export paths. Approved Subject import/refresh remains the authorised replacement path.
 
-Current fail-closed limits and accepted usability/scope findings are documented in [offline-exchange.md](offline-exchange.md) and [#301–#309](design/backlog.md). Do not conflate logical contributor closure with physical data disposal, or claim that all subsequent assignments can replace any retained corpus. Keep production data upgrade and recovery compatibility.
+Current fail-closed limits and remaining usability findings are documented in [offline-exchange.md](offline-exchange.md) and the [backlog](design/backlog.md). Disposal is scoped cache eviction, not deletion of independently owned authoritative/imported content. Replacement assignments still protect unsent work, other assignments and shared dependencies. Keep production data upgrade and recovery compatibility.
 
 ## 4. Development history
 
@@ -333,17 +334,23 @@ The Sprint 15 selected scope was #99, #94 and #27, with performance decompositio
 
 Parent #36 and exchange infrastructure #268–#275 culminated in #276. The approved operating model replaces routine receipts, repeated partial returns and arbitrary same-Subject reconciliation with single final assignment Contributions and explicitly approved authoritative Subject Snapshot refresh.
 
-At the audited checkpoint, the three main workflows have passed consolidated manual acceptance with 17/18 reported passes and accepted known limitations. The imported-Subject authority P1 correction was verified by all 22 CI checks and clean Javadoc. No schema migration was needed for that correction. Remaining D21 and D23–D31 work is deferred to #301–#309.
+At the audited checkpoint, the three main workflows had passed consolidated manual acceptance with 17/18 reported passes and accepted known limitations. The imported-Subject authority P1 correction was verified by all 22 CI checks and clean Javadoc. No schema migration was needed for that correction. D21 and D23–D31 were deferred to #301–#309; the later #301/#303 implementation is recorded below.
 
 See [Sprint 24 record](design/sprint-24-offline-exchange.md) for exact checkpoint commits, audit evidence and acceptance. Final PR/merge and new release publication were pending on 26 November 2026.
 
+### Sprint 26 — Contributor lifecycle and exchange simplification
+
+[#301](https://github.com/corneym/Exam/issues/301) and [#303](https://github.com/corneym/Exam/issues/303) are implemented and closed: recoverable contributor-corpus disposal, independent replacement assignments and operational-context browsing/output restrictions replace the retained-worker-corpus model.
+
+[#317](https://github.com/corneym/Exam/issues/317) removes obsolete assignment reconciliation-evidence generation, operational receipt/acknowledgement/rebase services and general two-way Subject review machinery. Coordinator reconciliation and identity mapping, Subject Snapshot import/authoritative refresh, validation, backup and recovery remain active. Historical package readers, receipt persistence/triggers/migrations and multiple-return lineage remain compatible; schema v52 and package format v1 are unchanged. Implementation is complete, with all 22 CI checks reported passed by the maintainer for `850d633d528d606a397791b1adff83f091378a77`; #317 remains open and is not yet merged.
+
 ## 5. Forward direction
 
-Complete the verified Sprint 24 candidate's documentation, protected-branch integration and formal release gate, then deploy to other Subject departments. Do not expand release scope to implement deferred limitations.
+The Sprint 24 release steps above are historical checkpoint requirements. Current #317 closeout requires documentation reconciliation and the protected-branch review/merge process; CI success alone does not imply merge, issue closure or release publication. Do not expand closeout scope to implement deferred limitations.
 
 Beyond this release, priorities remain deliberately issue-driven:
 
-- Simplify contributor lifecycle and subsequent assignment installation (#301), with #303 and #309 coordinated where necessary. Prefer removing unnecessary worker reconciliation to adding further complexity.
+- Safe imported-package archive cleanup (#309) remains distinct from the completed contributor working-corpus disposal (#301); preserve original Contributions needed for resend.
 - Address measured Dashboard latency and remaining accepted UI/workflow improvements (#302, #304–#308) when selected.
 - Consider safe whole-Subject deletion/reimport (#300), consolidated baseline schema for new installations (#297), and trusted Windows signing (#217) according to project priorities.
 - Printable/vector-preserving assessment and solution output (#38) and Exam Builder (#37) remain future product areas.

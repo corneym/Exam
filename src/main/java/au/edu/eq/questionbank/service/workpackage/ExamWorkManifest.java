@@ -227,7 +227,7 @@ public record ExamWorkManifest(int formatVersion, UUID packageId, ExamWorkPackag
 		BASELINE,
 		/** Structured indexes describing package content. */
 		INDEX,
-		/** Import acknowledgement and reconciliation outcomes. */
+		/** Historical import outcomes retained for released-package recognition. */
 		RECEIPT
 	}
 

@@ -22,6 +22,11 @@ import org.junit.platform.launcher.TestPlan;
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
 import org.junit.platform.launcher.core.LauncherFactory;
 
+import au.edu.eq.questionbank.service.workpackage.NonUIWorkPackageArchivesTests;
+import au.edu.eq.questionbank.service.workpackage.NonUIWorkPackageAssignmentsTests;
+import au.edu.eq.questionbank.service.workpackage.NonUIWorkPackageContributionsTests;
+import au.edu.eq.questionbank.service.workpackage.NonUIWorkPackageSubjectImportTests;
+
 class NonUiSuitePartitionCoverageTest {
 
 	@Test
@@ -49,8 +54,13 @@ class NonUiSuitePartitionCoverageTest {
 			return identifiers;
 		};
 		Set<String> expected = discover.apply(NonUITests.class);
-		Class<?>[] batches = { NonUIRepositoryTests.class, NonUIWorkPackageTests.class, NonUIServiceTests.class,
-				NonUICoreTests.class, NonUIImportOutputTests.class };
+
+		// Match the concrete eleven batches selected by the GitHub CI matrix.
+		Class<?>[] batches = { NonUIRepositoryAssessmentTests.class, NonUIRepositoryCurriculumTests.class,
+				NonUIRepositoryIdentityTests.class, NonUIRepositorySqliteTests.class,
+				NonUIWorkPackageArchivesTests.class, NonUIWorkPackageAssignmentsTests.class,
+				NonUIWorkPackageContributionsTests.class, NonUIWorkPackageSubjectImportTests.class,
+				NonUIServiceTests.class, NonUICoreTests.class, NonUIImportOutputTests.class };
 		Map<String, List<String>> assignments = new TreeMap<>();
 		for (Class<?> batch : batches) {
 			Set<String> discovered = discover.apply(batch);

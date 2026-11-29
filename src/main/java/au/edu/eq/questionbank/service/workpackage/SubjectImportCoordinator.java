@@ -40,7 +40,7 @@ import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.Stage
 import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate.Certificate;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportGraphWriter.DecodedPackage;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportSnapshotFingerprint.Fingerprint;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 
 /**
  * Coordinates an approved and recoverable Subject import into the master.
@@ -48,8 +48,8 @@ import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Ke
  * <p>
  * All operations run under the shared managed-asset publication lock. Before
  * any publication, the coordinator creates a validated full backup, copies and
- * validates contributor bytes, acquires a SQLite write reservation and
- * re-exports the master Subject to reject a stale preview.
+ * validates incoming bytes, acquires a SQLite write reservation and revalidates
+ * destination absence or the approved authoritative refresh.
  *
  * <p>
  * Approved managed files are hard-linked from durable staging before the graph
@@ -89,8 +89,6 @@ public final class SubjectImportCoordinator {
 	 * originating identity, and register imported authority within the graph
 	 * transaction.
 	 *
-	 * @param masterSubjectId existing master Subject local ID reviewed in preview,
-	 *                        or zero for a new Subject
 	 * @param plan            complete coordinator-approved import plan
 	 * @param incomingArchive original Subject archive
 	 * @param backupDirectory safe full-backup destination
@@ -100,16 +98,11 @@ public final class SubjectImportCoordinator {
 	 * @throws IOException     if validation, publication or recovery fails
 	 * @throws BackupException if a verified full backup cannot be prepared
 	 */
-	public Result execute(long masterSubjectId, SubjectImportApprovalPlan plan, Path incomingArchive,
-			Path backupDirectory, String approvalNote) throws SQLException, IOException, BackupException {
+	private Result executeInstallation(SubjectImportApprovalPlan plan, Path incomingArchive, Path backupDirectory,
+			String approvalNote) throws SQLException, IOException, BackupException {
 		Objects.requireNonNull(plan, "plan");
 		Objects.requireNonNull(incomingArchive, "incomingArchive");
 		Objects.requireNonNull(backupDirectory, "backupDirectory");
-		boolean newSubject = plan.isNewSubjectInstallation();
-		if (newSubject ? masterSubjectId != 0 : masterSubjectId < 1) {
-			throw new IllegalArgumentException(
-					"Destination Subject ID does not match " + "the approved import operation");
-		}
 		if (approvalNote == null || approvalNote.isBlank() || approvalNote.length() > 4000) {
 			throw new IllegalArgumentException("Import approval needs 1–4000 characters of rationale");
 		}
@@ -123,18 +116,15 @@ public final class SubjectImportCoordinator {
 			var existing = ledger.find(packageId);
 			if (existing.isPresent()) {
 				PackageEntry previous = existing.get();
-				if (!previous.archiveSha256().equals(plan.reviewedIncoming().archiveSha256())
-						|| (!newSubject && !previous.approvalSha256().equals(plan.approvalSha256()))) {
+				if (!previous.archiveSha256().equals(plan.reviewedIncoming().archiveSha256())) {
 					throw new IOException("Package identity already recorded " + "with different approval or bytes");
 				}
 				return new Result(packageId, previous.outcome() == PackageOutcome.APPLIED, true,
 						previous.backupArchivePath());
 			}
-			if (newSubject) {
-				UUID localInstallationId = new SqlitePortableIdentityRepository(database).installationId();
-				if (localInstallationId.equals(plan.reviewedIncoming().originInstallationId())) {
-					throw new IOException("Cannot import a Subject snapshot " + "from the current installation");
-				}
+			UUID localInstallationId = new SqlitePortableIdentityRepository(database).installationId();
+			if (localInstallationId.equals(plan.reviewedIncoming().originInstallationId())) {
+				throw new IOException("Cannot import a Subject snapshot " + "from the current installation");
 			}
 
 			// A verified full backup always precedes staging
@@ -154,20 +144,10 @@ public final class SubjectImportCoordinator {
 					connection.setAutoCommit(false);
 					try {
 						reserveWriter(connection);
-						if (newSubject) {
 
-							// Revalidate destination absence by both
-							// name and originating Subject identity.
-							// A renamed Subject must not bypass this
-							// transactional installation boundary.
-							requireNewSubjectDestination(connection, plan.reviewedIncoming());
-							requireNewSubjectProviders(connection, plan, decoded);
-						} else {
-
-							// Preserve existing reconciliation
-							// stale-master protection.
-							requireFreshMaster(masterSubjectId, plan);
-						}
+						// Revalidate absence by both name and originating identity.
+						requireNewSubjectDestination(connection, plan.reviewedIncoming());
+						requireNewSubjectProviders(connection, plan, decoded);
 						gate.requireIntact(packageId, backup);
 						journal.publishFiles(packageId);
 						Map<Key, UUID> canonical = writer.apply(connection, plan, staged, decoded, approvalNote);
@@ -176,12 +156,9 @@ public final class SubjectImportCoordinator {
 						gate.requireIntact(packageId, backup);
 						recordPackage(connection, plan, backup, approvalNote, decoded.manifest());
 						recordItems(connection, plan, canonical);
-						if (newSubject) {
 
-							// Authority and terminal package history
-							// commit atomically with the imported graph.
-							recordNewSubjectAuthority(connection, plan, canonical);
-						}
+						// Authority, graph and terminal history commit atomically.
+						recordNewSubjectAuthority(connection, plan, canonical);
 						connection.commit();
 						committed = true;
 					} catch (SQLException | IOException | RuntimeException failure) {
@@ -266,7 +243,7 @@ public final class SubjectImportCoordinator {
 		SubjectImportApprovalPlan plan = SubjectImportApprovalPlan.prepareNewSubject(inspection, providers);
 		Path backupDirectory = config.dataRoot().resolve("backups").resolve("pre-import");
 		Files.createDirectories(backupDirectory);
-		return execute(0L, plan, incomingArchive, backupDirectory,
+		return executeInstallation(plan, incomingArchive, backupDirectory,
 				"Approved complete authoritative Subject installation");
 	}
 
@@ -445,8 +422,6 @@ public final class SubjectImportCoordinator {
 			case INSERT_RECORD -> ItemOutcome.INSERTED;
 			case LINK_ALIAS -> ItemOutcome.ALIAS_LINKED;
 			case COPY_ASSET -> ItemOutcome.COPIED;
-			case KEEP_ASSET, PRESERVE_CONFLICT -> ItemOutcome.PRESERVED;
-			case SKIP -> ItemOutcome.REJECTED;
 			};
 			UUID canonicalId = canonical.get(action.key());
 			UUID revision = null;
@@ -455,18 +430,16 @@ public final class SubjectImportCoordinator {
 				revision = identities.findByPortableId(connection, EntityType.valueOf(type), canonicalId)
 						.orElseThrow(() -> new SQLException("Missing imported canonical revision")).revisionId();
 			}
-			ledger.recordItem(connection, new ItemEntry(packageId, EntryKind.valueOf(action.key().kind()),
-					action.key().value(), action.classification(),
-					action.decision() == SubjectReconciliationReview.Decision.REJECT ? CoordinatorDecision.REJECT
-							: CoordinatorDecision.ACCEPT,
-					outcome, canonicalId, revision,
-					action.justification().isBlank() ? action.reason() : action.justification()));
+			ledger.recordItem(connection,
+					new ItemEntry(packageId, EntryKind.valueOf(action.key().kind()), action.key().value(),
+							action.classification(), CoordinatorDecision.ACCEPT, outcome, canonicalId, revision,
+							action.justification().isBlank() ? action.reason() : action.justification()));
 		}
 	}
 
 	private void recordNewSubjectAuthority(Connection connection, SubjectImportApprovalPlan plan,
 			Map<Key, UUID> canonical) throws SQLException {
-		Key subjectKey = SubjectReconciliationReview.recordKey("SUBJECT", plan.reviewedIncoming().subjectId());
+		Key subjectKey = SubjectImportApprovalPlan.recordKey("SUBJECT", plan.reviewedIncoming().subjectId());
 		UUID canonicalSubjectId = canonical.get(subjectKey);
 		if (canonicalSubjectId == null) {
 			throw new SQLException("Imported Subject has no canonical identity");
@@ -491,8 +464,7 @@ public final class SubjectImportCoordinator {
 				|| !manifest.subjectName().equals(incoming.subjectName())) {
 			throw new SQLException("Decoded Subject snapshot differs from approved package");
 		}
-		String destinationFingerprint = plan.isNewSubjectInstallation() ? "0".repeat(64)
-				: plan.reviewedMaster().contentSha256();
+		String destinationFingerprint = "0".repeat(64);
 
 		// An absent destination has no previous Subject content.
 		// The zero digest records that condition without fabricating
@@ -612,26 +584,6 @@ public final class SubjectImportCoordinator {
 				ResultSet result = statement.executeQuery("PRAGMA foreign_key_check")) {
 			if (result.next()) {
 				throw new SQLException("Subject import would commit broken foreign-key relationships");
-			}
-		}
-	}
-
-	/**
-	 * Exports a fresh master view while SQLite writers are blocked.
-	 */
-	private void requireFreshMaster(long masterSubjectId, SubjectImportApprovalPlan plan)
-			throws SQLException, IOException {
-		Path temporary = Files.createTempDirectory(config.dataRoot(), ".subject-freshness-");
-		try {
-			Path snapshot = temporary.resolve("reviewed-master.examwork");
-			new SubjectSnapshotExporter(database, new ManagedDataLayout(config.dataRoot())).export(masterSubjectId,
-					snapshot);
-			plan.requireFreshMaster(snapshot);
-		} finally {
-			try (Stream<Path> stream = Files.walk(temporary)) {
-				for (Path path : stream.sorted(Comparator.reverseOrder()).toList()) {
-					Files.deleteIfExists(path);
-				}
 			}
 		}
 	}

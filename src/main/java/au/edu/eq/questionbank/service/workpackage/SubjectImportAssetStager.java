@@ -36,7 +36,7 @@ import au.edu.eq.questionbank.service.workpackage.ExamWorkAssetIndex.Reference;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Action;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Operation;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate.Certificate;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 
 /**
  * Stages verified Subject import assets without publishing changes.

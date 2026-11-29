@@ -10,6 +10,6 @@ public enum ExamWorkPackageType {
 	WORK_ASSIGNMENT,
 	/** Work returned by a contributor. */
 	CONTRIBUTION,
-	/** The coordinator's acknowledgement of processed work. */
+	/** Historical acknowledgement format; no current acknowledgement workflow. */
 	IMPORT_RECEIPT
 }

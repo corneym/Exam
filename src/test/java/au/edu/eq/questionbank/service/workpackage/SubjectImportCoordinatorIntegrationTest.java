@@ -34,17 +34,10 @@ import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityReposito
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
-import au.edu.eq.questionbank.service.workpackage.SubjectImportSnapshotFingerprint.Fingerprint;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Decision;
 
 /**
- * Disposable two-source Biology consolidation and idempotence regression tests.
- *
- * <p>
- * Both source and master contain an independent Biology installation. The
- * master additionally contains Chemistry, Physics and Engineering Subjects,
- * which must remain unchanged by importing a complete mixed-content Biology
- * examination, booklet, Question, Answer, image and Shared Context graph.
+ * Exercises authoritative Subject installation, refresh, identity translation,
+ * managed assets, rollback and replay using independent SQLite installations.
  */
 class SubjectImportCoordinatorIntegrationTest {
 
@@ -58,11 +51,10 @@ class SubjectImportCoordinatorIntegrationTest {
 	 * Subject preservation, origin aliases and a duplicate replay.
 	 */
 	@Test
-	void consolidatesTwoBiologySourcesWithoutChangingOtherSubjects() throws Exception {
+	void installsBiologySnapshotWithoutChangingOtherSubjects() throws Exception {
 		Fixture fixture = fixture();
 		SubjectImportCoordinator service = new SubjectImportCoordinator(fixture.master());
-		var result = service.execute(1, fixture.plan(), fixture.incoming(), directory.resolve("backups"),
-				"Coordinator approved independent Biology consolidation");
+		var result = service.executeNewSubject(fixture.inspection(), fixture.incoming());
 		assertTrue(result.applied());
 		assertFalse(result.replay());
 		assertTrue(Files.isRegularFile(Path.of(result.backupArchivePath())));
@@ -72,7 +64,8 @@ class SubjectImportCoordinatorIntegrationTest {
 		master.verifyIntegrity();
 		try (Connection connection = master.openConnection()) {
 			assertEquals(4, count(connection, "SELECT COUNT(*) FROM subjects"));
-			assertEquals(1, count(connection, "SELECT COUNT(*) FROM exams WHERE subject_id = 1"));
+			assertEquals(1, count(connection,
+					"SELECT COUNT(*) FROM exams WHERE subject_id = (SELECT id FROM subjects WHERE subject_name = 'Biology')"));
 			assertEquals(1, count(connection, "SELECT COUNT(*) FROM questions"));
 			assertEquals(1, count(connection, "SELECT COUNT(*) FROM answers"));
 			assertEquals(1, count(connection, "SELECT COUNT(*) FROM question_images"));
@@ -86,7 +79,7 @@ class SubjectImportCoordinatorIntegrationTest {
 					SELECT COUNT(*)
 					FROM portable_identity_aliases
 					WHERE approval_note =
-					    'Coordinator approved independent Biology consolidation'
+					    'Approved complete authoritative Subject installation'
 					"""),
 					"Aliases without individual explanations must retain " + "the coordinator's overall approval note");
 			try (Statement statement = connection.createStatement();
@@ -102,11 +95,10 @@ class SubjectImportCoordinatorIntegrationTest {
 			}
 		}
 		assertTrue(
-				new SqliteSubjectImportLedger(master).find(fixture.plan().reviewedIncoming().packageId()).isPresent());
+				new SqliteSubjectImportLedger(master).find(fixture.inspection().fingerprint().packageId()).isPresent());
 
 		// A package replay must be a no-op, including no duplicate Question or files.
-		var repeated = service.execute(1, fixture.plan(), fixture.incoming(), directory.resolve("backups"),
-				"Repeated import must not produce duplicate data");
+		var repeated = service.executeNewSubject(fixture.inspection(), fixture.incoming());
 		assertTrue(repeated.applied());
 		assertTrue(repeated.replay());
 		try (Connection connection = master.openConnection()) {
@@ -1808,28 +1800,6 @@ class SubjectImportCoordinatorIntegrationTest {
 		assertRefreshDestinationUnchanged(fixture);
 	}
 
-	/**
-	 * Rejects a changed master snapshot before publishing incoming files or graph
-	 * changes, preserving the independently edited master.
-	 */
-	@Test
-	void staleMasterApprovalCannotPublishImport() throws Exception {
-		Fixture fixture = fixture();
-		SqliteDatabase database = new SqliteDatabase(fixture.master().databasePath());
-		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
-			statement.execute("UPDATE subjects SET subject_name = 'Biology changed' WHERE id = 1");
-		}
-		SubjectImportCoordinator service = new SubjectImportCoordinator(fixture.master());
-		assertThrows(IllegalStateException.class, () -> service.execute(1, fixture.plan(), fixture.incoming(),
-				directory.resolve("backups"), "Stale coordinator approval"));
-		try (Connection connection = database.openConnection()) {
-			assertEquals(0, count(connection, "SELECT COUNT(*) FROM questions"));
-			assertEquals(0, count(connection, "SELECT COUNT(*) FROM subject_import_packages"));
-			assertEquals(1, count(connection, "SELECT COUNT(*) FROM subjects WHERE subject_name = 'Biology changed'"));
-		}
-		assertFalse(Files.exists(fixture.master().dataRoot().resolve("subjects/Biology/exams/questions.pdf")));
-	}
-
 	private void assertEmptySubjectDestination(SqliteDatabase database, ApplicationConfig destination)
 			throws Exception {
 		try (Connection connection = database.openConnection()) {
@@ -2157,7 +2127,7 @@ class SubjectImportCoordinatorIntegrationTest {
 	}
 
 	/**
-	 * Constructs two distinct installations and a complete approved review.
+	 * Constructs an incoming Subject and a destination with unrelated Subjects.
 	 */
 	private Fixture fixture() throws Exception {
 		ApplicationConfig source = ApplicationConfig.fromDataRoot(directory.resolve("source"));
@@ -2170,30 +2140,14 @@ class SubjectImportCoordinatorIntegrationTest {
 		masterDb.initialiseSchema();
 		execute(masterDb, """
 				INSERT INTO subjects (id, subject_name) VALUES
-				    (1, 'Biology'), (2, 'Chemistry'),
+				    (2, 'Chemistry'),
 				    (3, 'Physics'), (4, 'Engineering')
 				""");
 		seedSource(sourceDb, source);
-		Path masterArchive = directory.resolve("master-biology.examwork");
 		Path incoming = directory.resolve("incoming-biology.examwork");
-		SubjectSnapshotExporter masterExporter = new SubjectSnapshotExporter(masterDb,
-				new ManagedDataLayout(master.dataRoot()));
-		SubjectSnapshotExporter incomingExporter = new SubjectSnapshotExporter(sourceDb,
-				new ManagedDataLayout(source.dataRoot()));
-		masterExporter.export(1, masterArchive);
-		incomingExporter.export(1, incoming);
-		var preview = new SubjectReconciliationPreviewService().preview(masterArchive, incoming);
-		SubjectReconciliationReview review = new SubjectReconciliationReview(preview);
-
-		// Ordinary UI approvals do not require individual justifications.
-		// Their identity aliases must inherit the coordinator's import note.
-		for (var key : review.reviewKeys()) {
-			review.decide(key, Decision.ACCEPT, "");
-		}
-		Fingerprint reviewedMaster = new SubjectImportSnapshotFingerprint().inspect(masterArchive);
-		Fingerprint reviewedIncoming = new SubjectImportSnapshotFingerprint().inspect(incoming);
-		SubjectImportApprovalPlan plan = SubjectImportApprovalPlan.prepare(review, reviewedMaster, reviewedIncoming);
-		return new Fixture(master, incoming, plan);
+		new SubjectSnapshotExporter(sourceDb, new ManagedDataLayout(source.dataRoot())).export(1, incoming);
+		var inspection = new SubjectSnapshotIntakePreview(masterDb).inspect(incoming);
+		return new Fixture(master, incoming, inspection);
 	}
 
 	/**
@@ -2387,6 +2341,7 @@ class SubjectImportCoordinatorIntegrationTest {
 	}
 
 	/** Complete independent contributor and master fixture. */
-	private record Fixture(ApplicationConfig master, Path incoming, SubjectImportApprovalPlan plan) {
+	private record Fixture(ApplicationConfig master, Path incoming,
+			SubjectSnapshotIntakePreview.Inspection inspection) {
 	}
 }

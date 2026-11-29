@@ -5,157 +5,92 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 
-import au.edu.eq.questionbank.service.workpackage.CurriculumReconciler.Classification;
-import au.edu.eq.questionbank.service.workpackage.CurriculumReconciler.Proposal;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Decision;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Operation;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportSnapshotFingerprint.Fingerprint;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationPreviewService.Result;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Decision;
+import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotIntakePreview.Inspection;
+import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotIntakePreview.State;
 
-/**
- * Verifies explicit, non-destructive coordinator import planning.
- *
- * <p>
- * These are service-level planning tests. Real archive and SQLite integration
- * tests are covered separately.
- */
+/** Verifies complete, non-destructive new-Subject planning. */
 class SubjectImportApprovalPlanTest {
 
-	/**
-	 * An accepted conflicting record is not permission to overwrite existing master
-	 * content.
-	 */
 	@Test
-	void acceptedConflictCannotBecomeDestructiveOperation() {
-		Proposal proposal = proposal("QUESTION", Classification.CONFLICT, UUID.randomUUID());
-		SubjectReconciliationReview review = review(proposal);
-		review.decide(SubjectReconciliationReview.recordKey(proposal.recordType(), proposal.incomingId()),
-				Decision.ACCEPT, "Coordinator has reviewed the conflicting Question");
-		assertThrows(IllegalStateException.class, () -> prepare(review));
+	void preservesReleasedNewSubjectApprovalDigest() {
+		var subject = new ExchangeRecord(1, "SUBJECT", UUID.fromString("00000000-0000-0000-0000-000000000001"),
+				UUID.randomUUID(), null, JsonNodeFactory.instance.objectNode());
+		var plan = SubjectImportApprovalPlan.prepareNewSubject(inspection(List.of(subject)), Map.of());
+
+		// Golden digest of the released length-delimited approval fields,
+		// including the empty legacy action fields. Old publication journals
+		// must still identify an unchanged initial-import approval.
+		assertEquals("ccf2639892b3e55b594a2b19210b34fd10179daf0269c15ac3722dfabef1f6fb", plan.approvalSha256());
 	}
 
-	/**
-	 * The approved operation digest must be independent of repeated plan
-	 * construction with unchanged decisions.
-	 */
 	@Test
-	void approvalFingerprintIsDeterministic() {
-		Proposal proposal = proposal("SUBJECT", Classification.NEW, null);
-		SubjectReconciliationReview review = review(proposal);
-		review.decide(SubjectReconciliationReview.recordKey(proposal.recordType(), proposal.incomingId()),
-				Decision.ACCEPT, "Approved");
-		Fingerprint master = fingerprint(review.preview().masterPackageId(), "a");
-		Fingerprint incoming = fingerprint(review.preview().incomingPackageId(), "b");
-		var first = SubjectImportApprovalPlan.prepare(review, master, incoming);
-		var second = SubjectImportApprovalPlan.prepare(review, master, incoming);
+	void approvalFingerprintIsDeterministicAndIncludesEveryRecord() {
+		var inspection = inspection(List.of(record("SUBJECT"), record("EXAM_PROVIDER")));
+		var first = SubjectImportApprovalPlan.prepareNewSubject(inspection, Map.of());
+		var second = SubjectImportApprovalPlan.prepareNewSubject(inspection, Map.of());
 		assertEquals(first.approvalSha256(), second.approvalSha256());
-		assertTrue(first.actions().stream().allMatch(action -> action.decision() != Decision.UNDECIDED));
+		assertEquals(64, first.approvalSha256().length());
+		assertEquals(2, first.actions().size());
+		assertTrue(first.actions().stream().allMatch(
+				action -> action.decision() == Decision.ACCEPT && action.operation() == Operation.INSERT_RECORD));
 	}
 
-	/**
-	 * An unambiguous identical record becomes an approved alias.
-	 */
 	@Test
-	void approvedIdenticalRecordProducesAliasAction() {
+	void verifiedSharedProviderProducesAliasWithoutChangingSubjectInsertion() {
+		var provider = record("EXAM_PROVIDER");
 		UUID canonical = UUID.randomUUID();
-		Proposal proposal = proposal("QUESTION", Classification.IDENTICAL, canonical);
-		SubjectReconciliationReview review = review(proposal);
-		review.decide(SubjectReconciliationReview.recordKey(proposal.recordType(), proposal.incomingId()),
-				Decision.ACCEPT, "Matching source and captured content");
-		SubjectImportApprovalPlan plan = prepare(review);
-		assertEquals(Operation.LINK_ALIAS, plan.actions().getFirst().operation());
-		assertEquals(canonical, plan.actions().getFirst().masterId());
+		var plan = SubjectImportApprovalPlan.prepareNewSubject(inspection(List.of(record("SUBJECT"), provider)),
+				Map.of(provider.recordId(), canonical));
+		var alias = plan.actions().stream().filter(action -> action.incomingId().equals(provider.recordId()))
+				.findFirst().orElseThrow();
+		assertEquals(Operation.LINK_ALIAS, alias.operation());
+		assertEquals(canonical, alias.masterId());
+		assertEquals(1,
+				plan.actions().stream().filter(action -> action.operation() == Operation.INSERT_RECORD).count());
 	}
 
-	/**
-	 * An explicitly accepted new record becomes an insert.
-	 */
 	@Test
-	void approvedNewRecordProducesInsertAction() {
-		Proposal proposal = proposal("SUBJECT", Classification.NEW, null);
-		SubjectReconciliationReview review = review(proposal);
-		review.decide(SubjectReconciliationReview.recordKey(proposal.recordType(), proposal.incomingId()),
-				Decision.ACCEPT, "Approved new Biology Subject");
-		SubjectImportApprovalPlan plan = prepare(review);
-		assertEquals(Operation.INSERT_RECORD, plan.actions().getFirst().operation());
-		assertEquals(64, plan.approvalSha256().length());
+	void existingSubjectCannotUseInitialInstallationPlan() {
+		var incoming = inspection(List.of(record("SUBJECT")));
+		var existing = new Inspection(incoming.fingerprint(), State.EXISTING_SUBJECT, 1L, incoming.recordCounts(),
+				incoming.records(), incoming.assets());
+		assertThrows(IllegalArgumentException.class,
+				() -> SubjectImportApprovalPlan.prepareNewSubject(existing, Map.of()));
 	}
 
-	/**
-	 * Two independently proposed aliases must not silently collapse distinct
-	 * incoming records into one canonical master identity.
-	 */
 	@Test
-	void duplicateCanonicalClaimsAreBlocked() {
-		UUID canonical = UUID.randomUUID();
-		Proposal first = proposal("QUESTION", Classification.IDENTICAL, canonical);
-		Proposal second = proposal("QUESTION", Classification.IDENTICAL, canonical);
-		SubjectReconciliationReview review = review(first, second);
-		for (Proposal proposal : List.of(first, second)) {
-			review.decide(SubjectReconciliationReview.recordKey(proposal.recordType(), proposal.incomingId()),
-					Decision.ACCEPT, "Approved identical Question evidence");
-		}
-		assertThrows(IllegalStateException.class, () -> prepare(review));
+	void duplicateIncomingIdentitiesCannotBePlanned() {
+		var subject = record("SUBJECT");
+		assertThrows(IllegalArgumentException.class,
+				() -> SubjectImportApprovalPlan.prepareNewSubject(inspection(List.of(subject, subject)), Map.of()));
 	}
 
-	/**
-	 * Unreviewed proposals must not produce an executable plan.
-	 */
 	@Test
-	void incompleteReviewCannotBePrepared() {
-		Proposal proposal = proposal("SUBJECT", Classification.NEW, null);
-		SubjectReconciliationReview review = review(proposal);
-		assertThrows(IllegalStateException.class, () -> prepare(review));
+	void unrelatedProviderResolutionCannotBeApplied() {
+		assertThrows(IllegalArgumentException.class,
+				() -> SubjectImportApprovalPlan.prepareNewSubject(inspection(List.of(record("SUBJECT"))),
+						Map.of(UUID.randomUUID(), UUID.randomUUID())));
 	}
 
-	/**
-	 * Rejected conflicts remain represented as explicit skip actions.
-	 */
-	@Test
-	void rejectedConflictRemainsRecordedInPlan() {
-		Proposal proposal = proposal("QUESTION", Classification.CONFLICT, UUID.randomUUID());
-		SubjectReconciliationReview review = review(proposal);
-		review.decide(SubjectReconciliationReview.recordKey(proposal.recordType(), proposal.incomingId()),
-				Decision.REJECT, "Retain original master capture");
-		SubjectImportApprovalPlan plan = prepare(review);
-		assertEquals(Operation.SKIP, plan.actions().getFirst().operation());
-		assertEquals(Decision.REJECT, plan.actions().getFirst().decision());
+	private ExchangeRecord record(String type) {
+		return new ExchangeRecord(1, type, UUID.randomUUID(), UUID.randomUUID(), null,
+				JsonNodeFactory.instance.objectNode());
 	}
 
-	/**
-	 * Creates a synthetic immutable archive fingerprint.
-	 */
-	private Fingerprint fingerprint(UUID packageId, String hex) {
-		return new Fingerprint(packageId, UUID.randomUUID(), UUID.randomUUID(), "Biology", hex.repeat(64),
-				hex.repeat(64));
-	}
-
-	/**
-	 * Creates a complete plan using synthetic verified identity values.
-	 */
-	private SubjectImportApprovalPlan prepare(SubjectReconciliationReview review) {
-		return SubjectImportApprovalPlan.prepare(review, fingerprint(review.preview().masterPackageId(), "a"),
-				fingerprint(review.preview().incomingPackageId(), "b"));
-	}
-
-	/**
-	 * Creates one inspectable reconciliation proposal.
-	 */
-	private Proposal proposal(String type, Classification classification, UUID canonical) {
-		return new Proposal(type, UUID.randomUUID(), canonical, null, null, classification,
-				"Independent Biology reconciliation evidence");
-	}
-
-	/**
-	 * Constructs a read-only coordinator review.
-	 */
-	private SubjectReconciliationReview review(Proposal... proposals) {
-		Result preview = new Result(UUID.randomUUID(), UUID.randomUUID(), "Biology", List.of(proposals), List.of(),
-				List.of(), List.of());
-		return new SubjectReconciliationReview(preview);
+	private Inspection inspection(List<ExchangeRecord> records) {
+		var fingerprint = new Fingerprint(UUID.randomUUID(), UUID.randomUUID(), records.getFirst().recordId(),
+				"Biology", "a".repeat(64), "b".repeat(64));
+		return new Inspection(fingerprint, State.NEW_SUBJECT, null, Map.of(), records,
+				new ExamWorkAssetIndex(List.of()));
 	}
 }
