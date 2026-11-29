@@ -167,19 +167,42 @@ public final class SqliteContributorAssignmentSessionRepository {
 	 * @throws SQLException if retrieval fails
 	 */
 	public List<Session> findAll() throws SQLException {
+		try (Connection connection = database.openConnection()) {
+			return findAll(connection);
+		}
+	}
+
+	List<Session> findAll(Connection connection) throws SQLException {
 		List<Session> sessions = new ArrayList<>();
-		try (Connection connection = database.openConnection();
-				PreparedStatement statement = connection.prepareStatement("""
-						SELECT *
-						FROM contributor_assignment_sessions
-						ORDER BY installed_at, assignment_id
-						""");
-				ResultSet result = statement.executeQuery()) {
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT *
+				FROM contributor_assignment_sessions
+				ORDER BY installed_at, assignment_id
+				"""); ResultSet result = statement.executeQuery()) {
 			while (result.next()) {
 				sessions.add(readSession(result));
 			}
 		}
 		return List.copyOf(sessions);
+	}
+
+	// Unlike active(), this read must not collapse a damaged or closed selection
+	// into ordinary mode. Corpus authority validates its disposition separately.
+	Optional<Session> selected(Connection connection) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT assignment_id FROM contributor_assignment_selection WHERE singleton_id = 1
+				"""); ResultSet result = statement.executeQuery()) {
+			if (!result.next()) {
+				throw new SQLException("Contributor assignment selection is unavailable");
+			}
+			String stored = result.getString(1);
+			if (stored == null) {
+				return Optional.empty();
+			}
+			UUID id = parseUuid(stored);
+			return Optional.of(find(connection, id)
+					.orElseThrow(() -> new SQLException("Selected contributor assignment is missing")));
+		}
 	}
 
 	/**

@@ -181,6 +181,7 @@ import au.edu.eq.questionbank.service.workpackage.ContributionExportOutcomeInspe
 import au.edu.eq.questionbank.service.workpackage.ContributionExporter;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentDashboardContextResolver;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkManifest;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkPackageType;
@@ -1636,21 +1637,17 @@ public class QuestionBankApplication extends Application {
 			// queues over the currently selected assignment.
 			return;
 		}
-		List<Question> captureQuestions = snapshot.questions();
-		if (activeAssignmentContext != null) {
-			long assignedExamId = activeAssignmentContext.session().examLocalId();
-			captureQuestions = captureQuestions.stream()
-					.filter(question -> question.getExam().getId() == assignedExamId).toList();
-		} else if (subject != null && contributorAssignments != null) {
+		List<Question> captureQuestions = List.of();
+		if (subject != null) {
 			try {
-				Set<Long> contributorExamIds = contributorAssignments.findAll().stream()
-						.filter(session -> session.subjectLocalId() == subject.getId())
-						.map(session -> session.examLocalId()).collect(Collectors.toUnmodifiableSet());
-
-				// Retained assignment history is not locally authoritative
-				// capture work when no assignment is active.
-				captureQuestions = captureQuestions.stream()
-						.filter(question -> !contributorExamIds.contains(question.getExam().getId())).toList();
+				var scope = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()))
+						.resolve(subject);
+				UUID expectedAssignmentId = activeAssignmentContext == null ? null
+						: activeAssignmentContext.session().assignmentId();
+				if (!Objects.equals(expectedAssignmentId, scope.assignmentId())) {
+					throw new IllegalStateException("Capture authority does not match the selected assignment.");
+				}
+				captureQuestions = scope.selectQuestions(snapshot.questions());
 			} catch (SQLException failure) {
 				throw new IllegalStateException("Contributor capture authority could not be loaded.", failure);
 			}
@@ -4043,25 +4040,10 @@ public class QuestionBankApplication extends Application {
 		var installed = sessions.findAll().stream()
 				.filter(session -> session.subjectLocalId() == dashboardSubject.getId()).toList();
 		boolean installedContributorSubject = !installed.isEmpty();
-		var selected = sessions.active().filter(session -> session.subjectLocalId() == dashboardSubject.getId())
-				.orElse(null);
-		if (installedContributorSubject) {
-			Set<UUID> activeIds = Set
-					.copyOf(new SqliteContributorAssignmentVisibilityRepository(database).findActiveAssignmentIds());
-			Set<Long> activeExamIds = installed.stream().filter(session -> activeIds.contains(session.assignmentId()))
-					.map(session -> session.examLocalId()).collect(Collectors.toUnmodifiableSet());
-			Set<Long> historicalExamIds = installed.stream().map(session -> session.examLocalId())
-					.filter(examId -> !activeExamIds.contains(examId)).collect(Collectors.toUnmodifiableSet());
-
-			// Exclude historical Exams from operational presentation only.
-			// A later active assignment for the same Exam takes precedence
-			// over its earlier submitted or removed assignment records.
-			examStatuses = examStatuses.stream().filter(status -> !historicalExamIds.contains(status.exam().getId()))
-					.toList();
-			questions = questions.stream().filter(question -> !historicalExamIds.contains(question.getExam().getId()))
-					.toList();
-		}
-		UUID assignmentId = selected == null ? null : selected.assignmentId();
+		var scope = new ContributorCorpusScopeResolver(database).resolve(dashboardSubject);
+		examStatuses = examStatuses.stream().filter(status -> scope.includes(status.exam())).toList();
+		questions = scope.selectQuestions(questions);
+		UUID assignmentId = scope.assignmentId();
 		Set<Long> baselineQuestionIds = Set.of();
 		Set<Long> baselineAnswerIds = Set.of();
 		UUID removableAssignmentId = null;
