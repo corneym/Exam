@@ -33,6 +33,7 @@ import au.edu.eq.questionbank.repository.curriculum.CurriculumRepository;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalResult;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.ui.curriculum.DescriptorComboBoxSupport;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
@@ -102,6 +103,7 @@ public class QuestionSearchPane extends BorderPane {
 	// Complete-bank retrieval is deliberately separate from current-curriculum
 	// applicability retrieval. All Questions does not evaluate syllabus mappings.
 	private final Supplier<List<Question>> allQuestionsSupplier;
+	private final Supplier<ContributorCorpusScope> corpusScopeSupplier;
 	private SyllabusVersion currentSyllabus;
 	private final CurriculumRepository curriculumRepository;
 	private QuestionSearchMetadataFilter metadataFilter;
@@ -252,7 +254,8 @@ public class QuestionSearchPane extends BorderPane {
 			QuestionSearchNarrowing searchNarrowing) {
 		this(workingSubject, curriculumRepository, retrievalService, allQuestionsSupplier, previewService,
 				outputApplicabilityRepository, searchNarrowing,
-				new PerformanceRecorder(false, ApplicationPaths.diagnosticsDirectory().resolve("performance.csv")));
+				new PerformanceRecorder(false, ApplicationPaths.diagnosticsDirectory().resolve("performance.csv")),
+				null);
 	}
 
 	/**
@@ -271,6 +274,32 @@ public class QuestionSearchPane extends BorderPane {
 			QuestionRetrievalService retrievalService, Supplier<List<Question>> allQuestionsSupplier,
 			QuestionPreviewService previewService, QuestionOutputApplicabilityRepository outputApplicabilityRepository,
 			QuestionSearchNarrowing searchNarrowing, PerformanceRecorder performanceRecorder) {
+		this(workingSubject, curriculumRepository, retrievalService, allQuestionsSupplier, previewService,
+				outputApplicabilityRepository, searchNarrowing, performanceRecorder, null);
+	}
+
+	/**
+	 * Creates a question-search pane with fresh contributor corpus authority.
+	 * Existing constructors retain unrestricted compatibility for non-application
+	 * consumers.
+	 *
+	 * @param workingSubject                authoritative workspace Subject
+	 * @param curriculumRepository          curriculum lookup
+	 * @param retrievalService              curriculum-aware Question retrieval
+	 * @param allQuestionsSupplier          complete Question retrieval
+	 * @param previewService                Question preview service
+	 * @param outputApplicabilityRepository output applicability persistence
+	 * @param searchNarrowing               immutable result constraint
+	 * @param performanceRecorder           shared application recorder
+	 * @param corpusScopeSupplier           fresh operation-local corpus authority,
+	 *                                      or null for unrestricted compatibility
+	 * @throws NullPointerException if any required argument is null
+	 */
+	public QuestionSearchPane(Subject workingSubject, CurriculumRepository curriculumRepository,
+			QuestionRetrievalService retrievalService, Supplier<List<Question>> allQuestionsSupplier,
+			QuestionPreviewService previewService, QuestionOutputApplicabilityRepository outputApplicabilityRepository,
+			QuestionSearchNarrowing searchNarrowing, PerformanceRecorder performanceRecorder,
+			Supplier<ContributorCorpusScope> corpusScopeSupplier) {
 		this.workingSubject = Objects.requireNonNull(workingSubject, "workingSubject");
 		this.curriculumRepository = Objects.requireNonNull(curriculumRepository, "curriculumRepository");
 		this.retrievalService = Objects.requireNonNull(retrievalService, "retrievalService");
@@ -278,6 +307,7 @@ public class QuestionSearchPane extends BorderPane {
 		this.previewService = Objects.requireNonNull(previewService, "previewService");
 		this.outputApplicabilityRepository = Objects.requireNonNull(outputApplicabilityRepository,
 				"outputApplicabilityRepository");
+		this.corpusScopeSupplier = corpusScopeSupplier;
 		this.searchNarrowing = Objects.requireNonNull(searchNarrowing, "searchNarrowing");
 		this.metadataFilter = QuestionSearchMetadataFilter.unrestricted(workingSubject);
 		this.performanceRecorder = Objects.requireNonNull(performanceRecorder, "performanceRecorder");
@@ -484,6 +514,22 @@ public class QuestionSearchPane extends BorderPane {
 		// Editing workflows operate on the authoritative persisted Question regardless
 		// of which Search scope produced the visible result.
 		return result == null ? null : result.question();
+	}
+
+	boolean isAnswerVisible(Question question) {
+		if (question == null) {
+			return false;
+		}
+		ContributorCorpusScope scope = resolveCorpusScope();
+		return scope == null || scope.includesAnswer(question);
+	}
+
+	boolean isQuestionVisible(Question question) {
+		if (question == null) {
+			return false;
+		}
+		ContributorCorpusScope scope = resolveCorpusScope();
+		return scope == null || scope.includes(question);
 	}
 
 	boolean isClassificationDirty() {
@@ -1004,7 +1050,7 @@ public class QuestionSearchPane extends BorderPane {
 		PerformanceOperation operation = activeSearchOperation;
 		try {
 			activeSearchTask = null;
-			List<QuestionSearchResult> results = task.getValue();
+			List<QuestionSearchResult> results = visibleResults(task.getValue());
 
 			// Apply examination availability only in Exam Builder mode.
 			// Eligibility uses the complete corpus and the current draft.
@@ -1695,6 +1741,7 @@ public class QuestionSearchPane extends BorderPane {
 		PerformanceOperation operation = activeSearchOperation;
 		try {
 			activeSearchTask = null;
+			clearResults();
 			statusLabel.setText(failureStatusText("Question search failed", task.getException()));
 		} finally {
 			if (operation != null) {
@@ -1721,7 +1768,7 @@ public class QuestionSearchPane extends BorderPane {
 
 		// Preserve the authoritative Working Subject,
 		// Dashboard narrowing and Search-local metadata filters.
-		List<QuestionSearchResult> metadataMatches = sourceResults.stream().filter(
+		List<QuestionSearchResult> metadataMatches = visibleResults(sourceResults).stream().filter(
 				result -> searchNarrowing.includes(result.question()) && metadataSnapshot.matches(result.question()))
 				.toList();
 
@@ -1751,6 +1798,7 @@ public class QuestionSearchPane extends BorderPane {
 	}
 
 	private List<CurriculumNode> findCompleteCurrentApplicability(Question question, long parentOperationId) {
+		requireVisible(question);
 
 		// Revision Output must include every current Subject placement,
 		// regardless of the visible Search filter, All Questions mode
@@ -1999,7 +2047,8 @@ public class QuestionSearchPane extends BorderPane {
 	}
 
 	private boolean isQuestionReadOnly(Question question) {
-		return question != null && (question.getExam().isComplete() || readOnlyQuestionPredicate.get().test(question));
+		return question != null && (question.getExam().isComplete() || !isQuestionVisible(question)
+				|| readOnlyQuestionPredicate.get().test(question));
 	}
 
 	private boolean isRequestedResultStillSelected(QuestionSearchResult requestedResult) {
@@ -2584,6 +2633,41 @@ public class QuestionSearchPane extends BorderPane {
 		}
 	}
 
+	private ContributorCorpusScope resolveCorpusScope() {
+		if (corpusScopeSupplier == null) {
+			return null;
+		}
+		ContributorCorpusScope scope = Objects.requireNonNull(corpusScopeSupplier.get(),
+				"corpusScopeSupplier returned null");
+		if (scope.subjectId() != workingSubject.getId()) {
+			throw new IllegalStateException("Question Search authority belongs to another Working Subject");
+		}
+		return scope;
+	}
+
+	private void requireVisible(Question question) {
+		Objects.requireNonNull(question, "question");
+		ContributorCorpusScope scope = resolveCorpusScope();
+		if (scope != null && !scope.includes(question)) {
+			throw new IllegalStateException("The selected Question is outside the current corpus authority");
+		}
+	}
+
+	private List<QuestionSearchResult> visibleResults(List<QuestionSearchResult> results) {
+		Objects.requireNonNull(results, "results");
+		ContributorCorpusScope scope = resolveCorpusScope();
+		if (scope == null) {
+			return results;
+		}
+		return results.stream().filter(result -> scope.includes(result.question())).toList();
+	}
+
+	private List<Question> visibleQuestions(List<Question> questions) {
+		Objects.requireNonNull(questions, "questions");
+		ContributorCorpusScope scope = resolveCorpusScope();
+		return scope == null ? questions : scope.selectQuestions(questions);
+	}
+
 	private boolean sameMetadataConstraints(QuestionSearchMetadataFilter first, QuestionSearchMetadataFilter second) {
 		return first.workingSubject().equals(second.workingSubject())
 				&& Objects.equals(first.fromYear(), second.fromYear())
@@ -2856,7 +2940,7 @@ public class QuestionSearchPane extends BorderPane {
 		// Loading all source metadata must never block a JavaFX
 		// layout pulse or a current-syllabus Search.
 		Task<QuestionSearchFilterCatalogue> task = new BackgroundTask<>(() -> QuestionSearchFilterCatalogue
-				.fromQuestions(allQuestionsSupplier.get(), workingSubject, searchNarrowing));
+				.fromQuestions(visibleQuestions(allQuestionsSupplier.get()), workingSubject, searchNarrowing));
 		filterCatalogueTask = task;
 		task.setOnSucceeded(_ -> {
 			if (disposed || generation != filterCatalogueGeneration || task != filterCatalogueTask) {
@@ -2979,6 +3063,7 @@ public class QuestionSearchPane extends BorderPane {
 		}
 		try {
 			Task<Optional<BufferedImage>> task = new BackgroundTask<>(() -> {
+				requireVisible(question);
 
 				// Measure actual rendering independently of
 				// the preceding coalescing delay.

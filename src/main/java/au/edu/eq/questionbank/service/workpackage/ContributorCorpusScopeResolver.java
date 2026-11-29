@@ -5,9 +5,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.DateTimeException;
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 import au.edu.eq.questionbank.model.Subject;
@@ -75,7 +79,22 @@ public final class ContributorCorpusScopeResolver {
 		}
 	}
 
-	private boolean hasIndependentEvidence(Connection connection, String type, String portableId) throws SQLException {
+	/**
+	 * Tests existing import or coordinator-issuance evidence for one portable
+	 * entity. This method does not infer authority from shared files or curriculum.
+	 *
+	 * @param connection caller-owned consistent database connection
+	 * @param type       portable entity type
+	 * @param portableId canonical portable entity UUID text
+	 * @return true when existing persistence establishes independent authority
+	 * @throws SQLException         if authority evidence cannot be read
+	 * @throws NullPointerException if an argument is null
+	 */
+	public static boolean hasIndependentEvidence(Connection connection, EntityType type, String portableId)
+			throws SQLException {
+		Objects.requireNonNull(connection, "connection");
+		Objects.requireNonNull(type, "type");
+		Objects.requireNonNull(portableId, "portableId");
 
 		// Subject import approval and local coordinator issuance are independent
 		// authority. A shared file, curriculum dependency or assignment baseline is
@@ -87,16 +106,106 @@ public final class ContributorCorpusScopeResolver {
 				  AND decision.coordinator_decision = 'ACCEPT'
 				  AND decision.result IN ('INSERTED', 'ALIAS_LINKED', 'PRESERVED')
 				  AND decision.entry_key LIKE ? AND decision.canonical_portable_id = ?
-				""", type + ":%", portableId) || exists(connection, """
+				""", type.name() + ":%", portableId) || exists(connection, """
 				SELECT 1 FROM exam_work_assignments issued
 				JOIN installation_identity local ON local.installation_id = issued.master_installation_id
 				WHERE local.singleton_id = 1
 				  AND ((? = 'SUBJECT' AND issued.subject_portable_id = ?)
 				    OR (? = 'EXAM' AND issued.exam_portable_id = ?))
-				""", type, portableId, type, portableId);
+				""", type.name(), portableId, type.name(), portableId);
 	}
 
-	private boolean exists(Connection connection, String sql, Object... values) throws SQLException {
+	/**
+	 * Finds the earliest installed assignment that claimed one local Exam,
+	 * including detached terminal return evidence after physical session disposal.
+	 *
+	 * @param connection caller-owned consistent database connection
+	 * @param examId     positive local Exam identity
+	 * @return earliest installation time, or empty when the Exam has never belonged
+	 *         to an installed assignment
+	 * @throws SQLException             if evidence cannot be read
+	 * @throws IllegalArgumentException if examId is not positive
+	 * @throws NullPointerException     if connection is null
+	 */
+	public static Optional<Instant> findFirstAssignmentInstallation(Connection connection, long examId)
+			throws SQLException {
+		Objects.requireNonNull(connection, "connection");
+		if (examId < 1) {
+			throw new IllegalArgumentException("examId must be positive");
+		}
+		Instant first = null;
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT session.installed_at
+				FROM contributor_assignment_sessions session
+				WHERE session.exam_local_id = ?
+				UNION ALL
+				SELECT packet.installed_at
+				FROM contributor_return_packages packet
+				JOIN portable_entity_identities identity
+				  ON identity.entity_type = 'EXAM'
+				 AND identity.portable_id = packet.exam_portable_id
+				 AND identity.retired = 0
+				WHERE identity.local_id = ?
+				""")) {
+			statement.setLong(1, examId);
+			statement.setLong(2, examId);
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					Instant installedAt = Instant.parse(rows.getString(1));
+					if (first == null || installedAt.isBefore(first)) {
+						first = installedAt;
+					}
+				}
+			}
+		}
+		return Optional.ofNullable(first);
+	}
+
+	/**
+	 * Tests whether one local entity has authority independent of an assignment
+	 * boundary. Pre-existing revision history or explicit accepted authority
+	 * evidence is sufficient.
+	 *
+	 * @param connection caller-owned consistent database connection
+	 * @param type       portable entity type
+	 * @param localId    positive local entity identity
+	 * @param boundary   earliest assignment installation for the owning Exam
+	 * @return true when the entity is independently authoritative
+	 * @throws SQLException             if identity or revision evidence is invalid
+	 * @throws IllegalArgumentException if localId is not positive
+	 * @throws NullPointerException     if an argument is null
+	 */
+	public static boolean hasIndependentRecordAuthority(Connection connection, EntityType type, long localId,
+			Instant boundary) throws SQLException {
+		Objects.requireNonNull(connection, "connection");
+		Objects.requireNonNull(type, "type");
+		Objects.requireNonNull(boundary, "boundary");
+		if (localId < 1) {
+			throw new IllegalArgumentException("localId must be positive");
+		}
+		String portableId;
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT portable_id
+				FROM portable_entity_identities
+				WHERE entity_type = ? AND local_id = ? AND retired = 0
+				""")) {
+			statement.setString(1, type.name());
+			statement.setLong(2, localId);
+			try (ResultSet row = statement.executeQuery()) {
+				if (!row.next()) {
+					throw new SQLException("Corpus authority identity is missing: " + type + ":" + localId);
+				}
+				portableId = row.getString(1);
+				if (row.next()) {
+					throw new SQLException("Duplicate corpus authority identity: " + type + ":" + localId);
+				}
+			}
+		}
+		return !firstObservedAfter(connection, type, portableId, boundary)
+				|| hasIndependentEvidence(connection, type, portableId);
+	}
+
+	private static boolean exists(Connection connection, String sql, Object... values) throws SQLException {
 		try (PreparedStatement statement = connection.prepareStatement(sql)) {
 			for (int i = 0; i < values.length; i++) {
 				statement.setObject(i + 1, values[i]);
@@ -111,6 +220,105 @@ public final class ContributorCorpusScopeResolver {
 		return new SqlitePortableIdentityRepository(database).findByLocalId(connection, type, localId)
 				.orElseThrow(() -> new SQLException("Corpus authority identity is missing: " + type + ":" + localId))
 				.portableId().toString();
+	}
+
+	private Map<Long, Instant> assignmentBoundaries(Connection connection, long subjectId, String subjectIdentity)
+			throws SQLException {
+		Map<Long, Instant> boundaries = new HashMap<>();
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT session.exam_local_id, session.installed_at
+				FROM contributor_assignment_sessions session
+				WHERE session.subject_local_id = ?
+				UNION ALL
+				SELECT identity.local_id, packet.installed_at
+				FROM contributor_return_packages packet
+				JOIN portable_entity_identities identity
+				  ON identity.entity_type = 'EXAM'
+				 AND identity.portable_id = packet.exam_portable_id
+				 AND identity.retired = 0
+				WHERE packet.subject_portable_id = ?
+				""")) {
+			statement.setLong(1, subjectId);
+			statement.setString(2, subjectIdentity);
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					long examId = rows.getLong(1);
+					Instant installedAt = Instant.parse(rows.getString(2));
+					boundaries.merge(examId, installedAt, (first, second) -> first.isBefore(second) ? first : second);
+				}
+			}
+		}
+		return Map.copyOf(boundaries);
+	}
+
+	private Set<Long> hiddenAnswers(Connection connection, Set<Long> visibleExamIds,
+			Map<Long, Instant> assignmentBoundaries) throws SQLException {
+		Set<Long> hidden = new HashSet<>();
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT answer.id, exam.id
+				FROM answers answer
+				JOIN questions question ON question.id = answer.question_id
+				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
+				JOIN exams exam ON exam.id = booklet.exam_id
+				ORDER BY answer.id
+				"""); ResultSet rows = statement.executeQuery()) {
+			while (rows.next()) {
+				long examId = rows.getLong(2);
+				Instant boundary = assignmentBoundaries.get(examId);
+				if (boundary != null && visibleExamIds.contains(examId)
+						&& !hasIndependentRecordAuthority(connection, EntityType.ANSWER, rows.getLong(1), boundary)) {
+					hidden.add(rows.getLong(1));
+				}
+			}
+		}
+		return Set.copyOf(hidden);
+	}
+
+	private Set<Long> hiddenQuestions(Connection connection, Set<Long> visibleExamIds,
+			Map<Long, Instant> assignmentBoundaries) throws SQLException {
+		Set<Long> hidden = new HashSet<>();
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT question.id, exam.id
+				FROM questions question
+				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
+				JOIN exams exam ON exam.id = booklet.exam_id
+				ORDER BY question.id
+				"""); ResultSet rows = statement.executeQuery()) {
+			while (rows.next()) {
+				long examId = rows.getLong(2);
+				Instant boundary = assignmentBoundaries.get(examId);
+				if (boundary != null && visibleExamIds.contains(examId)
+						&& !hasIndependentRecordAuthority(connection, EntityType.QUESTION, rows.getLong(1), boundary)) {
+					hidden.add(rows.getLong(1));
+				}
+			}
+		}
+		return Set.copyOf(hidden);
+	}
+
+	private static boolean firstObservedAfter(Connection connection, EntityType type, String portableId,
+			Instant boundary) throws SQLException {
+		Instant first = null;
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT first_observed_at
+				FROM portable_revision_history
+				WHERE entity_type = ? AND portable_id = ?
+				""")) {
+			statement.setString(1, type.name());
+			statement.setString(2, portableId);
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					Instant observed = Instant.parse(rows.getString(1));
+					if (first == null || observed.isBefore(first)) {
+						first = observed;
+					}
+				}
+			}
+		}
+		if (first == null) {
+			throw new SQLException("Corpus authority revision history is missing: " + type + ":" + portableId);
+		}
+		return first.isAfter(boundary);
 	}
 
 	private ContributorCorpusScope resolve(Connection connection, long subjectId) throws SQLException {
@@ -142,10 +350,10 @@ public final class ContributorCorpusScopeResolver {
 				""", subjectId)) {
 			throw new SQLException("Contribution publication authority is unresolved");
 		}
-		Set<Long> assignedExams = new HashSet<>();
+		Map<Long, Instant> assignmentBoundaries = assignmentBoundaries(connection, subjectId, subjectIdentity);
+		Set<Long> assignedExams = new HashSet<>(assignmentBoundaries.keySet());
 		for (Session session : installed) {
 			requireSessionRelationships(connection, session);
-			assignedExams.add(session.examLocalId());
 		}
 		boolean assignmentSubject = !installed.isEmpty() || exists(connection,
 				"SELECT 1 FROM contributor_return_packages WHERE subject_portable_id = ?", subjectIdentity);
@@ -156,10 +364,12 @@ public final class ContributorCorpusScopeResolver {
 		if (imported) {
 			context = Context.HOD;
 		} else if (!assignmentSubject || !visible.isEmpty()
-				|| hasIndependentEvidence(connection, "SUBJECT", subjectIdentity)) {
+				|| hasIndependentEvidence(connection, EntityType.SUBJECT, subjectIdentity)) {
 			context = Context.COORDINATOR;
 		}
-		return new ContributorCorpusScope(subjectId, context, null, visible);
+		Set<Long> hiddenQuestions = hiddenQuestions(connection, visible, assignmentBoundaries);
+		Set<Long> hiddenAnswers = hiddenAnswers(connection, visible, assignmentBoundaries);
+		return new ContributorCorpusScope(subjectId, context, null, visible, hiddenQuestions, hiddenAnswers);
 	}
 
 	private Set<Long> ordinaryExamIds(Connection connection, long subjectId, Set<Long> assignedExams)
@@ -173,7 +383,7 @@ public final class ContributorCorpusScopeResolver {
 					String portableId = identity(connection, EntityType.EXAM, examId);
 					boolean assignmentOwned = assignedExams.contains(examId) || exists(connection,
 							"SELECT 1 FROM contributor_return_packages WHERE exam_portable_id = ?", portableId);
-					if (!assignmentOwned || hasIndependentEvidence(connection, "EXAM", portableId)) {
+					if (!assignmentOwned || hasIndependentEvidence(connection, EntityType.EXAM, portableId)) {
 						visible.add(examId);
 					}
 				}

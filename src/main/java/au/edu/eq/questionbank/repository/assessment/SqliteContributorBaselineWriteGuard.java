@@ -16,6 +16,7 @@ import java.util.UUID;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
 import au.edu.eq.questionbank.service.workpackage.ExchangeRecord;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 
 /**
  * Protects coordinator-owned records during offline contributor capture.
@@ -185,6 +186,11 @@ public final class SqliteContributorBaselineWriteGuard {
 				      FROM contributor_assignment_hidden hidden
 				      WHERE hidden.assignment_id = session.assignment_id
 				  )
+				  AND NOT EXISTS (
+				      SELECT 1
+				      FROM contribution_publication_attempts attempt
+				      WHERE attempt.assignment_id = session.assignment_id
+				  )
 				"""); ResultSet result = statement.executeQuery()) {
 			if (!result.next()) {
 				return null;
@@ -228,14 +234,14 @@ public final class SqliteContributorBaselineWriteGuard {
 	private Scope readScope(Connection connection, EntityType type, long localId) throws SQLException {
 		String sql = switch (type) {
 		case QUESTION -> """
-				SELECT exam.subject_id, exam.id AS exam_id
+				SELECT exam.subject_id, exam.id AS exam_id, question.id AS question_id
 				FROM questions question
 				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
 				JOIN exams exam ON exam.id = booklet.exam_id
 				WHERE question.id = ?
 				""";
 		case ANSWER -> """
-				SELECT exam.subject_id, exam.id AS exam_id
+				SELECT exam.subject_id, exam.id AS exam_id, question.id AS question_id
 				FROM answers answer
 				JOIN questions question ON question.id = answer.question_id
 				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
@@ -243,33 +249,33 @@ public final class SqliteContributorBaselineWriteGuard {
 				WHERE answer.id = ?
 				""";
 		case SOURCE_QUESTION -> """
-				SELECT exam.subject_id, exam.id AS exam_id
+				SELECT exam.subject_id, exam.id AS exam_id, NULL AS question_id
 				FROM source_questions source
 				JOIN exam_booklets booklet ON booklet.id = source.booklet_id
 				JOIN exams exam ON exam.id = booklet.exam_id
 				WHERE source.id = ?
 				""";
 		case SHARED_QUESTION_CONTEXT -> """
-				SELECT exam.subject_id, exam.id AS exam_id
+				SELECT exam.subject_id, exam.id AS exam_id, NULL AS question_id
 				FROM shared_question_contexts context
 				JOIN exam_booklets booklet ON booklet.id = context.booklet_id
 				JOIN exams exam ON exam.id = booklet.exam_id
 				WHERE context.id = ?
 				""";
 		case EXAM_BOOKLET -> """
-				SELECT exam.subject_id, exam.id AS exam_id
+				SELECT exam.subject_id, exam.id AS exam_id, NULL AS question_id
 				FROM exam_booklets booklet
 				JOIN exams exam ON exam.id = booklet.exam_id
 				WHERE booklet.id = ?
 				""";
 		case ANSWER_FILE -> """
-				SELECT exam.subject_id, exam.id AS exam_id
+				SELECT exam.subject_id, exam.id AS exam_id, NULL AS question_id
 				FROM answer_files file
 				JOIN exams exam ON exam.id = file.exam_id
 				WHERE file.id = ?
 				""";
 		case EXAM -> """
-				SELECT subject_id, id AS exam_id
+				SELECT subject_id, id AS exam_id, NULL AS question_id
 				FROM exams
 				WHERE id = ?
 				""";
@@ -281,7 +287,9 @@ public final class SqliteContributorBaselineWriteGuard {
 				if (!result.next()) {
 					throw new IllegalStateException("Record does not exist: " + type + ":" + localId);
 				}
-				Scope scope = new Scope(result.getLong("subject_id"), result.getLong("exam_id"));
+				long questionId = result.getLong("question_id");
+				Scope scope = new Scope(result.getLong("subject_id"), result.getLong("exam_id"),
+						result.wasNull() ? null : Long.valueOf(questionId), type, localId);
 				if (result.next()) {
 					throw new SQLException("Ambiguous record ownership");
 				}
@@ -291,6 +299,17 @@ public final class SqliteContributorBaselineWriteGuard {
 	}
 
 	private ActiveAssignment requireWritableScope(Connection connection, Scope scope) throws SQLException {
+		ActiveAssignment active = readActiveAssignment(connection);
+		if (active != null) {
+			if (active.examId() != scope.examId()) {
+				throw new IllegalStateException("This record is outside the " + "selected contributor Exam.");
+			}
+
+			// Selected assignment authority takes precedence over imported Subject
+			// authority. Baseline ownership is checked by the caller after this scope
+			// decision.
+			return active;
+		}
 		if (exists(connection, """
 				SELECT 1
 				FROM imported_subject_authorities
@@ -298,27 +317,33 @@ public final class SqliteContributorBaselineWriteGuard {
 				""", scope.subjectId())) {
 			throw new IllegalStateException("This Subject is an imported read-only snapshot.");
 		}
-		ActiveAssignment active = readActiveAssignment(connection);
-		if (active == null) {
-			if (exists(connection, """
-					SELECT 1
-					FROM contributor_assignment_sessions
-					WHERE subject_local_id = ?
-					""", scope.subjectId())) {
-				throw new IllegalStateException("This Subject belongs to a contributor "
-						+ "work package. Select an active " + "assignment to capture new work.");
-			}
+		var boundary = ContributorCorpusScopeResolver.findFirstAssignmentInstallation(connection, scope.examId());
+		if (boundary.isEmpty()) {
+
+			// An installed session for another Exam in the Subject does not acquire
+			// ownership of this independently local record.
 			return null;
 		}
-		if (active.examId() != scope.examId()) {
-			throw new IllegalStateException("This record is outside the " + "selected contributor Exam.");
+		String examPortableId = readPortableId(connection, EntityType.EXAM, scope.examId()).toString();
+		if (!ContributorCorpusScopeResolver.hasIndependentEvidence(connection, EntityType.EXAM, examPortableId)) {
+			throw new IllegalStateException("This record belongs to an inactive contributor assignment.");
 		}
-		return active;
+		Long questionId = scope.questionId();
+		if (questionId != null && !ContributorCorpusScopeResolver.hasIndependentRecordAuthority(connection,
+				EntityType.QUESTION, questionId.longValue(), boundary.orElseThrow())) {
+			throw new IllegalStateException("This Question belongs to an inactive contributor assignment.");
+		}
+		if (scope.type() == EntityType.ANSWER
+				&& !ContributorCorpusScopeResolver.hasIndependentRecordAuthority(connection, EntityType.ANSWER,
+						scope.localId(), boundary.orElseThrow())) {
+			throw new IllegalStateException("This Answer belongs to an inactive contributor assignment.");
+		}
+		return null;
 	}
 
 	private record ActiveAssignment(long examId, byte[] baselineRecords, String recordsSha256) {
 	}
 
-	private record Scope(long subjectId, long examId) {
+	private record Scope(long subjectId, long examId, Long questionId, EntityType type, long localId) {
 	}
 }

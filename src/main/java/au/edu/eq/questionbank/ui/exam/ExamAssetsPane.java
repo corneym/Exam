@@ -172,6 +172,7 @@ public final class ExamAssetsPane extends VBox {
 	private final Button saveNewExamButton = new Button("Save Exam");
 	private final Button returnToCorpusDashboardButton = new Button("Return to Corpus Dashboard");
 	private Long assignedInspectionExamId;
+	private Set<Long> visibleExamIds;
 	private Set<Long> coordinatorLockedExamIds = Set.of();
 	private boolean subjectStructureReadOnly;
 
@@ -340,8 +341,10 @@ public final class ExamAssetsPane extends VBox {
 
 			// Assignment mode exposes only the Exam that the
 			// contributor is currently authorised to work on.
-			List<Exam> visibleExams = snapshot.exams().stream().filter(
-					exam -> assignedInspectionExamId == null || exam.getId() == assignedInspectionExamId.longValue())
+			List<Exam> visibleExams = snapshot.exams().stream()
+					.filter(exam -> visibleExamIds == null || visibleExamIds.contains(exam.getId()))
+					.filter(exam -> assignedInspectionExamId == null
+							|| exam.getId() == assignedInspectionExamId.longValue())
 					.toList();
 			examBox.getItems().setAll(visibleExams);
 			ExamSnapshot selectedExam = snapshot.selectedExam();
@@ -512,11 +515,37 @@ public final class ExamAssetsPane extends VBox {
 	 * @throws IllegalArgumentException if assignedExamId is not positive
 	 */
 	public void setStructureAuthority(boolean readOnlySubject, Set<Long> lockedExamIds, Long assignedExamId) {
+		setStructureAuthority(readOnlySubject, lockedExamIds, assignedExamId, null);
+	}
+
+	/**
+	 * Configures structural ownership and exact Exam visibility before loading the
+	 * workspace.
+	 *
+	 * @param readOnlySubject whether the Subject is externally owned
+	 * @param lockedExamIds   local identifiers of coordinator-locked Exams
+	 * @param assignedExamId  assigned local Exam ID, or null outside contributor
+	 *                        assignment mode
+	 * @param visibleExamIds  exact visible local Exam IDs, or null for
+	 *                        compatibility with unrestricted callers
+	 * @throws NullPointerException     if a supplied set or element is null
+	 * @throws IllegalArgumentException if an Exam ID is not positive or the
+	 *                                  assigned Exam is outside the visible set
+	 */
+	public void setStructureAuthority(boolean readOnlySubject, Set<Long> lockedExamIds, Long assignedExamId,
+			Set<Long> visibleExamIds) {
 		Objects.requireNonNull(lockedExamIds, "lockedExamIds");
 		if (assignedExamId != null && assignedExamId < 1) {
 			throw new IllegalArgumentException("Assigned Exam ID must be positive");
 		}
 		coordinatorLockedExamIds = Set.copyOf(lockedExamIds);
+		this.visibleExamIds = visibleExamIds == null ? null : Set.copyOf(visibleExamIds);
+		if (this.visibleExamIds != null && this.visibleExamIds.stream().anyMatch(id -> id < 1)) {
+			throw new IllegalArgumentException("Visible Exam IDs must be positive");
+		}
+		if (assignedExamId != null && this.visibleExamIds != null && !this.visibleExamIds.contains(assignedExamId)) {
+			throw new IllegalArgumentException("Assigned Exam must belong to the visible corpus");
+		}
 		assignedInspectionExamId = assignedExamId;
 		subjectStructureReadOnly = readOnlySubject || assignedExamId != null;
 	}
@@ -543,6 +572,9 @@ public final class ExamAssetsPane extends VBox {
 		}
 		if (bookletId != null && bookletId.longValue() <= 0) {
 			throw new IllegalArgumentException("bookletId must be positive when supplied");
+		}
+		if (visibleExamIds != null && !visibleExamIds.contains(examId)) {
+			throw new IllegalArgumentException("Exam is outside the current corpus authority");
 		}
 		creatingNewExam = false;
 		newExamReturnExamId = null;

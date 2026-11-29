@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -81,6 +82,8 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope.Context;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.collections.ListChangeListener;
@@ -284,6 +287,85 @@ public class QuestionSearchPaneTest {
 		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> resultsList.getItems().size() == 1
 				&& resultsList.getItems().getFirst().question().getId() == historicalQuestion.getId());
 		assertEquals(historicalQuestion.getId(), resultsList.getItems().getFirst().question().getId());
+	}
+
+	@Test
+	public void contributorScopeFiltersAllQuestionsAndCurrentSyllabusBeforeInspection(FxRobot robot)
+			throws TimeoutException {
+		Question newWork = new Question(16, historicalQuestion.getBooklet(), "21b", "New contributor work", 1,
+				List.of(), historicalDescriptor, false);
+		Exam otherExam = new Exam(20, chemistry, historicalQuestion.getExam().getProvider(), 2021, "Other assignment");
+		ExamBooklet otherBooklet = new ExamBooklet(21, otherExam, "Paper 1",
+				new SourceDocument(22, "Chemistry/2021/paper1.pdf"));
+		Question otherAssignment = new Question(23, otherBooklet, "1", "Other assignment work", 1, List.of(),
+				historicalDescriptor, false);
+		QuestionRetrievalRepository repository = nodes -> nodes.contains(currentDescriptor)
+				? List.of(new QuestionApplicabilityMatch(historicalQuestion, currentDescriptor),
+						new QuestionApplicabilityMatch(newWork, currentDescriptor),
+						new QuestionApplicabilityMatch(otherAssignment, currentDescriptor))
+				: List.of();
+		QuestionRetrievalService service = new QuestionRetrievalService(repository,
+				new CurriculumSearchNodeExpansionService(curriculumRepository));
+		ContributorCorpusScope scope = new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR,
+				UUID.randomUUID(), Set.of(historicalQuestion.getExam().getId()));
+		robot.interact(() -> {
+			QuestionSearchPane existing = (QuestionSearchPane) stage.getScene().getRoot();
+			existing.dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, service,
+					() -> List.of(historicalQuestion, newWork, otherAssignment), previewService,
+					outputApplicabilityRepository, QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "scope-search-performance.csv")), () -> scope);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2);
+		assertEquals(Set.of(15L, 16L),
+				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
+		ComboBox<QuestionSearchScope> scopeBox = robot.lookup("#question-search-scope").queryComboBox();
+		robot.interact(() -> scopeBox.setValue(QuestionSearchScope.ALL_QUESTIONS));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2
+				&& results.getItems().stream().allMatch(result -> result.scope() == QuestionSearchScope.ALL_QUESTIONS));
+		assertEquals(Set.of(15L, 16L),
+				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
+	}
+
+	@Test
+	public void obsoleteSearchCannotPublishAfterContributorScopeChanges(FxRobot robot) throws TimeoutException {
+		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(
+				new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
+						Set.of(historicalQuestion.getExam().getId())));
+		robot.interact(() -> {
+			QuestionSearchPane existing = (QuestionSearchPane) stage.getScene().getRoot();
+			existing.dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
+					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "stale-scope-performance.csv")), scope::get);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ComboBox<CurriculumNode> unitBox = robot.lookup("#question-search-unit").queryComboBox();
+		ComboBox<CurriculumNode> topicBox = robot.lookup("#question-search-topic").queryComboBox();
+		ComboBox<CurriculumNode> classificationBox = robot.lookup("#question-search-classification").queryComboBox();
+		ComboBox<CurriculumNode> descriptorBox = robot.lookup("#question-search-descriptor").queryComboBox();
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> unitBox.getItems().contains(currentUnit));
+		retrievalRepository.delayNextRequestFor(currentDescriptor);
+		robot.interact(() -> unitBox.setValue(currentUnit));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> topicBox.getItems().contains(currentTopic));
+		robot.interact(() -> topicBox.setValue(currentTopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> classificationBox.getItems().contains(currentSubtopic));
+		robot.interact(() -> classificationBox.setValue(currentSubtopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> descriptorBox.getItems().contains(currentDescriptor));
+		robot.interact(() -> descriptorBox.setValue(currentDescriptor));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, retrievalRepository::hasDelayStarted);
+		scope.set(new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(999L)));
+		retrievalRepository.releaseDelayedRequest();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, retrievalRepository::hasDelayFinished);
+		WaitForAsyncUtils.waitForFxEvents();
+		assertTrue(results.getItems().isEmpty());
 	}
 
 	@Test

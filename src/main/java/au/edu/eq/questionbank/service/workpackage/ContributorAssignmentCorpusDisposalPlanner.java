@@ -105,7 +105,17 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 			throw new IllegalStateException("Corpus disposal planning requires a transaction");
 		}
 		SessionEvidence session = readSession(connection, assignmentId, reason);
-		requireExclusiveOwnership(connection, session);
+		requireReleaseAuthority(connection, session);
+		String examPortableId = scalar(connection, """
+				SELECT portable_id
+				FROM portable_entity_identities
+				WHERE entity_type = 'EXAM' AND local_id = ? AND retired = 0
+				""", session.examLocalId());
+		boolean independentExam = ContributorCorpusScopeResolver.hasIndependentEvidence(connection, EntityType.EXAM,
+				examPortableId);
+		if (!independentExam) {
+			requireExclusiveOwnership(connection, session);
+		}
 		Map<BaselineKey, BaselineIdentity> baseline = readBaseline(session.baselineRecords());
 		UUID localInstallationId = installationId(connection);
 		List<Entity> entities = new ArrayList<>();
@@ -118,6 +128,16 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 		List<RetiredEntity> retiredEntities = retiredEntities(connection, session, baseline, curriculumExclusive);
 		if (reason == Reason.REMOVED_UNCHANGED) {
 			requireUnchanged(connection, baseline, entities, retiredEntities);
+		}
+		if (independentExam) {
+
+			// Independent Exam authority owns the complete shared graph. Retain it
+			// physically and let the logical corpus policy hide assignment-origin
+			// additions using detached return provenance after session release. The
+			// unchanged-removal check above remains mandatory.
+			String hash = planHash(session, List.of(), List.of(), List.of());
+			return new Plan(session.assignmentId(), reason, session.returnPackageId(), session.assignmentPackageId(),
+					session.assignmentArchiveSha256(), hash, List.of(), List.of(), List.of());
 		}
 		List<Asset> assets = managedAssets(connection, entities, retiredEntities, session.baselineAssets());
 		String hash = planHash(session, entities, retiredEntities, assets);
@@ -510,20 +530,6 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 	}
 
 	private void requireExclusiveOwnership(Connection connection, SessionEvidence session) throws SQLException {
-		if (session.reason() == Reason.SUBMITTED && session.returnPackageId() == null) {
-			throw new IllegalStateException("Assignment has no terminal Contribution evidence");
-		}
-		if (session.reason() == Reason.REMOVED_UNCHANGED && (session.returnPackageId() != null || !session.removed())) {
-			throw new IllegalStateException("Assignment is not an unsubmitted removed cache");
-		}
-		if (exists(connection, """
-				SELECT 1
-				FROM contribution_publication_attempts
-				WHERE assignment_id = ?
-				LIMIT 1
-				""", session.assignmentId().toString())) {
-			throw new IllegalStateException("Assignment publication recovery remains unresolved");
-		}
 		if (exists(connection, """
 				SELECT 1
 				FROM contributor_assignment_sessions
@@ -550,6 +556,23 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 					session.examLocalId())) {
 				throw new IllegalStateException("Assigned Exam is retained by coordinator application evidence");
 			}
+		}
+	}
+
+	private void requireReleaseAuthority(Connection connection, SessionEvidence session) throws SQLException {
+		if (session.reason() == Reason.SUBMITTED && session.returnPackageId() == null) {
+			throw new IllegalStateException("Assignment has no terminal Contribution evidence");
+		}
+		if (session.reason() == Reason.REMOVED_UNCHANGED && (session.returnPackageId() != null || !session.removed())) {
+			throw new IllegalStateException("Assignment is not an unsubmitted removed cache");
+		}
+		if (exists(connection, """
+				SELECT 1
+				FROM contribution_publication_attempts
+				WHERE assignment_id = ?
+				LIMIT 1
+				""", session.assignmentId().toString())) {
+			throw new IllegalStateException("Assignment publication recovery remains unresolved");
 		}
 	}
 

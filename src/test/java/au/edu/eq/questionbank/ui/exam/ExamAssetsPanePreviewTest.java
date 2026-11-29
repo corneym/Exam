@@ -5,11 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -198,6 +200,21 @@ class ExamAssetsPanePreviewTest {
 		assertEquals(PdfWorkspacePane.DocumentMode.VIEWER, pdfWorkspace.getDisplayedDocument());
 		assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
 		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void exactCorpusAuthorityFiltersExamSelectionAndRejectsDirectOpening(FxRobot robot) throws Exception {
+		Exam otherExam = new Exam(999, workingSubject, exam.getProvider(), 2025, "Inaccessible assignment");
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(true, Set.of(), null, Set.of(exam.getId()));
+			examAssetsPane.applySubjectSnapshot(
+					new ExamAssetsPane.SubjectSnapshot(workingSubject, List.of(exam, otherExam), null));
+		});
+		ComboBox<Exam> exams = robot.lookup("#exam-assets-exam").queryAs(ComboBox.class);
+		assertEquals(List.of(exam), exams.getItems());
+		assertThrows(IllegalArgumentException.class,
+				() -> examAssetsPane.showForCorrection(workingSubject, otherExam.getId(), null));
 	}
 
 	@Test
