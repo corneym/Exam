@@ -354,6 +354,80 @@ class SqliteMockExamStoreTest {
 	}
 
 	@Test
+	void reportsAllReservationConflictsWithSourceBookletAndGeneratedNumber() throws Exception {
+		Fixture fixture = createFixture();
+		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
+		SqliteExamWriter examWriter = new SqliteExamWriter(fixture.database());
+		ExamBooklet otherBooklet = new SqliteExamImporter(fixture.database(), examWriter).importExam(fixture.subject(),
+				"QCAA", 2025, "External Assessment", "Paper 2", "questions-two.pdf");
+		SqliteAnswerWriter answers = new SqliteAnswerWriter(fixture.database(), examWriter);
+		AnswerFile otherAnswerFile = answers.findOrCreateAnswerFile(otherBooklet, "Paper 2 marking guide",
+				"answers-two.pdf");
+
+		// Deliberately duplicate the original Question code,
+		// but use a different booklet and persistent identity.
+		Question otherQuestion = createWrittenQuestion(fixture.database(), otherBooklet, fixture.subtopic(), null,
+				otherAnswerFile, fixture.standalone().getQuestionCode(), 4);
+		List<Question> corpus = new ArrayList<>(fixture.corpus());
+		corpus.add(otherQuestion);
+		var paperOne = ExamBuilderDraft.Section.PAPER_ONE_WRITTEN;
+		var paperTwo = ExamBuilderDraft.Section.PAPER_TWO_WRITTEN;
+		ExamBuilderDraft first = new ExamBuilderDraft(fixture.subject());
+		ExamBuilderDraft second = new ExamBuilderDraft(fixture.subject());
+		ExamBuilderDraft candidate = new ExamBuilderDraft(fixture.subject());
+		assertTrue(first.addWholeQuestion(paperOne, fixture.standalone(), corpus));
+		assertTrue(second.addWholeQuestion(paperTwo, otherQuestion, corpus));
+
+		// Add an unreserved multipart Question first so the
+		// original source code differs from generated numbering.
+		assertTrue(candidate.addWholeQuestion(paperOne, fixture.partA(), corpus));
+		assertTrue(candidate.addWholeQuestion(paperOne, fixture.standalone(), corpus));
+		assertTrue(candidate.addWholeQuestion(paperTwo, otherQuestion, corpus));
+		store.saveDraft(candidate, settings(2026), true);
+		store.finalise(first, settings(2026), true);
+		store.finalise(second, settings(2026), true);
+		IllegalStateException conflict = assertThrows(IllegalStateException.class,
+				() -> store.finalise(candidate, settings(2026), true));
+		String message = conflict.getMessage();
+		assertTrue(message.contains("2 selected Question records are already reserved for 2026"));
+		assertTrue(message.contains("Paper 1 — Short response — generated Q2"));
+		assertTrue(message.contains("Paper 2 — Short response — generated Q1"));
+		assertTrue(message.contains("Source: QCAA 2025 — External Assessment"));
+		assertTrue(message.contains("Booklet: Paper 1"));
+		assertTrue(message.contains("Booklet: Paper 2"));
+		assertTrue(message.contains("Original Question: Q22"));
+		assertTrue(message.contains(first.getExaminationId().toString()));
+		assertTrue(message.contains(second.getExaminationId().toString()));
+		assertFalse(message.contains("Original Question: Q21a"));
+		assertFalse(message.contains("Original Question: Q21b"));
+		assertFalse(candidate.isFinalised());
+		assertEquals(2, countReservations(fixture.database(), false));
+
+		// Removing one conflict must leave only the other conflict
+		// in the result of the next finalisation attempt.
+		assertTrue(candidate.remove(paperOne, fixture.standalone().getId()));
+		IllegalStateException remaining = assertThrows(IllegalStateException.class,
+				() -> store.finalise(candidate, settings(2026), true));
+		assertTrue(remaining.getMessage().contains("1 selected Question records are already reserved for 2026"));
+		assertTrue(remaining.getMessage().contains("Booklet: Paper 2"));
+		assertFalse(remaining.getMessage().contains("Booklet: Paper 1"));
+		assertFalse(remaining.getMessage().contains(first.getExaminationId().toString()));
+		assertTrue(remaining.getMessage().contains(second.getExaminationId().toString()));
+		assertEquals(2, countReservations(fixture.database(), false));
+
+		// Remove the remaining conflict and successfully finalise
+		// the original, unreserved multipart Question.
+		assertTrue(candidate.remove(paperTwo, otherQuestion.getId()));
+		store.finalise(candidate, settings(2026), true);
+		assertTrue(candidate.isFinalised());
+		assertEquals(2, candidate.getTotalSelectedCount());
+		assertEquals(5, countReservations(fixture.database(), false));
+		assertEquals(Set.of(fixture.partA().getId(), fixture.partB().getId(), fixture.standalone().getId(),
+				otherQuestion.getId()), store.lockedQuestionIds(fixture.subject(), 2026));
+		fixture.database().verifyIntegrity();
+	}
+
+	@Test
 	void reservationsAreIsolatedBySubject() throws Exception {
 		Fixture fixture = createFixture();
 		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);

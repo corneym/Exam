@@ -54,6 +54,38 @@ class PdfWorkspacePaneAsyncTest {
 	private PdfWorkspacePane pane;
 
 	@Test
+	void asynchronousViewerPublishesOnlyTheLatestDocumentRequest(FxRobot robot) throws Exception {
+		Path first = createTextPdf("first-viewer.pdf", "First document page one.", "First document page two.");
+		Path second = createTextPdf("second-viewer.pdf", "Second document page one.", "Second document page two.");
+		AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+		AtomicReference<Throwable> secondFailure = new AtomicReference<>();
+		CountDownLatch completed = new CountDownLatch(2);
+		robot.interact(() -> {
+
+			// Both requests are scheduled in one JavaFX operation.
+			// The first must be superseded irrespective of worker speed.
+			pane.openViewerPdfAsync(first, failure -> {
+				firstFailure.set(failure);
+				completed.countDown();
+			});
+			pane.openViewerPdfAsync(second, failure -> {
+				secondFailure.set(failure);
+				completed.countDown();
+			});
+		});
+		assertTrue(completed.await(Constants.TIMEOUT, TimeUnit.SECONDS));
+		assertInstanceOf(CancellationException.class, firstFailure.get());
+		assertNull(secondFailure.get());
+		assertEquals(PdfWorkspacePane.DocumentMode.VIEWER, pane.getDisplayedDocument());
+		assertEquals(1, pane.getCurrentPageNumber());
+		assertTrue(pane.extractDisplayedPageText().contains("Second document page one."));
+		Button next = robot.lookup("#next-pdf-page").queryButton();
+		robot.interact(next::fire);
+		assertEquals(2, pane.getCurrentPageNumber());
+		assertTrue(pane.extractDisplayedPageText().contains("Second document page two."));
+	}
+
+	@Test
 	void clearDocumentsRemovesEveryDocumentAndReturnsToEmptyWorkspace(FxRobot robot) throws Exception {
 		Path examPath = createPdf("clear-exam.pdf");
 		Path answerPath = createPdf("clear-answer.pdf");
@@ -82,6 +114,42 @@ class PdfWorkspacePaneAsyncTest {
 		assertEquals("No PDF selected", ((javafx.scene.control.Label) pane.lookup("#pdf-page-label")).getText());
 		assertTrue(pane.lookup("#finish-pdf-inspection").isVisible() == false);
 		assertThrows(IllegalStateException.class, () -> pane.extractDisplayedPageText());
+	}
+
+	@Test
+	void clearingWorkspaceInvalidatesPendingViewerLoad(FxRobot robot) throws Exception {
+		Path document = createTextPdf("pending-viewer.pdf", "Pending document page one.");
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		CountDownLatch completed = new CountDownLatch(1);
+		ImageView pageView = robot.lookup("#pdf-page-view").queryAs(ImageView.class);
+		robot.interact(() -> {
+			pane.openViewerPdfAsync(document, result -> {
+				failure.set(result);
+				completed.countDown();
+			});
+
+			// Clear before the worker can publish its result
+			// to the JavaFX application thread.
+			pane.clearDocuments();
+		});
+		assertTrue(completed.await(Constants.TIMEOUT, TimeUnit.SECONDS));
+		assertInstanceOf(CancellationException.class, failure.get());
+		assertNull(pageView.getImage());
+		assertEquals("No PDF selected", robot.lookup("#pdf-page-label").queryAs(Label.class).getText());
+		assertTrue(robot.lookup("#next-pdf-page").queryButton().isDisabled());
+		assertTrue(robot.lookup("#previous-pdf-page").queryButton().isDisabled());
+		assertThrows(IllegalStateException.class, pane::extractDisplayedPageText);
+
+		// The workspace must remain reusable after invalidation.
+		AtomicReference<Throwable> retryFailure = new AtomicReference<>();
+		CountDownLatch retried = new CountDownLatch(1);
+		robot.interact(() -> pane.openViewerPdfAsync(document, result -> {
+			retryFailure.set(result);
+			retried.countDown();
+		}));
+		assertTrue(retried.await(Constants.TIMEOUT, TimeUnit.SECONDS));
+		assertNull(retryFailure.get());
+		assertTrue(pane.extractDisplayedPageText().contains("Pending document page one."));
 	}
 
 	@AfterEach

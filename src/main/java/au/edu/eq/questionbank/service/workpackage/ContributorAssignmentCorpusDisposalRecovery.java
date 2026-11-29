@@ -142,6 +142,25 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 		throw new IOException("Corpus disposal asset path did not resolve to a file: " + relativePath);
 	}
 
+	private void markVerified(Connection connection, UUID operationId) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("""
+				UPDATE corpus_disposal_operations
+				SET state = 'VERIFIED',
+				    updated_at = ?,
+				    verified_at = ?
+				WHERE operation_id = ?
+				  AND state = 'DATABASE_RELEASED'
+				""")) {
+			String now = Instant.now().toString();
+			statement.setString(1, now);
+			statement.setString(2, now);
+			statement.setString(3, operationId.toString());
+			if (SqliteDirectChanges.executeUpdate(statement) != 1) {
+				throw new SQLException("Corpus disposal operation did not reach verified state");
+			}
+		}
+	}
+
 	private List<Asset> readAssets(Connection connection, UUID operationId) throws SQLException {
 		List<Asset> assets = new ArrayList<>();
 		try (PreparedStatement statement = connection.prepareStatement("""
@@ -251,25 +270,6 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 		faults.reach(FaultPoint.AFTER_ASSET_DELETE);
 	}
 
-	private void markVerified(Connection connection, UUID operationId) throws SQLException {
-		try (PreparedStatement statement = connection.prepareStatement("""
-				UPDATE corpus_disposal_operations
-				SET state = 'VERIFIED',
-				    updated_at = ?,
-				    verified_at = ?
-				WHERE operation_id = ?
-				  AND state = 'DATABASE_RELEASED'
-				""")) {
-			String now = Instant.now().toString();
-			statement.setString(1, now);
-			statement.setString(2, now);
-			statement.setString(3, operationId.toString());
-			if (SqliteDirectChanges.executeUpdate(statement) != 1) {
-				throw new SQLException("Corpus disposal operation did not reach verified state");
-			}
-		}
-	}
-
 	private boolean sameFileState(BasicFileAttributes before, BasicFileAttributes after) {
 		return after.isRegularFile() && before.size() == after.size()
 				&& before.lastModifiedTime().equals(after.lastModifiedTime())
@@ -292,6 +292,19 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 		return HexFormat.of().formatHex(digest.digest());
 	}
 
+	@FunctionalInterface
+	interface FaultInjector {
+
+		FaultInjector NONE = _ -> {
+		};
+
+		void reach(FaultPoint point) throws IOException;
+	}
+
+	enum FaultPoint {
+		AFTER_ASSET_DELETE, BEFORE_VERIFY_COMMIT
+	}
+
 	private record Asset(String relativePath, String sha256) {
 	}
 
@@ -299,18 +312,5 @@ final class ContributorAssignmentCorpusDisposalRecovery {
 	}
 
 	private record PlannedOperation(UUID assignmentId, Reason reason) {
-	}
-
-	enum FaultPoint {
-		AFTER_ASSET_DELETE, BEFORE_VERIFY_COMMIT
-	}
-
-	@FunctionalInterface
-	interface FaultInjector {
-
-		FaultInjector NONE = point -> {
-		};
-
-		void reach(FaultPoint point) throws IOException;
 	}
 }

@@ -18,10 +18,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.SourceQuestion;
 import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
 import au.edu.eq.questionbank.pdf.PrintableExamSettings;
+import au.edu.eq.questionbank.pdf.PrintableQuestionNumbering;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
@@ -396,9 +399,11 @@ public final class SqliteMockExamStore {
 		return result;
 	}
 
-	private void checkConflicts(Connection connection, Definition definition) throws SQLException {
+	private void checkConflicts(Connection connection, Definition definition, PrintableAssessmentPlan plan)
+			throws SQLException {
+		List<String> conflicts = new ArrayList<>();
 		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT exam_id
+				SELECT DISTINCT exam_id
 				FROM mock_exam_reservations
 				WHERE subject_portable_id = ?
 				  AND cohort_year = ?
@@ -414,7 +419,7 @@ public final class SqliteMockExamStore {
 				          AND entity_portable_id = ?
 				      )
 				  )
-				LIMIT 1
+				ORDER BY exam_id
 				""")) {
 			for (StoredSelection selection : definition.selections()) {
 				statement.setString(1, definition.subjectId().toString());
@@ -422,14 +427,46 @@ public final class SqliteMockExamStore {
 				statement.setString(3, selection.questionId().toString());
 				statement.setString(4,
 						selection.sourceQuestionId() == null ? null : selection.sourceQuestionId().toString());
+				List<String> owners = new ArrayList<>();
 				try (ResultSet rows = statement.executeQuery()) {
-					if (rows.next()) {
-						throw new IllegalStateException(
-								"Question " + selection.questionCode() + " is already reserved for "
-										+ definition.settings().year() + " by examination " + rows.getString(1));
+					while (rows.next()) {
+						owners.add(rows.getString("exam_id"));
 					}
 				}
+				if (owners.isEmpty()) {
+					continue;
+				}
+
+				// Use the same generated numbering as the
+				// Exam Builder list and generated examination PDFs.
+				List<PrintableQuestionNumbering.NumberedQuestion> numberedQuestions = switch (selection.section()) {
+				case MULTIPLE_CHOICE -> plan.getMultipleChoice();
+				case PAPER_ONE_WRITTEN -> plan.getPaperOne();
+				case PAPER_TWO_WRITTEN -> plan.getPaperTwo();
+				};
+				var numbered = numberedQuestions.get(selection.position());
+				Question question = numbered.question();
+				Exam sourceExam = question.getExam();
+				String description = """
+						%s — generated Q%s
+						Source: %s %d — %s
+						Booklet: %s
+						Original Question: Q%s
+						Reserved by examination: %s
+						""".formatted(selection.section(), numbered.label(), sourceExam.getProvider().getName(),
+						sourceExam.getYear(), sourceExam.getName(), question.getBooklet().getName(),
+						question.getQuestionCode(), String.join(", ", owners)).strip();
+				conflicts.add(description);
 			}
+		}
+
+		// Report every conflict before writing the examination
+		// definition or creating any annual reservations.
+		if (!conflicts.isEmpty()) {
+			throw new IllegalStateException("%d selected Question records are already reserved for %d."
+					.formatted(conflicts.size(), definition.settings().year()) + "\n\n" + String.join("\n\n", conflicts)
+					+ "\n\nRemove or replace the conflicting Questions " + "before finalising again."
+					+ "\nNo new reservations have been created.");
 		}
 	}
 
@@ -491,8 +528,8 @@ public final class SqliteMockExamStore {
 				Definition committed = existing.orElseThrow();
 				if (finalise && sameDefinition(committed, requested)) {
 
-					// Repeat finalisation must not create new reservations,
-					// even when the existing ones have been released.
+					// Repeat finalisation must not create new
+					// reservations after an annual reset.
 					return restore(connection, subject, examinationId, committed);
 				}
 				throw new IllegalStateException("Finalised examinations cannot be changed.");
@@ -502,8 +539,11 @@ public final class SqliteMockExamStore {
 			}
 			ExamBuilderDraft canonical = restore(connection, subject, examinationId, requested).draft();
 			if (finalise) {
-				canonical.buildPlan();
-				checkConflicts(connection, requested);
+
+				// Generate numbering from the validated authoritative
+				// selection and collect every annual reservation conflict.
+				PrintableAssessmentPlan plan = canonical.buildPlan();
+				checkConflicts(connection, requested, plan);
 			}
 			writeDefinition(connection, examinationId, requested);
 			Instant finalisedAt = null;
@@ -522,8 +562,8 @@ public final class SqliteMockExamStore {
 					}
 				}
 
-				// The database trigger has created every reservation
-				// in the same transaction as the lifecycle transition.
+				// The database trigger creates every reservation
+				// within the same transaction as finalisation.
 				canonical.markFinalised();
 			}
 			return new StoredExam(canonical, settings, includePaperTwo, finalisedAt);
