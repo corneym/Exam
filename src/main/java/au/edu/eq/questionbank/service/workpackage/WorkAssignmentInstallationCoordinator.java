@@ -145,6 +145,16 @@ public final class WorkAssignmentInstallationCoordinator {
 
 	private void releaseSupersededAssignments(WorkAssignmentPackageInspector.Inspection incoming,
 			ManagedAssetPublicationLock lock) throws SQLException, IOException {
+
+		// Fail on ambiguous or wrong-origin identities before disposing any
+		// predecessor.
+		// The graph writer resolves again in its publication transaction.
+		try (Connection connection = database.openConnection()) {
+			AssignmentIdentityProjection projection = new AssignmentIdentityProjection(connection,
+					incoming.manifest().originInstallationId(), incoming.baseline());
+			projection.canonicalRecords(incoming.baseline());
+			projection.canonicalAssets(incoming.assets());
+		}
 		UUID incomingAssignmentId = incoming.manifest().assignmentId();
 		UUID incomingExamId = incoming.manifest().scope().examIds().getFirst();
 		var visibility = new SqliteContributorAssignmentVisibilityRepository(database);
@@ -152,6 +162,7 @@ public final class WorkAssignmentInstallationCoordinator {
 				new ManagedDataLayout(config.dataRoot()));
 		for (var session : sessions.findAll()) {
 			if (session.assignmentId().equals(incomingAssignmentId)
+					|| !session.masterInstallationId().equals(incoming.manifest().originInstallationId())
 					|| !session.examPortableId().equals(incomingExamId)) {
 				continue;
 			}

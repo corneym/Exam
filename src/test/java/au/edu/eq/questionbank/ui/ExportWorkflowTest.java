@@ -24,7 +24,6 @@ import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
-import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
 import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
@@ -61,20 +60,24 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
-	void exportMenuContainsRevisionHtmlCommand(FxRobot robot) {
+	void exportMenuContainsRevisionHtmlCommand(FxRobot robot) throws Exception {
 		MenuBar menuBar = robot.lookup(".menu-bar").queryAs(MenuBar.class);
 		MenuItem exportItem = menuBar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
 				.filter(item -> "export-revision-html".equals(item.getId())).findFirst().orElseThrow();
 		assertEquals("_Revision HTML...", exportItem.getText());
+		assertTrue(exportItem.isDisable());
+		selectWorkingSubject(robot);
 		assertFalse(exportItem.isDisable());
 	}
 
 	@Test
-	void exportMenuContainsRevisionScormCommand(FxRobot robot) {
+	void exportMenuContainsRevisionScormCommand(FxRobot robot) throws Exception {
 		MenuBar menuBar = robot.lookup(".menu-bar").queryAs(MenuBar.class);
 		MenuItem exportItem = menuBar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
 				.filter(item -> "export-revision-scorm".equals(item.getId())).findFirst().orElseThrow();
 		assertEquals("Revision _SCORM...", exportItem.getText());
+		assertTrue(exportItem.isDisable());
+		selectWorkingSubject(robot);
 		assertFalse(exportItem.isDisable());
 	}
 
@@ -82,9 +85,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	void failedScormExportRestoresMenu(FxRobot robot) throws Exception {
 		Path csv = Files.createTempDirectory("scorm-failed-diagnostics-").resolve("performance.csv");
 		setField(application, "performanceRecorder", new PerformanceRecorder(true, csv));
-		CurriculumSelectionModel model = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class);
-		Subject chemistry = model.getSubjects().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
+		Subject chemistry = selectWorkingSubject(robot);
 		Path exportParent = Files.createTempDirectory("scorm-ui-failure-");
 		Path destination = exportParent.resolve("not-a-zip.txt");
 		MenuItem exportItem = field(application, "scormExportMenuItem", MenuItem.class);
@@ -139,7 +140,9 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 				importMenu.getItems().stream().map(MenuItem::getId).toList());
 		assertEquals(List.of("Import _Subject Snapshot...", "Import _Work Assignment...", "Import _Contribution..."),
 				importMenu.getItems().stream().map(MenuItem::getText).toList());
-		assertTrue(importMenu.getItems().stream().noneMatch(MenuItem::isDisable));
+		assertFalse(importMenu.getItems().get(0).isDisable());
+		assertFalse(importMenu.getItems().get(1).isDisable());
+		assertTrue(importMenu.getItems().get(2).isDisable());
 		MenuItem subjectExport = exportMenu.getItems().stream()
 				.filter(item -> "export-subject-snapshot".equals(item.getId())).findFirst().orElseThrow();
 		MenuItem contributionExport = exportMenu.getItems().stream()
@@ -177,6 +180,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		robot.interact(() -> subjectPicker.getSelectionModel().select(chemistry));
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> !subjectExport.isDisable()));
 		assertTrue(evaluateOnFx(robot, () -> !subjectExport.isDisable()));
+		assertFalse(importMenu.getItems().get(2).isDisable());
 
 		// Selecting a Subject does not create a contributor assignment.
 		assertTrue(contributionExport.isDisable());
@@ -197,9 +201,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 	@Test
 	void revisionExportDoesNotStartWhenOneIsAlreadyRunning(FxRobot robot) throws Exception {
-		CurriculumSelectionModel model = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class);
-		Subject chemistry = model.getSubjects().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
+		Subject chemistry = selectWorkingSubject(robot);
 		Path exportParent = Files.createTempDirectory("revision-ui-duplicate-");
 		Path destination = exportParent.resolve("should-not-exist");
 		setField(application, "revisionExportRunning", Boolean.TRUE);
@@ -219,13 +221,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 	@Test
 	void revisionHtmlDialogUsesAuthoritativeWorkingSubject(FxRobot robot) throws Exception {
-		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
-		Subject chemistry = subjects.getItems().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
-
-		// Establish the Subject through the real authoritative Dashboard selector.
-		robot.interact(() -> subjects.getSelectionModel().select(chemistry));
-		WaitForAsyncUtils.waitForFxEvents();
+		Subject chemistry = selectWorkingSubject(robot);
 		assertEquals(chemistry, field(application, "workingSubject", Subject.class));
 		MenuItem exportItem = field(application, "revisionExportMenuItem", MenuItem.class);
 
@@ -252,9 +248,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	void revisionHtmlExportRunsFromApplicationAndRestoresMenu(FxRobot robot) throws Exception {
 		Path csv = Files.createTempDirectory("revision-html-diagnostics-").resolve("performance.csv");
 		setField(application, "performanceRecorder", new PerformanceRecorder(true, csv));
-		CurriculumSelectionModel model = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class);
-		Subject chemistry = model.getSubjects().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
+		Subject chemistry = selectWorkingSubject(robot);
 		Path exportParent = Files.createTempDirectory("revision-ui-export-");
 		Path destination = exportParent.resolve("chemistry-revision");
 		MenuItem exportItem = field(application, "revisionExportMenuItem", MenuItem.class);
@@ -320,11 +314,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 	@Test
 	void revisionScormDialogUsesAuthoritativeWorkingSubject(FxRobot robot) throws Exception {
-		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
-		Subject chemistry = subjects.getItems().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
-		robot.interact(() -> subjects.getSelectionModel().select(chemistry));
-		WaitForAsyncUtils.waitForFxEvents();
+		Subject chemistry = selectWorkingSubject(robot);
 		assertEquals(chemistry, field(application, "workingSubject", Subject.class));
 		MenuItem exportItem = field(application, "scormExportMenuItem", MenuItem.class);
 		Platform.runLater(exportItem::fire);
@@ -346,9 +336,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	void revisionScormExportRunsFromApplicationAndRestoresMenu(FxRobot robot) throws Exception {
 		Path csv = Files.createTempDirectory("revision-scorm-diagnostics-").resolve("performance.csv");
 		setField(application, "performanceRecorder", new PerformanceRecorder(true, csv));
-		CurriculumSelectionModel model = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class);
-		Subject chemistry = model.getSubjects().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
+		Subject chemistry = selectWorkingSubject(robot);
 		Path exportParent = Files.createTempDirectory("scorm-ui-export-");
 		Path destination = exportParent.resolve("chemistry-revision-scorm.zip");
 		MenuItem exportItem = field(application, "scormExportMenuItem", MenuItem.class);
@@ -421,9 +409,7 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 	@Test
 	void scormExportDoesNotStartWhenOneIsAlreadyRunning(FxRobot robot) throws Exception {
-		CurriculumSelectionModel model = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class);
-		Subject chemistry = model.getSubjects().stream().filter(subject -> "Chemistry".equals(subject.getName()))
-				.findFirst().orElseThrow();
+		Subject chemistry = selectWorkingSubject(robot);
 		Path exportParent = Files.createTempDirectory("scorm-ui-duplicate-");
 		Path destination = exportParent.resolve("should-not-exist.zip");
 		MenuItem exportItem = field(application, "scormExportMenuItem", MenuItem.class);
@@ -444,6 +430,22 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertFalse(Files.exists(destination));
 		assertTrue(field(application, "scormExportRunning", Boolean.class).booleanValue());
 		setField(application, "scormExportRunning", Boolean.FALSE);
+	}
+
+	private Subject selectWorkingSubject(FxRobot robot) throws Exception {
+		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
+		Subject chemistry = subjects.getItems().stream().filter(subject -> "Chemistry".equals(subject.getName()))
+				.findFirst().orElseThrow();
+
+		// Use the real Dashboard transition and wait for its asynchronous permission
+		// refresh.
+		robot.interact(() -> subjects.getSelectionModel().select(chemistry));
+		MenuItem html = field(application, "revisionExportMenuItem", MenuItem.class);
+		MenuItem scorm = field(application, "scormExportMenuItem", MenuItem.class);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> !html.isDisable() && !scorm.isDisable()));
+		assertEquals(chemistry, field(application, "workingSubject", Subject.class));
+		return chemistry;
 	}
 
 	@Override

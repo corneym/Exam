@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 
@@ -213,7 +214,7 @@ public final class SqliteContributorAssignmentSessionRepository {
 	 * returned arrays are defensive copies.
 	 *
 	 * @param assignmentId installed assignment identity
-	 * @return original canonical record and asset-index bytes
+	 * @return original issued record and asset-index bytes
 	 * @throws SQLException if the assignment is unknown, the baseline is damaged or
 	 *                      database retrieval fails
 	 */
@@ -328,8 +329,10 @@ public final class SqliteContributorAssignmentSessionRepository {
 	 * <p>
 	 * The caller must first validate and stage the original assignment archive
 	 * using WorkAssignmentPackageInspector and install its complete domain graph
-	 * and managed assets. This operation verifies that all original portable
-	 * identities and revisions are present locally.
+	 * and managed assets. This operation verifies that all issued portable
+	 * identities resolve locally through direct identities or approved origin
+	 * aliases, with exactly the issued revisions. Stored baseline bytes remain in
+	 * the original issued namespace.
 	 *
 	 * <p>
 	 * The transaction is neither committed nor rolled back here. Registration does
@@ -375,13 +378,15 @@ public final class SqliteContributorAssignmentSessionRepository {
 		}
 		UUID examId = manifest.scope().examIds().getFirst();
 
-		// A contributor must retain the original portable identities.
-		// A graph imported with newly generated UUIDs is unacceptable.
-		requireLocalIdentity(connection, EntityType.SUBJECT, localIds.subjectId(), manifest.subjectId());
-		requireLocalIdentity(connection, EntityType.EXAM, localIds.examId(), examId);
-		requireLocalIdentity(connection, EntityType.SYLLABUS_VERSION, localIds.currentSyllabusId(), currentSyllabusId);
+		// Issued evidence remains unchanged; established imported canonical identities
+		// are linked only through their explicitly approved origin aliases.
+		UUID origin = manifest.originInstallationId();
+		requireLocalIdentity(connection, origin, EntityType.SUBJECT, localIds.subjectId(), manifest.subjectId());
+		requireLocalIdentity(connection, origin, EntityType.EXAM, localIds.examId(), examId);
+		requireLocalIdentity(connection, origin, EntityType.SYLLABUS_VERSION, localIds.currentSyllabusId(),
+				currentSyllabusId);
 		if (legacySyllabusId != null) {
-			requireLocalIdentity(connection, EntityType.SYLLABUS_VERSION, localIds.legacySyllabusId(),
+			requireLocalIdentity(connection, origin, EntityType.SYLLABUS_VERSION, localIds.legacySyllabusId(),
 					legacySyllabusId);
 		}
 		requireLocalRelationships(connection, localIds);
@@ -408,7 +413,9 @@ public final class SqliteContributorAssignmentSessionRepository {
 			}
 			return previous;
 		}
-		requireOriginalRecordIdentities(connection, inspection.baseline());
+		requireOriginalRecordIdentities(connection,
+				new AssignmentIdentityProjection(connection, origin, inspection.baseline())
+						.canonicalRecords(inspection.baseline()));
 		try (PreparedStatement statement = connection.prepareStatement("""
 				INSERT INTO contributor_assignment_sessions (
 				    assignment_id,
@@ -524,13 +531,14 @@ public final class SqliteContributorAssignmentSessionRepository {
 		}
 	}
 
-	private void requireLocalIdentity(Connection connection, EntityType type, long localId, UUID expected)
+	private void requireLocalIdentity(Connection connection, UUID origin, EntityType type, long localId, UUID expected)
 			throws SQLException {
 		var identities = new SqlitePortableIdentityRepository(database);
 		var actual = identities.findByLocalId(connection, type, localId)
 				.orElseThrow(() -> new SQLException("Missing installed identity: " + type + ":" + localId));
-		if (!actual.portableId().equals(expected)) {
-			throw new SQLException("Installed " + type + " does not preserve its issued portable identity");
+		if (!actual.portableId()
+				.equals(SqlitePortableAliasRepository.resolveCanonicalId(connection, origin, type, expected))) {
+			throw new SQLException("Installed " + type + " does not resolve to its issued portable identity");
 		}
 	}
 

@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
 import au.edu.eq.questionbank.service.workpackage.ExchangeRecord;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
@@ -131,13 +132,14 @@ public final class SqliteContributorBaselineWriteGuard {
 			throw new IllegalStateException("Exam and Booklet structure is coordinator-owned.");
 		}
 		UUID portableId = readPortableId(connection, type, localId);
-		if (baselineContains(active, type, portableId)) {
+		if (baselineContains(connection, active, type, portableId)) {
 			throw new IllegalStateException("This " + type.name() + " was supplied by the coordinator "
 					+ "and is read-only. " + "Only newly captured contributor " + "work may be edited.");
 		}
 	}
 
-	private boolean baselineContains(ActiveAssignment active, EntityType type, UUID portableId) throws SQLException {
+	private boolean baselineContains(Connection connection, ActiveAssignment active, EntityType type, UUID portableId)
+			throws SQLException {
 		byte[] records = active.baselineRecords();
 		String digest;
 		try {
@@ -154,8 +156,13 @@ public final class SqliteContributorBaselineWriteGuard {
 		} catch (IOException failure) {
 			throw new SQLException("Contributor assignment baseline cannot be decoded", failure);
 		}
-		return baseline.stream()
-				.anyMatch(record -> record.recordType().equals(type.name()) && record.recordId().equals(portableId));
+		for (ExchangeRecord record : baseline) {
+			if (record.recordType().equals(type.name()) && SqlitePortableAliasRepository
+					.resolveCanonicalId(connection, active.origin(), type, record.recordId()).equals(portableId)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private boolean exists(Connection connection, String sql, long localId) throws SQLException {
@@ -171,7 +178,7 @@ public final class SqliteContributorBaselineWriteGuard {
 		try (PreparedStatement statement = connection.prepareStatement("""
 				SELECT session.exam_local_id,
 				       session.baseline_records,
-				       session.records_sha256
+				       session.records_sha256, session.master_installation_id
 				FROM contributor_assignment_selection selection
 				JOIN contributor_assignment_sessions session
 				  ON session.assignment_id = selection.assignment_id
@@ -200,7 +207,8 @@ public final class SqliteContributorBaselineWriteGuard {
 			if (records == null || digest == null) {
 				throw new SQLException("Active contributor baseline is missing");
 			}
-			ActiveAssignment active = new ActiveAssignment(result.getLong("exam_local_id"), records, digest);
+			ActiveAssignment active = new ActiveAssignment(result.getLong("exam_local_id"), records, digest,
+					UUID.fromString(result.getString("master_installation_id")));
 			if (result.next()) {
 				throw new SQLException("More than one active contributor assignment is selected");
 			}
@@ -339,7 +347,7 @@ public final class SqliteContributorBaselineWriteGuard {
 		return null;
 	}
 
-	private record ActiveAssignment(long examId, byte[] baselineRecords, String recordsSha256) {
+	private record ActiveAssignment(long examId, byte[] baselineRecords, String recordsSha256, UUID origin) {
 	}
 
 	private record Scope(long subjectId, long examId, Long questionId, EntityType type, long localId) {

@@ -63,6 +63,7 @@ import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteContributorBaselineWriteGuard;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
@@ -523,6 +524,22 @@ class ContributorCorpusScopeResolverTest {
 				.releaseSubmitted(assignment.assignmentId());
 		assertTrue(sessions.findAll().isEmpty());
 		assertScope(resolver.resolve(subject), Context.ASSIGNMENT_ONLY, Set.of(), false, false, false);
+	}
+
+	@Test
+	void historicalReturnAliasDoesNotRequireAnEvictedExamToRemainActive() throws Exception {
+		new SqlitePortableAliasRepository(database).approveAlias(assignment.masterInstallationId(), EntityType.EXAM,
+				assignment.examPortableId(), assignment.examPortableId(), "Explicit originating Exam correspondence");
+		markSubmitted();
+		new ContributorAssignmentCorpusDisposalService(database, new ManagedDataLayout(config.dataRoot()))
+				.releaseSubmitted(assignment.assignmentId());
+		assertEquals(Context.ASSIGNMENT_ONLY, resolver.resolve(subject).context());
+		Subject local = addSubject();
+		assertEquals(Context.COORDINATOR, resolver.resolve(local).context());
+		try (var connection = database.openConnection()) {
+			assertThrows(SQLException.class, () -> SqlitePortableAliasRepository.resolveCanonicalId(connection,
+					assignment.masterInstallationId(), EntityType.EXAM, assignment.examPortableId()));
+		}
 	}
 
 	@Test

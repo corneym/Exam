@@ -120,19 +120,9 @@ final class WorkAssignmentInstallationAuthority {
 
 	private Optional<Long> localSubjectId(Connection connection, ExamWorkManifest manifest) throws SQLException {
 		var identities = new SqlitePortableIdentityRepository(database);
-		var direct = identities.findByPortableId(connection, EntityType.SUBJECT, manifest.subjectId());
-		var alias = new SqlitePortableAliasRepository(database).findAlias(connection, manifest.originInstallationId(),
+		UUID canonical = SqlitePortableAliasRepository.resolveCanonicalId(connection, manifest.originInstallationId(),
 				EntityType.SUBJECT, manifest.subjectId());
-		if (direct.isPresent() && alias.isPresent() && !direct.orElseThrow().portableId().equals(alias.orElseThrow())) {
-			throw new SQLException("Work Assignment Subject resolves to conflicting local identities");
-		}
-		if (direct.isPresent()) {
-			return Optional.of(direct.orElseThrow().localId());
-		}
-		if (alias.isEmpty()) {
-			return Optional.empty();
-		}
-		return identities.findByPortableId(connection, EntityType.SUBJECT, alias.orElseThrow())
+		return identities.findByPortableId(connection, EntityType.SUBJECT, canonical)
 				.map(SqlitePortableIdentityRepository.Identity::localId);
 	}
 }

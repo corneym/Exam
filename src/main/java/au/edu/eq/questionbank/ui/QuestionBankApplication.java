@@ -126,6 +126,7 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumSourcePdfRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
+import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.IncompatibleDatabaseException;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
@@ -3878,11 +3879,17 @@ public class QuestionBankApplication extends Application {
 		Objects.requireNonNull(type, "type");
 		byte[] baseline = contributorAssignments.readBaseline(assignmentId).records();
 		List<ExchangeRecord> records = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(baseline));
-		Set<UUID> issuedIds = records.stream().filter(record -> type.name().equals(record.recordType()))
-				.map(ExchangeRecord::recordId).collect(Collectors.toUnmodifiableSet());
 		SqliteDatabase database = new SqliteDatabase(applicationConfig.databasePath());
+		var session = contributorAssignments.find(assignmentId)
+				.orElseThrow(() -> new SQLException("Assignment session is missing"));
+		try (var connection = database.openConnection()) {
+			records = new AssignmentIdentityProjection(connection, session.masterInstallationId(), records)
+					.canonicalRecords(records);
+		}
+		Set<UUID> canonicalIds = records.stream().filter(record -> type.name().equals(record.recordType()))
+				.map(ExchangeRecord::recordId).collect(Collectors.toUnmodifiableSet());
 		return new SqlitePortableIdentityRepository(database).findAllByLocalId(type).entrySet().stream()
-				.filter(entry -> issuedIds.contains(entry.getValue().portableId())).map(Map.Entry::getKey)
+				.filter(entry -> canonicalIds.contains(entry.getValue().portableId())).map(Map.Entry::getKey)
 				.collect(Collectors.toUnmodifiableSet());
 	}
 

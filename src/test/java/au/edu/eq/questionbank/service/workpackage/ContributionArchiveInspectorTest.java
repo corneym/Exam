@@ -37,6 +37,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -50,11 +53,34 @@ import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamProvider;
 import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.QuestionRegion;
+import au.edu.eq.questionbank.model.PdfQuestionContentPart;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteContributorBaselineWriteGuard;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
+import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
+import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
+import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
+import au.edu.eq.questionbank.output.revision.RevisionExportService;
+import au.edu.eq.questionbank.output.revision.RevisionExportRequest;
+import au.edu.eq.questionbank.output.revision.RevisionQuestionAssetRenderer;
+import au.edu.eq.questionbank.output.revision.RevisionSharedContextAssetRenderer;
+import au.edu.eq.questionbank.output.revision.RevisionAnswerAssetRenderer;
+import au.edu.eq.questionbank.output.revision.RevisionExportValidator;
+import au.edu.eq.questionbank.output.scorm.ScormExportService;
+import au.edu.eq.questionbank.output.scorm.ScormExportRequest;
+import au.edu.eq.questionbank.output.scorm.ScormManifestWriter;
+import au.edu.eq.questionbank.output.scorm.ScormSchemaSupport;
+import au.edu.eq.questionbank.output.scorm.ScormPackageValidator;
+import au.edu.eq.questionbank.output.scorm.ScormZipWriter;
+import au.edu.eq.questionbank.pdf.PdfStore;
+import au.edu.eq.questionbank.pdf.QuestionExtractor;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.HistoricalSchemaFixture;
@@ -4368,6 +4394,340 @@ class ContributionArchiveInspectorTest {
 		assertTrue(coordinator.find(review.reviewId()).isEmpty());
 		new SqliteContributorAssignmentSessionRepository(fixture.master()).clearActive();
 		assertFalse(coordinator.execute(review.reviewId()).duplicate());
+	}
+
+	@Test
+	void importedHodReturnsCapturedWorkThenRefreshesAndInstallsAnotherAssignment() throws Exception {
+		Fixture original = fixture(true);
+		var masterLayout = new ManagedDataLayout(directory.resolve("coordinator"));
+		ApplicationConfig hodConfig = ApplicationConfig.fromDataRoot(directory.resolve("hod"));
+		Files.createDirectories(hodConfig.dataRoot());
+		SqliteDatabase hod = new SqliteDatabase(hodConfig.databasePath());
+		hod.initialiseSchema();
+		var hodLayout = new ManagedDataLayout(hodConfig.dataRoot());
+		var intake = new SubjectSnapshotIntakePreview(hod);
+		var imports = new SubjectImportCoordinator(hodConfig);
+		Path initial = directory.resolve("hod-initial.examwork");
+		new SubjectSnapshotExporter(original.master(), masterLayout).export(1L, initial);
+		assertTrue(imports.executeNewSubject(intake.inspect(initial), initial).applied());
+		var questions = new SqliteQuestionRepository(hod);
+		Question baseline = questions.findAll().getFirst();
+		Subject subject = baseline.getExam().getSubject();
+		var scope = new ContributorCorpusScopeResolver(hod);
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
+		assertTrue(scope.resolve(subject).includes(baseline));
+		Path sourcePdf = hodLayout.resolve("subjects/Biology/exams/questions.pdf");
+		byte[] originalPdf = Files.readAllBytes(sourcePdf);
+		var canonicalIdentities = activeIdentities(hod);
+		UUID issuedSubject = new SqlitePortableIdentityRepository(original.master())
+				.requireByLocalId(EntityType.SUBJECT, 1L).portableId();
+		assertNotEquals(issuedSubject, canonicalIdentities.get(EntityType.SUBJECT).get(subject.getId()).portableId());
+		var installer = new WorkAssignmentInstallationCoordinator(hodConfig);
+		try {
+			installer.install(directory.resolve("issued.examwork"));
+		} finally {
+
+			// Installation, including failure rollback, must preserve the imported graph.
+			assertEquals(1, count(hod, "SELECT COUNT(*) FROM subjects"));
+			assertEquals(List.of(baseline.getId()), questions.findAll().stream().map(Question::getId).toList());
+			assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
+			assertEquals(canonicalIdentities, activeIdentities(hod));
+		}
+		assertEquals(ContributorCorpusScope.Context.CONTRIBUTOR, scope.resolve(subject).context());
+		assertThrows(IllegalStateException.class, () -> scope.requireOutput(subject));
+		assertFalse(scope.resolve(subject).permitsContributionIncorporation());
+		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
+		byte[] issuedBaseline = readEntry(directory.resolve("issued.examwork"), "baseline/initial-records.jsonl");
+		assertArrayEquals(issuedBaseline, sessions.readBaseline(original.assignmentId()).records());
+		assertArrayEquals(readEntry(directory.resolve("issued.examwork"), ExamWorkAssetIndex.INDEX_PATH),
+				sessions.readBaseline(original.assignmentId()).assets());
+		requireExactInstalledBaseline(hod, original.assignmentId(), "hod-installed-baseline.db");
+		var guard = new SqliteContributorBaselineWriteGuard();
+		try (Connection connection = hod.openConnection()) {
+			assertThrows(IllegalStateException.class,
+					() -> guard.requireMutable(connection, EntityType.QUESTION, baseline.getId()));
+			assertThrows(IllegalStateException.class,
+					() -> guard.requireMutable(connection, EntityType.ANSWER, baseline.getAnswer().getId()));
+		}
+
+		// Capture through the real writers, not synthetic import/authority ledger rows.
+		Question captured = new SqliteQuestionWriter(hod).insertQuestionWithContent(baseline.getBooklet(), "2",
+				"HoD captured question", 2, baseline.getContentParts(), baseline.getClassification(), false, null, null,
+				baseline.getResponseType());
+		Answer answer = new SqliteAnswerWriter(hod, new SqliteExamWriter(hod)).insertAnswer(captured,
+				"HoD captured answer", List.of());
+		try (Connection connection = hod.openConnection()) {
+			assertDoesNotThrow(() -> guard.requireMutable(connection, EntityType.QUESTION, captured.getId()));
+			assertDoesNotThrow(() -> guard.requireMutable(connection, EntityType.ANSWER, answer.getId()));
+		}
+		Path contribution = directory.resolve("hod-captured-return.examwork");
+		assertArrayEquals(issuedBaseline, sessions.readBaseline(original.assignmentId()).records());
+		new ContributionExporter(hod, hodLayout).export(original.assignmentId(), contribution);
+		assertArrayEquals(issuedBaseline, readEntry(contribution, "baseline/initial-records.jsonl"));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).active().isEmpty());
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
+		assertEquals(List.of(baseline.getId()), questions.findAll().stream().map(Question::getId).toList());
+		assertEquals("Biology answer", questions.findAll().getFirst().getAnswer().getAnswerText());
+		assertTrue(scope.resolve(subject).includes(questions.findAll().getFirst()));
+		assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
+		assertEquals(canonicalIdentities, activeIdentities(hod));
+		assertHodOutput(hod, hodLayout, subject, "hod-returned", 1);
+		mergeRefreshContribution(original.master(), masterLayout, contribution);
+		Path refreshed = directory.resolve("hod-authoritative-refresh.examwork");
+		new SubjectSnapshotExporter(original.master(), masterLayout).export(1L, refreshed);
+		var plan = intake.previewRefresh(refreshed, hodLayout);
+		assertTrue(imports.executeRefresh(plan.approve("Accept incorporated HoD work"), refreshed).applied());
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
+		assertEquals(2, questions.findAll().size());
+		assertEquals("HoD captured question", questionTextForCode(hod, "2"));
+		assertTrue(questions.findAll().stream().allMatch(scope.resolve(subject)::includes));
+		assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
+		for (var type : canonicalIdentities.entrySet()) {
+			for (var identity : type.getValue().entrySet()) {
+				assertEquals(identity.getValue(), activeIdentities(hod).get(type.getKey()).get(identity.getKey()));
+			}
+		}
+		assertHodOutput(hod, hodLayout, subject, "hod-refreshed", 2);
+		var issued = new WorkAssignmentLedger(original.master()).find(original.assignmentId()).orElseThrow();
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		UUID nextId = UUID.randomUUID();
+		Path next = directory.resolve("hod-next-assignment.examwork");
+		new WorkAssignmentIssuanceService(original.master(), masterLayout).issue(new WorkAssignmentExporter.Request(
+				exam, nextId, issued.contributorId(), issued.contributorName(), false, next));
+		installer.install(next);
+		assertEquals(nextId, scope.resolve(subject).assignmentId());
+		requireExactInstalledBaseline(hod, nextId, "hod-next-baseline.db");
+		hod.verifySchema();
+		hod.verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "lost", "rejected", "cancelled" })
+	void importedHodCanReplaceUnacceptedOrCancelledAssignment(String outcome) throws Exception {
+		Fixture fixture = importedHodFixture();
+		var hod = fixture.contributor();
+		var config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
+		var installer = new WorkAssignmentInstallationCoordinator(config);
+		var originals = activeIdentities(hod);
+		installer.install(directory.resolve("issued.examwork"));
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
+		var questions = new SqliteQuestionRepository(hod);
+		Question baseline = questions.findAll().getFirst();
+		byte[] originalPdf = Files.readAllBytes(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf"));
+		if (outcome.equals("cancelled")) {
+			new ContributorAssignmentRemovalService(hod).removeUnchanged(fixture.assignmentId());
+			ledger.closeWithoutReturn(fixture.assignmentId(), "Cancelled unchanged HoD assignment");
+		} else {
+			new SqliteQuestionWriter(hod).insertQuestionWithContent(baseline.getBooklet(), "2", "Unaccepted HoD work",
+					2,
+					List.of(new PdfQuestionContentPart(
+							new QuestionRegion(baseline.getBooklet(), 1, 0.1, 0.1, 0.8, 0.3))),
+					baseline.getClassification(), false, null, null, baseline.getResponseType());
+			Path contribution = directory.resolve("unaccepted-hod.examwork");
+			new ContributionExporter(hod, new ManagedDataLayout(config.dataRoot())).export(fixture.assignmentId(),
+					contribution);
+			if (outcome.equals("lost")) {
+				ledger.closeWithoutReturn(fixture.assignmentId(), "HoD return lost before intake");
+			} else {
+				var intake = new MasterContributionIntake(fixture.master());
+				UUID packageId = intake.receive(contribution).received().packageId();
+				ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
+				var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
+				var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
+						Map.of(key, MasterContributionDecisionLedger.Choice.REJECT), "Reject HoD proposal");
+				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
+			}
+		}
+		assertEquals(originals, activeIdentities(hod));
+		UUID replacementId = UUID.randomUUID();
+		Path replacement = directory.resolve("hod-replacement.examwork");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, replacementId, issued.contributorId(),
+						issued.contributorName(), false, replacement));
+		assertEquals(replacementId, installer.install(replacement).assignmentId());
+		assertEquals(originals, activeIdentities(hod));
+		assertEquals(1, questions.findAll().size());
+		assertNull(questionTextForCode(hod, "2"));
+		assertArrayEquals(originalPdf,
+				Files.readAllBytes(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf")));
+		requireExactInstalledBaseline(hod, replacementId, "hod-replacement.db");
+		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).find(fixture.assignmentId()).isEmpty());
+		hod.verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "wrong-origin", "ambiguous", "wrong-target", "changed-content" })
+	void importedHodFailedIdentityResolutionPreservesImportedGraphAndSelection(String conflict) throws Exception {
+		Fixture fixture = importedHodFixture();
+		SqliteDatabase hod = fixture.contributor();
+		UUID origin = new SqlitePortableIdentityRepository(fixture.master()).installationId();
+		if (conflict.equals("wrong-origin")) {
+			execute(hod, "UPDATE portable_identity_aliases SET origin_installation_id = '" + UUID.randomUUID() + "'");
+		} else if (conflict.equals("ambiguous")) {
+			execute(hod, """
+					UPDATE portable_identity_aliases SET canonical_portable_id = (
+					    SELECT canonical_portable_id FROM portable_identity_aliases
+					    WHERE entity_type = 'CURRICULUM_NODE' LIMIT 1)
+					WHERE entity_type = 'CURRICULUM_NODE'
+					""");
+		} else if (conflict.equals("wrong-target")) {
+			execute(hod, """
+					UPDATE portable_identity_aliases SET canonical_portable_id = (
+					    SELECT canonical_portable_id FROM portable_identity_aliases WHERE entity_type = 'SUBJECT')
+					WHERE entity_type = 'EXAM'
+					""");
+		} else {
+			execute(hod, "UPDATE questions SET question_text = 'Changed imported content'");
+		}
+		var originals = activeIdentities(hod);
+		var questions = new SqliteQuestionRepository(hod);
+		String originalText = questions.findAll().getFirst().getQuestionText();
+		Path source = fixture.contributorRoot().resolve("subjects/Biology/exams/questions.pdf");
+		byte[] bytes = Files.readAllBytes(source);
+		var installer = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
+		Exception failure = assertThrows(Exception.class,
+				() -> installer.install(directory.resolve("issued.examwork")));
+		assertTrue(failure instanceof SQLException || failure instanceof PackageFormatException, failure.toString());
+		assertEquals(originals, activeIdentities(hod));
+		assertEquals(originalText, questions.findAll().getFirst().getQuestionText());
+		assertEquals(1, count(hod, "SELECT COUNT(*) FROM subjects"));
+		assertArrayEquals(bytes, Files.readAllBytes(source));
+		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
+		assertTrue(sessions.findAll().isEmpty());
+		assertTrue(sessions.active().isEmpty());
+		assertEquals(0, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations"));
+		assertEquals(origin,
+				new SqliteImportedSubjectAuthorityRepository(hod)
+						.find(questions.findAll().getFirst().getExam().getSubject().getId()).orElseThrow()
+						.originInstallationId());
+		hod.verifyIntegrity();
+	}
+
+	private Fixture importedHodFixture() throws Exception {
+		Fixture original = fixture(true);
+		ApplicationConfig config = ApplicationConfig.fromDataRoot(directory.resolve("hod"));
+		Files.createDirectories(config.dataRoot());
+		SqliteDatabase hod = new SqliteDatabase(config.databasePath());
+		hod.initialiseSchema();
+		Path snapshot = directory.resolve("hod-initial.examwork");
+		new SubjectSnapshotExporter(original.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.export(1L, snapshot);
+		var preview = new SubjectSnapshotIntakePreview(hod).inspect(snapshot);
+		assertTrue(new SubjectImportCoordinator(config).executeNewSubject(preview, snapshot).applied());
+		return new Fixture(original.master(), hod, config.dataRoot(), original.assignmentId());
+	}
+
+	@Test
+	void importedHodReplacementRejectsAliasConflictBeforeReleasingRemovedPredecessor() throws Exception {
+		Fixture fixture = importedHodFixture();
+		var hod = fixture.contributor();
+		var installer = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
+		installer.install(directory.resolve("issued.examwork"));
+		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
+		byte[] baseline = sessions.readBaseline(fixture.assignmentId()).records();
+		new ContributorAssignmentRemovalService(hod).removeUnchanged(fixture.assignmentId());
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
+		ledger.closeWithoutReturn(fixture.assignmentId(), "Cancelled unchanged assignment");
+		Path replacement = directory.resolve("conflicting-replacement.examwork");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), issued.contributorId(),
+						issued.contributorName(), false, replacement));
+		execute(hod, """
+				UPDATE portable_identity_aliases SET canonical_portable_id = (
+				    SELECT canonical_portable_id FROM portable_identity_aliases
+				    WHERE entity_type = 'CURRICULUM_NODE' LIMIT 1)
+				WHERE entity_type = 'CURRICULUM_NODE'
+				""");
+		var identities = activeIdentities(hod);
+		assertThrows(PackageFormatException.class, () -> installer.install(replacement));
+		assertEquals(identities, activeIdentities(hod));
+		assertArrayEquals(baseline, sessions.readBaseline(fixture.assignmentId()).records());
+		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.REMOVED,
+				new SqliteContributorAssignmentVisibilityRepository(hod).find(fixture.assignmentId()).orElseThrow());
+		assertEquals(0, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations"));
+		assertEquals(1, sessions.findAll().size());
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = ContributorAssignmentCorpusDisposalService.FaultPoint.class, names = { "AFTER_GRAPH_DELETE",
+			"AFTER_DATABASE_RELEASE_COMMIT" })
+	void importedHodDisposalRecoveryPreservesCanonicalBaseline(
+			ContributorAssignmentCorpusDisposalService.FaultPoint fault) throws Exception {
+		Fixture fixture = importedHodFixture();
+		var hod = fixture.contributor();
+		var config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
+		var originals = activeIdentities(hod);
+		var questions = new SqliteQuestionRepository(hod);
+		Question baseline = questions.findAll().getFirst();
+		Path pdf = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
+		byte[] bytes = Files.readAllBytes(pdf);
+		new WorkAssignmentInstallationCoordinator(config).install(directory.resolve("issued.examwork"));
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHED,
+				"hod-recovery.examwork");
+		Files.copy(pending.staging(), pending.destination());
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
+			pending.journal().finalisePublished(pending.attempt(), pending.manifest(), lock);
+			var failing = new ContributorAssignmentCorpusDisposalService(hod, new ManagedDataLayout(config.dataRoot()),
+					point -> {
+						if (point == fault) {
+							throw new IOException("Simulated HoD release interruption");
+						}
+					});
+			assertThrows(IOException.class, () -> failing.releaseSubmitted(fixture.assignmentId(), lock));
+		}
+		var scope = new ContributorCorpusScopeResolver(hod).resolve(baseline.getExam().getSubject());
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.context());
+		assertEquals(List.of(baseline.getId()),
+				questions.findAll().stream().filter(scope::includes).map(Question::getId).toList());
+		if (fault == ContributorAssignmentCorpusDisposalService.FaultPoint.AFTER_GRAPH_DELETE) {
+			assertEquals(2, questions.findAll().size());
+			assertEquals(1, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations WHERE state = 'PLANNED'"));
+		}
+		ManagedAssetPublicationRecovery.recoverPending(config);
+		assertEquals(originals, activeIdentities(hod));
+		assertEquals(1, questions.findAll().size());
+		assertArrayEquals(bytes, Files.readAllBytes(pdf));
+		assertEquals(1, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations WHERE state = 'VERIFIED'"));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).findAll().isEmpty());
+		hod.verifySchema();
+		hod.verifyIntegrity();
+	}
+
+	private Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> activeIdentities(
+			SqliteDatabase database) throws SQLException {
+		var identities = new SqlitePortableIdentityRepository(database);
+		Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> result = new HashMap<>();
+		for (EntityType type : EntityType.values()) {
+			result.put(type, identities.findAllByLocalId(type));
+		}
+		return Map.copyOf(result);
+	}
+
+	private void assertHodOutput(SqliteDatabase database, ManagedDataLayout layout, Subject subject, String name,
+			int expectedQuestions) throws Exception {
+		var curriculum = new SqliteCurriculumRepository(database);
+		var retrieval = new QuestionRetrievalService(new SqliteQuestionRepository(database),
+				new CurriculumSearchNodeExpansionService(curriculum));
+		var builder = new RevisionCorpusBuilder(curriculum, retrieval,
+				new SqliteQuestionOutputApplicabilityRepository(database));
+		PdfStore store = new PdfStore(layout);
+		QuestionExtractor extractor = new QuestionExtractor();
+		var html = new RevisionExportService(builder, new RevisionPresentationPlanner(),
+				new RevisionQuestionAssetRenderer(store, extractor),
+				new RevisionSharedContextAssetRenderer(store, extractor),
+				new RevisionAnswerAssetRenderer(store, extractor), new RevisionExportValidator());
+		var scorm = new ScormExportService(html, new ScormManifestWriter(), new ScormSchemaSupport(),
+				new ScormPackageValidator(), new ScormZipWriter());
+		assertEquals(expectedQuestions, html.export(new RevisionExportRequest(subject, directory.resolve(name)))
+				.getStatistics().getRenderableQuestions());
+		assertEquals(expectedQuestions, scorm.export(new ScormExportRequest(subject, directory.resolve(name + ".zip")))
+				.getStatistics().getRenderableQuestions());
 	}
 
 	@Test

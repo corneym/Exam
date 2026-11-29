@@ -116,7 +116,17 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 		if (!independentExam) {
 			requireExclusiveOwnership(connection, session);
 		}
-		Map<BaselineKey, BaselineIdentity> baseline = readBaseline(session.baselineRecords());
+		List<ExchangeRecord> issuedBaseline;
+		try (InputStream input = new ByteArrayInputStream(session.baselineRecords())) {
+			issuedBaseline = new ExamWorkJsonlCodec().readRecords(input);
+		}
+		AssignmentIdentityProjection projection = new AssignmentIdentityProjection(connection,
+				session.masterInstallationId(), issuedBaseline);
+		Map<BaselineKey, BaselineIdentity> baseline = readBaseline(projection.canonicalRecords(issuedBaseline));
+		ExamWorkAssetIndex canonicalAssets;
+		try (InputStream input = new ByteArrayInputStream(session.baselineAssets())) {
+			canonicalAssets = projection.canonicalAssets(new ExamWorkJsonlCodec().readAssetIndex(input));
+		}
 		UUID localInstallationId = installationId(connection);
 		List<Entity> entities = new ArrayList<>();
 		for (EntitySelection selection : ENTITY_SELECTIONS) {
@@ -137,12 +147,12 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 			// Baseline membership is exact ownership evidence. Preserve the shared
 			// authoritative graph and dispose only locally captured additions.
 			List<Entity> additions = entities.stream().filter(entity -> !entity.reattachable()).toList();
-			List<Asset> assets = managedAssets(connection, additions, List.of(), session.baselineAssets());
+			List<Asset> assets = managedAssets(connection, additions, List.of(), canonicalAssets);
 			String hash = planHash(session, additions, List.of(), assets);
 			return new Plan(session.assignmentId(), reason, session.returnPackageId(), session.assignmentPackageId(),
 					session.assignmentArchiveSha256(), hash, additions, List.of(), assets);
 		}
-		List<Asset> assets = managedAssets(connection, entities, retiredEntities, session.baselineAssets());
+		List<Asset> assets = managedAssets(connection, entities, retiredEntities, canonicalAssets);
 		String hash = planHash(session, entities, retiredEntities, assets);
 		return new Plan(session.assignmentId(), reason, session.returnPackageId(), session.assignmentPackageId(),
 				session.assignmentArchiveSha256(), hash, entities, retiredEntities, assets);
@@ -339,7 +349,7 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 	}
 
 	private List<Asset> managedAssets(Connection connection, List<Entity> entities, List<RetiredEntity> retiredEntities,
-			byte[] baselineAssets) throws SQLException, IOException {
+			ExamWorkAssetIndex baselineAssets) throws SQLException, IOException {
 		Set<Long> sourceDocuments = entityIds(entities, EntityType.SOURCE_DOCUMENT);
 		Set<Long> syllabuses = entityIds(entities, EntityType.SYLLABUS_VERSION);
 		Map<String, Asset> assets = new LinkedHashMap<>();
@@ -391,26 +401,23 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 			}
 		}
 		if (!retiredSourceDocuments.isEmpty()) {
-			try (InputStream input = new ByteArrayInputStream(baselineAssets)) {
-				for (ExamWorkAssetIndex.Reference reference : new ExamWorkJsonlCodec().readAssetIndex(input)
-						.references()) {
-					if (!EntityType.SOURCE_DOCUMENT.name().equals(reference.ownerType())
-							|| !retiredSourceDocuments.contains(reference.ownerId()) || referencedOutsideCandidates(
-									connection, reference.managedPath(), sourceDocuments, syllabuses)) {
-						continue;
-					}
-					Path path = requireOrdinaryManagedFile(reference.managedPath());
-					String actualHash = sha256(path);
-					if (!reference.sha256().equals(actualHash)) {
-						throw new IOException("Retired managed source digest differs from baseline evidence: "
-								+ reference.managedPath());
-					}
-					Asset previous = assets.putIfAbsent(reference.managedPath(),
-							new Asset(reference.managedPath(), actualHash, "SOURCE_DOCUMENT"));
-					if (previous != null && !previous.sha256().equals(actualHash)) {
-						throw new IOException(
-								"Managed asset path has conflicting content evidence: " + reference.managedPath());
-					}
+			for (ExamWorkAssetIndex.Reference reference : baselineAssets.references()) {
+				if (!EntityType.SOURCE_DOCUMENT.name().equals(reference.ownerType())
+						|| !retiredSourceDocuments.contains(reference.ownerId()) || referencedOutsideCandidates(
+								connection, reference.managedPath(), sourceDocuments, syllabuses)) {
+					continue;
+				}
+				Path path = requireOrdinaryManagedFile(reference.managedPath());
+				String actualHash = sha256(path);
+				if (!reference.sha256().equals(actualHash)) {
+					throw new IOException(
+							"Retired managed source digest differs from baseline evidence: " + reference.managedPath());
+				}
+				Asset previous = assets.putIfAbsent(reference.managedPath(),
+						new Asset(reference.managedPath(), actualHash, "SOURCE_DOCUMENT"));
+				if (previous != null && !previous.sha256().equals(actualHash)) {
+					throw new IOException(
+							"Managed asset path has conflicting content evidence: " + reference.managedPath());
 				}
 			}
 		}
@@ -603,29 +610,27 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 		}
 	}
 
-	private Map<BaselineKey, BaselineIdentity> readBaseline(byte[] bytes) throws IOException, SQLException {
-		if (bytes == null || bytes.length == 0) {
+	private Map<BaselineKey, BaselineIdentity> readBaseline(List<ExchangeRecord> records) throws SQLException {
+		if (records.isEmpty()) {
 			throw new SQLException("Assignment baseline is missing");
 		}
 		Map<BaselineKey, BaselineIdentity> identities = new LinkedHashMap<>();
-		try (InputStream input = new ByteArrayInputStream(bytes)) {
-			for (ExchangeRecord record : new ExamWorkJsonlCodec().readRecords(input)) {
-				EntityType type;
-				try {
-					type = EntityType.valueOf(record.recordType());
-				} catch (IllegalArgumentException ignored) {
+		for (ExchangeRecord record : records) {
+			EntityType type;
+			try {
+				type = EntityType.valueOf(record.recordType());
+			} catch (IllegalArgumentException ignored) {
 
-					// Non-entity context records do not participate in cache identity reattachment.
-					continue;
-				}
-				if (record.revisionId() == null) {
-					throw new SQLException("Assignment baseline entity is missing its revision identity");
-				}
-				BaselineIdentity identity = new BaselineIdentity(type, record.recordId(), record.revisionId(), record);
-				BaselineIdentity previous = identities.putIfAbsent(new BaselineKey(type, record.recordId()), identity);
-				if (previous != null && !previous.equals(identity)) {
-					throw new SQLException("Assignment baseline repeats a portable identity with another revision");
-				}
+				// Non-entity context records do not participate in cache identity reattachment.
+				continue;
+			}
+			if (record.revisionId() == null) {
+				throw new SQLException("Assignment baseline entity is missing its revision identity");
+			}
+			BaselineIdentity identity = new BaselineIdentity(type, record.recordId(), record.revisionId(), record);
+			BaselineIdentity previous = identities.putIfAbsent(new BaselineKey(type, record.recordId()), identity);
+			if (previous != null && !previous.equals(identity)) {
+				throw new SQLException("Assignment baseline repeats a portable identity with another revision");
 			}
 		}
 		return Map.copyOf(identities);

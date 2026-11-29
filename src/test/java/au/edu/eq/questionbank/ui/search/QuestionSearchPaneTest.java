@@ -40,6 +40,8 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
 import org.testfx.framework.junit5.ApplicationExtension;
@@ -327,6 +329,109 @@ public class QuestionSearchPaneTest {
 				&& results.getItems().stream().allMatch(result -> result.scope() == QuestionSearchScope.ALL_QUESTIONS));
 		assertEquals(Set.of(15L, 16L),
 				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	public void obsoletePreviewCannotPublishAfterContributorScopeChanges(boolean authorityUnavailable, FxRobot robot)
+			throws Exception {
+		Path pdfRoot = Files.createTempDirectory("question-search-revoked-preview-");
+		createOnePagePdf(pdfRoot.resolve("questions.pdf"));
+		ExamBooklet booklet = new ExamBooklet(61, historicalQuestion.getExam(), "Preview booklet",
+				new SourceDocument(60, "questions.pdf"));
+		Question question = new Question(62, booklet, "P1", "", 1,
+				List.of(new QuestionRegion(booklet, 1, 0.10, 0.10, 0.50, 0.20)), currentDescriptor, false);
+		DelayedQuestionExtractor extractor = new DelayedQuestionExtractor(question.getRegions().getFirst());
+		QuestionPreviewService previews = new QuestionPreviewService(new PdfStore(pdfRoot), extractor);
+		QuestionRetrievalService retrieval = new QuestionRetrievalService(nodes -> nodes.contains(currentDescriptor)
+				? List.of(new QuestionApplicabilityMatch(question, currentDescriptor))
+				: List.of(), new CurriculumSearchNodeExpansionService(curriculumRepository));
+		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(new ContributorCorpusScope(
+				chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(question.getExam().getId())));
+		robot.interact(() -> {
+			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrieval,
+					() -> List.of(question), previews, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "revoked-preview-performance.csv")), scope::get);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		ImageView preview = robot.lookup("#question-search-preview").queryAs(ImageView.class);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		robot.interact(() -> results.getSelectionModel().selectFirst());
+		try {
+			WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, extractor::hasDelayStarted);
+
+			// Submission/removal can complete while the already-authorised renderer is in
+			// flight.
+			scope.set(authorityUnavailable ? null
+					: new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
+							Set.of(999L)));
+		} finally {
+			extractor.releaseDelayedExtraction();
+		}
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> preview.getImage() != null || results.getItems().isEmpty());
+		assertNull(preview.getImage());
+		assertTrue(results.getItems().isEmpty());
+		assertNull(results.getSelectionModel().getSelectedItem());
+	}
+
+	@Test
+	public void staleResultCannotBeInspectedAfterContributorScopeChanges(FxRobot robot) throws Exception {
+		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(
+				new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
+						Set.of(historicalQuestion.getExam().getId())));
+		robot.interact(() -> {
+			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
+					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "stale-inspection-performance.csv")), scope::get);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		scope.set(new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(999L)));
+		robot.interact(() -> results.getSelectionModel().selectFirst());
+		assertTrue(results.getItems().isEmpty());
+		assertNull(results.getSelectionModel().getSelectedItem());
+		assertNull(((QuestionSearchPane) stage.getScene().getRoot()).getSelectedQuestion());
+		assertNull(robot.lookup("#question-search-preview").queryAs(ImageView.class).getImage());
+	}
+
+	@Test
+	public void failedPublicationAuthorityClearsRetainedSearchResults(FxRobot robot) throws Exception {
+		AtomicReference<Boolean> rejectPublication = new AtomicReference<>(false);
+		ContributorCorpusScope scope = new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR,
+				UUID.randomUUID(), Set.of(historicalQuestion.getExam().getId()));
+		robot.interact(() -> {
+			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
+					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "failed-publication-performance.csv")), () -> {
+
+						// Retrieval succeeds; fresh authority fails only at the UI publication
+						// boundary.
+						if (rejectPublication.get() && Platform.isFxApplicationThread()) {
+							throw new IllegalStateException("Authority unavailable");
+						}
+						return scope;
+					});
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		Label status = robot.lookup("#question-search-status").queryAs(Label.class);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		rejectPublication.set(true);
+		robot.interact(
+				() -> ((QuestionSearchPane) stage.getScene().getRoot()).refreshAfterEdit(historicalQuestion.getId()));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> status.getText().startsWith("Question search failed"));
+		assertTrue(results.getItems().isEmpty());
+		assertNull(results.getSelectionModel().getSelectedItem());
 	}
 
 	@Test

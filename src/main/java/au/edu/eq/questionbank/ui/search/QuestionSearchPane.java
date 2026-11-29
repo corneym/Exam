@@ -1015,6 +1015,13 @@ public class QuestionSearchPane extends BorderPane {
 		activePreviewOperation = null;
 		try (PerformanceOperation publication = performanceRecorder.start("search.preview.publish", operation.id())) {
 			try {
+
+				// Rendering can finish after submission or removal has revoked access.
+				if (!retainVisibleSelection(getSelectedQuestion())) {
+					publication.failed();
+					operation.failed();
+					return;
+				}
 				Optional<BufferedImage> preview = task.getValue();
 				if (preview.isEmpty()) {
 					previewStatusLabel.setText("No stored question image.");
@@ -1079,7 +1086,14 @@ public class QuestionSearchPane extends BorderPane {
 			if (operation != null) {
 				operation.failed();
 			}
-			throw failure;
+
+			// A successful worker is not authority to retain old results when the
+			// fresh publication check fails. Match background retrieval failure.
+			clearResults();
+			statusLabel.setText(failureStatusText("Question search failed", failure));
+			if (failure instanceof Error error) {
+				throw error;
+			}
 		} finally {
 			if (operation != null) {
 				operation.close();
@@ -1648,6 +1662,9 @@ public class QuestionSearchPane extends BorderPane {
 	}
 
 	private void displaySelectedResult(QuestionSearchResult result) {
+		if (result != null && !retainVisibleSelection(result.question())) {
+			return;
+		}
 		try (PerformanceOperation operation = performanceRecorder.start("search.selection.details")) {
 			try {
 
@@ -2651,6 +2668,22 @@ public class QuestionSearchPane extends BorderPane {
 		if (scope != null && !scope.includes(question)) {
 			throw new IllegalStateException("The selected Question is outside the current corpus authority");
 		}
+	}
+
+	private boolean retainVisibleSelection(Question question) {
+		try {
+			if (isQuestionVisible(question)) {
+				return true;
+			}
+		} catch (RuntimeException failure) {
+
+			// Unavailable authority must fail closed, just like an excluded Question.
+		}
+		clearResults();
+		clearPreview();
+		clearSelectedClassification();
+		statusLabel.setText("Question access changed. Search again in the current Work Assignment.");
+		return false;
 	}
 
 	private List<QuestionSearchResult> visibleResults(List<QuestionSearchResult> results) {

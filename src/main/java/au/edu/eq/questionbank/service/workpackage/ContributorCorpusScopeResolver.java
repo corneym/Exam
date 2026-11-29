@@ -20,6 +20,7 @@ import java.util.UUID;
 
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -136,15 +137,7 @@ public final class ContributorCorpusScopeResolver {
 			throw new IllegalArgumentException("examId must be positive");
 		}
 		return exists(connection, "SELECT 1 FROM contributor_assignment_sessions WHERE exam_local_id = ?", examId)
-				|| exists(connection, """
-						SELECT 1
-						FROM contributor_return_packages packet
-						JOIN portable_entity_identities identity
-						  ON identity.entity_type = 'EXAM'
-						 AND identity.portable_id = packet.exam_portable_id
-						 AND identity.retired = 0
-						WHERE identity.local_id = ?
-						""", examId);
+				|| returnedAssignments(connection).values().stream().anyMatch(ids -> ids.contains(examId));
 	}
 
 	/**
@@ -195,29 +188,38 @@ public final class ContributorCorpusScopeResolver {
 				.portableId().toString();
 	}
 
-	private Set<Long> assignmentExamIds(Connection connection, String subjectIdentity, List<Session> installed)
-			throws SQLException {
-		Set<Long> assigned = new HashSet<>();
-		for (Session session : installed) {
-			assigned.add(session.examLocalId());
-		}
+	private static Map<String, Set<Long>> returnedAssignments(Connection connection) throws SQLException {
+		Map<String, Set<Long>> returned = new HashMap<>();
 		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT identity.local_id
-				FROM contributor_return_packages packet
-				JOIN portable_entity_identities identity
-				  ON identity.entity_type = 'EXAM'
-				 AND identity.portable_id = packet.exam_portable_id
-				 AND identity.retired = 0
-				WHERE packet.subject_portable_id = ?
+				SELECT DISTINCT master_installation_id, subject_portable_id, exam_portable_id
+				FROM contributor_return_packages
 				""")) {
-			statement.setString(1, subjectIdentity);
 			try (ResultSet rows = statement.executeQuery()) {
 				while (rows.next()) {
-					assigned.add(rows.getLong(1));
+					UUID origin = UUID.fromString(rows.getString(1));
+					UUID subject = SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
+							EntityType.SUBJECT, UUID.fromString(rows.getString(2)));
+					UUID exam = SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
+							EntityType.EXAM, UUID.fromString(rows.getString(3)));
+					Set<Long> ids = returned.computeIfAbsent(subject.toString(), _ -> new HashSet<>());
+					try (PreparedStatement lookup = connection.prepareStatement("""
+							SELECT local_id FROM portable_entity_identities
+							WHERE entity_type = 'EXAM' AND portable_id = ? AND retired = 0
+							""")) {
+						lookup.setString(1, exam.toString());
+						try (ResultSet identity = lookup.executeQuery()) {
+							if (identity.next()) {
+								ids.add(identity.getLong(1));
+								if (identity.next()) {
+									throw new SQLException("Ambiguous returned assignment Exam identity");
+								}
+							}
+						}
+					}
 				}
 			}
 		}
-		return Set.copyOf(assigned);
+		return returned;
 	}
 
 	private static AssignmentBaseline assignmentBaseline(Connection connection, long examId, EntityType type)
@@ -225,7 +227,7 @@ public final class ContributorCorpusScopeResolver {
 		Set<String> ids = new HashSet<>();
 		boolean installed = false;
 		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT baseline_records, records_sha256
+				SELECT baseline_records, records_sha256, master_installation_id
 				FROM contributor_assignment_sessions
 				WHERE exam_local_id = ?
 				ORDER BY assignment_id
@@ -242,7 +244,8 @@ public final class ContributorCorpusScopeResolver {
 						for (ExchangeRecord record : new ExamWorkJsonlCodec()
 								.readRecords(new ByteArrayInputStream(records))) {
 							if (record.recordType().equals(type.name())) {
-								ids.add(record.recordId().toString());
+								ids.add(SqlitePortableAliasRepository.resolveCanonicalId(connection,
+										UUID.fromString(rows.getString(3)), type, record.recordId()).toString());
 							}
 						}
 					} catch (IOException failure) {
@@ -361,12 +364,13 @@ public final class ContributorCorpusScopeResolver {
 				""", subjectId)) {
 			throw new SQLException("Contribution publication authority is unresolved");
 		}
-		Set<Long> assignedExams = assignmentExamIds(connection, subjectIdentity, installed);
+		Map<String, Set<Long>> returned = returnedAssignments(connection);
+		Set<Long> assignedExams = new HashSet<>(returned.getOrDefault(subjectIdentity, Set.of()));
 		for (Session session : installed) {
 			requireSessionRelationships(connection, session);
+			assignedExams.add(session.examLocalId());
 		}
-		boolean assignmentSubject = !installed.isEmpty() || exists(connection,
-				"SELECT 1 FROM contributor_return_packages WHERE subject_portable_id = ?", subjectIdentity);
+		boolean assignmentSubject = !installed.isEmpty() || returned.containsKey(subjectIdentity);
 		Set<Long> visible = ordinaryExamIds(connection, subjectId, assignedExams);
 		boolean imported = new SqliteImportedSubjectAuthorityRepository(database).find(connection, subjectId)
 				.isPresent();
@@ -458,9 +462,11 @@ public final class ContributorCorpusScopeResolver {
 		if (!exists(connection, "SELECT 1 FROM exams WHERE id = ? AND subject_id = ?", session.examLocalId(),
 				session.subjectLocalId())
 				|| !identity(connection, EntityType.EXAM, session.examLocalId())
-						.equals(session.examPortableId().toString())
-				|| !identity(connection, EntityType.SUBJECT, session.subjectLocalId())
-						.equals(session.subjectPortableId().toString())
+						.equals(SqlitePortableAliasRepository.resolveCanonicalId(connection,
+								session.masterInstallationId(), EntityType.EXAM, session.examPortableId()).toString())
+				|| !identity(connection, EntityType.SUBJECT, session.subjectLocalId()).equals(
+						SqlitePortableAliasRepository.resolveCanonicalId(connection, session.masterInstallationId(),
+								EntityType.SUBJECT, session.subjectPortableId()).toString())
 				|| !exists(connection, "SELECT 1 FROM syllabus_versions WHERE id = ? AND subject_id = ?",
 						session.currentSyllabusLocalId(), session.subjectLocalId())) {
 			throw new SQLException("Installed assignment authority is inconsistent");
