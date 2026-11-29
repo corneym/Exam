@@ -39,11 +39,13 @@ import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.testfx.api.FxRobot;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.Constants;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.diagnostics.PerformanceCsvReader;
@@ -79,6 +81,8 @@ import au.edu.eq.questionbank.service.audit.BookletCorpusStatus;
 import au.edu.eq.questionbank.service.audit.ExamCorpusStatus;
 import au.edu.eq.questionbank.service.audit.QuestionCorpusWorkItem;
 import au.edu.eq.questionbank.service.legacy.LegacyQuestionWorkbookStore;
+import au.edu.eq.questionbank.service.workpackage.ExamWorkArchiveValidator;
+import au.edu.eq.questionbank.service.workpackage.ExamWorkManifest;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkPackageType;
 import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotExporter;
 import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotIntakePreview;
@@ -86,6 +90,7 @@ import au.edu.eq.questionbank.ui.audit.CorpusDashboardPane;
 import au.edu.eq.questionbank.ui.exam.ExamAssetsPane;
 import au.edu.eq.questionbank.ui.pdf.PdfFilePicker;
 import javafx.application.Platform;
+import javafx.concurrent.Task;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
@@ -98,12 +103,15 @@ import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.MenuBar;
+import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
+import javafx.stage.Modality;
 import javafx.stage.Stage;
+import javafx.stage.WindowEvent;
 
 @Tag("ui")
 @Tag("workflow-ui")
@@ -2036,6 +2044,28 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
+	void subjectSnapshotExportFailureClosesProgressAndPreservesDestination(FxRobot robot, @TempDir Path exportDirectory)
+			throws Exception {
+		Path target = exportDirectory.resolve("existing.examwork");
+		Files.writeString(target, "Existing archive");
+		assertSubjectSnapshotExportProgress(robot, target, false);
+		assertEquals("Existing archive", Files.readString(target));
+	}
+
+	@Test
+	void subjectSnapshotExportSuccessClosesProgressAndPublishesArchive(FxRobot robot, @TempDir Path exportDirectory)
+			throws Exception {
+		Path target = exportDirectory.resolve("chemistry.examwork");
+		assertSubjectSnapshotExportProgress(robot, target, true);
+		assertTrue(Files.isRegularFile(target));
+		assertTrue(Files.size(target) > 0);
+		ExamWorkManifest manifest = new ExamWorkArchiveValidator().validate(target, ApplicationVersion.current(),
+				new SqliteDatabase(databasePath).schemaVersion());
+		assertEquals(ExamWorkPackageType.SUBJECT_SNAPSHOT, manifest.packageType());
+		assertEquals("Chemistry", manifest.subjectName());
+	}
+
+	@Test
 	void subjectSnapshotImportPublishesReadOnlySubjectAndReplayIsIdempotent(FxRobot robot) throws Exception {
 		SqliteDatabase database = new SqliteDatabase(databasePath);
 		Map<String, Integer> originalCounts = snapshotGraphCounts(database);
@@ -2534,6 +2564,91 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 				"Active imported Question correction must keep Working Subject locked");
 		assertFalse(evaluateOnFx(robot, subjects::isVisible),
 				"Working Subject editing must be hidden in the specialised capture workspace");
+	}
+
+	private void assertSubjectSnapshotExportProgress(FxRobot robot, Path target, boolean expectSuccess)
+			throws Exception {
+		String progressTitle = "Exporting Subject snapshot";
+		String completionTitle = "Export Subject Snapshot";
+		CountDownLatch workerStarted = new CountDownLatch(1);
+		CountDownLatch releaseWorker = new CountDownLatch(1);
+		CountDownLatch workerFinished = new CountDownLatch(1);
+		Task<ExamWorkManifest> task = new ApplicationBackgroundTask<>(() -> {
+			workerStarted.countDown();
+			try {
+
+				// Hold the worker until the test has inspected the actual progress dialog.
+				if (!releaseWorker.await(TIMEOUT, TimeUnit.SECONDS)) {
+					throw new IllegalStateException("Snapshot export test worker was not released");
+				}
+
+				// Chemistry is the first Subject inserted by the fresh database fixture.
+				return new SubjectSnapshotExporter(new SqliteDatabase(databasePath),
+						new ManagedDataLayout(applicationConfig.dataRoot())).export(1L, target);
+			} finally {
+
+				// Do not allow temporary-directory cleanup to race with SQLite
+				// snapshot processing, even when a UI assertion fails.
+				workerFinished.countDown();
+			}
+		});
+		WaitForAsyncUtils.asyncFx(() -> {
+			invoke(application, "startSubjectSnapshotExport", new Class<?>[] { Stage.class, Path.class, Task.class },
+					primaryStage, target, task);
+			return null;
+		}).get();
+		try {
+			assertTrue(workerStarted.await(TIMEOUT, TimeUnit.SECONDS), "Export worker did not start");
+			waitForDialogShowing(robot, progressTitle);
+			DialogPane progress = showingDialogPane(robot, progressTitle);
+			robot.interact(() -> {
+				assertNotNull(progress, "Progress dialog is missing");
+				assertEquals("Preparing a verified, portable Subject snapshot", progress.getHeaderText());
+				assertTrue(progress.getGraphic() instanceof ProgressIndicator, "Progress spinner is missing");
+				ProgressIndicator spinner = (ProgressIndicator) progress.getGraphic();
+				assertTrue(spinner.isVisible(), "Progress spinner is not visible");
+				assertTrue(spinner.isIndeterminate(), "Progress spinner is not indeterminate");
+				assertTrue(progress.getButtonTypes().isEmpty(), "Publication dialog exposes dismissal buttons");
+				assertTrue(progress.getContentText().contains("Publication cannot be cancelled once started."));
+				Stage progressStage = (Stage) progress.getScene().getWindow();
+				assertEquals(Modality.APPLICATION_MODAL, progressStage.getModality());
+				assertEquals(primaryStage, progressStage.getOwner());
+
+				// Exercise window-close behaviour directly rather than relying
+				// on platform-specific title-bar coordinates.
+				progressStage.fireEvent(new WindowEvent(progressStage, WindowEvent.WINDOW_CLOSE_REQUEST));
+				assertTrue(progressStage.isShowing(), "Window close request dismissed active publication");
+			});
+		} finally {
+			releaseWorker.countDown();
+			assertTrue(workerFinished.await(TIMEOUT, TimeUnit.SECONDS), "Export worker did not finish");
+
+			// Acknowledge the terminal notification even if progress inspection failed,
+			// preventing a modal dialog from leaking into the next workflow test.
+			waitForDialogShowing(robot, completionTitle);
+			DialogPane completion = showingDialogPane(robot, completionTitle);
+			robot.interact(() -> {
+				assertNotNull(completion);
+				try {
+					if (expectSuccess) {
+						assertEquals("Snapshot exported and validated.", completion.getHeaderText());
+						assertEquals(target.toString(), completion.getContentText());
+					} else {
+						assertEquals("The Subject snapshot could not be exported.", completion.getHeaderText());
+						assertTrue(completion.getContent() instanceof TextArea);
+						TextArea message = (TextArea) completion.getContent();
+						assertTrue(message.getText().contains("Export destination already exists"));
+						assertNotNull(completion.getExpandableContent(), "Technical failure diagnostics are missing");
+					}
+				} finally {
+					Node confirmation = completion.lookupButton(ButtonType.OK);
+					assertTrue(confirmation instanceof ButtonBase);
+					((ButtonBase) confirmation).fire();
+				}
+			});
+			waitForDialogHidden(robot, completionTitle);
+		}
+		assertNull(showingDialogPane(robot, progressTitle), "Progress dialog remains after export completion");
 	}
 
 	private ExamBooklet createDescriptorQueueBooklet(SqliteExamWriter writer, Exam exam, String name) throws Exception {
