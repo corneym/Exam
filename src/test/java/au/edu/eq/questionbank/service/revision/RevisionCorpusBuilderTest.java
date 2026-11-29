@@ -230,7 +230,8 @@ class RevisionCorpusBuilderTest {
 				curriculumRepository);
 		QuestionRetrievalService retrievalService = new QuestionRetrievalService(_ -> List.of(), expansionService);
 		RevisionCorpusBuilder builder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrievalService));
 
 		// Output exclusions cannot make an ambiguous current-syllabus definition
 		// acceptable; corpus construction must reject it first.
@@ -247,7 +248,8 @@ class RevisionCorpusBuilderTest {
 				curriculumRepository);
 		QuestionRetrievalService retrievalService = new QuestionRetrievalService(_ -> List.of(), expansionService);
 		RevisionCorpusBuilder builder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrievalService));
 
 		// Question-specific exclusions do not substitute for a real current syllabus.
 		assertThrows(IllegalStateException.class, () -> builder.build(chemistry));
@@ -369,7 +371,8 @@ class RevisionCorpusBuilderTest {
 					curriculumRepository);
 			QuestionRetrievalService retrievalService = new QuestionRetrievalService(retrievalRepository,
 					expansionService);
-			return new RevisionCorpusBuilder(curriculumRepository, retrievalService, outputApplicabilityRepository);
+			return new RevisionCorpusBuilder(curriculumRepository, retrievalService, outputApplicabilityRepository,
+					RevisionOutputScopeFixture.forRetrieval(retrievalService));
 		}
 	}
 }

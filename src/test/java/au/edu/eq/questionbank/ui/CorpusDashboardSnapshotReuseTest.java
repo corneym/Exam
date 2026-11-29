@@ -263,11 +263,13 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 		assertEquals(2, findAllCalls.get());
 		List<Question> displayed = displayedQuestions(afterCapture);
 
-		// The application-level snapshot retains the
-		// complete bank. CorpusDashboardPane applies
-		// its existing Working Subject display filtering.
-		assertEquals(Set.of(chemistryQuestion.getId(), physicsQuestion.getId()),
+		// The authoritative scope now narrows the snapshot before
+		// presentation. The pane still displays the same Chemistry corpus,
+		// while the independent Physics Question remains persisted.
+		assertEquals(Set.of(chemistryQuestion.getId()),
 				displayed.stream().map(Question::getId).collect(java.util.stream.Collectors.toSet()));
+		assertEquals(Set.of(chemistryQuestion.getId(), physicsQuestion.getId()), persistedQuestions.findAll().stream()
+				.map(Question::getId).collect(java.util.stream.Collectors.toSet()));
 		List<ExamCorpusStatus> capturedStatuses = auditStatuses(afterCapture);
 		assertEquals(2, capturedStatuses.size());
 		ExamCorpusStatus populated = capturedStatuses.stream()

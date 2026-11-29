@@ -40,6 +40,11 @@ public final class ScormZipWriter {
 	 * @throws NullPointerException if either path is null
 	 */
 	public Path write(Path packageRoot, Path destinationZip) throws IOException {
+		return write(packageRoot, destinationZip, () -> {
+		});
+	}
+
+	Path write(Path packageRoot, Path destinationZip, Runnable beforePublication) throws IOException {
 		if (packageRoot == null) {
 			throw new NullPointerException("packageRoot");
 		}
@@ -72,6 +77,7 @@ public final class ScormZipWriter {
 
 			// Closing the staging archive writes its central directory before publication.
 			writeArchive(root, packageFiles, stagingZip);
+			beforePublication.run();
 			promote(stagingZip, destination);
 			promoted = true;
 			return destination;

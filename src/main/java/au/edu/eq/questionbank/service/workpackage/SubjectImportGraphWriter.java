@@ -476,6 +476,15 @@ public final class SubjectImportGraphWriter {
 				|| !verified.manifest().equals(extraction.staged().inspection().manifest())) {
 			throw new IOException("Assignment archive changed after private staging");
 		}
+		new WorkAssignmentInstallationAuthority(database).requireInstallable(connection, verified.manifest());
+		AssignmentIdentityProjection projection = new AssignmentIdentityProjection(connection,
+				verified.manifest().originInstallationId(), verified.baseline());
+		List<ExchangeRecord> canonicalBaseline = projection.canonicalRecords(verified.baseline());
+		ExamWorkAssetIndex canonicalAssets = projection.canonicalAssets(verified.assets());
+		Map<Key, ExchangeRecord> expected = new HashMap<>();
+		for (ExchangeRecord record : canonicalBaseline) {
+			expected.put(SubjectReconciliationReview.recordKey(record.recordType(), record.recordId()), record);
+		}
 		StagedPackage staged = assignmentStaging(verified, extraction);
 		DecodedPackage decoded = new DecodedPackage(verified.manifest(), verified.records(), verified.assets());
 		Map<EntityType, List<ExchangeRecord>> ordered = new EnumMap<>(EntityType.class);
@@ -500,13 +509,16 @@ public final class SubjectImportGraphWriter {
 			// authoritative record is byte-for-byte equivalent to the new baseline.
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					var existing = identities.findByPortableId(connection, type, record.recordId());
+					UUID canonicalId = projection.canonicalId(type, record.recordId());
+					var existing = identities.findByPortableId(connection, type, canonicalId);
 					if (existing.isEmpty()) {
 						continue;
 					}
 					long localId = existing.orElseThrow().localId();
 					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
-					requireExistingAssignmentRecord(connection, content, type, localId, record, verified.assets());
+					requireExistingAssignmentRecord(connection, content, type, localId,
+							expected.get(SubjectReconciliationReview.recordKey(type.name(), canonicalId)),
+							canonicalAssets);
 					localIds.put(key, localId);
 				}
 			}
@@ -580,7 +592,9 @@ public final class SubjectImportGraphWriter {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
 					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
 					ExchangeRecord persisted = content.snapshot(connection, type, localIds.get(key)).record();
-					if (!record.equals(persisted)) {
+					UUID canonicalId = projection.canonicalId(type, record.recordId());
+					if (!expected.get(SubjectReconciliationReview.recordKey(type.name(), canonicalId))
+							.equals(persisted)) {
 						throw new SQLException("Installed assignment record differs " + "from issued baseline: " + key);
 					}
 				}
@@ -593,7 +607,7 @@ public final class SubjectImportGraphWriter {
 			// Verify the complete local graph, not merely the
 			// presence of every incoming record. Unexpected
 			// leftover records must also cause rollback.
-			AssignmentBaselineVerifier.requireComplete(connection, database, subjectId, examId, verified.baseline());
+			AssignmentBaselineVerifier.requireComplete(connection, database, subjectId, examId, canonicalBaseline);
 			connection.releaseSavepoint(checkpoint);
 			return Map.copyOf(localIds);
 		} catch (SQLException | IOException | RuntimeException failure) {

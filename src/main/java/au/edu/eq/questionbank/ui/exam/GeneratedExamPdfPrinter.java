@@ -35,6 +35,11 @@ final class GeneratedExamPdfPrinter {
 		return print(path, GeneratedExamPdfPrinter::submit);
 	}
 
+	static boolean print(Path path, Runnable authority) throws IOException, PrinterException, InterruptedException {
+		authority.run();
+		return print(path, (pages, name) -> submit(pages, name, authority));
+	}
+
 	static boolean print(Path path, PrintRequest request) throws IOException, PrinterException, InterruptedException {
 		Objects.requireNonNull(path, "path");
 		Objects.requireNonNull(request, "request");
@@ -58,6 +63,12 @@ final class GeneratedExamPdfPrinter {
 	}
 
 	private static boolean submit(Pageable pages, String jobName) throws PrinterException, InterruptedException {
+		return submit(pages, jobName, () -> {
+		});
+	}
+
+	private static boolean submit(Pageable pages, String jobName, Runnable authority)
+			throws PrinterException, InterruptedException {
 		if (GraphicsEnvironment.isHeadless()) {
 			throw new PrinterException("Printing is unavailable in a headless environment.");
 		}
@@ -90,6 +101,7 @@ final class GeneratedExamPdfPrinter {
 
 		// Submit the original PDF pages using the printer
 		// and settings chosen in the print dialog.
+		authority.run();
 		job.print();
 		return true;
 	}

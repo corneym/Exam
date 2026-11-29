@@ -49,28 +49,45 @@ public final class SqliteContributorAssignmentVisibilityRepository {
 	 */
 	public Optional<State> find(UUID assignmentId) throws SQLException {
 		Objects.requireNonNull(assignmentId, "assignmentId");
-		try (Connection connection = database.openConnection();
-				PreparedStatement statement = connection.prepareStatement("""
-						SELECT CASE
-						    WHEN EXISTS (
-						        SELECT 1
-						        FROM contributor_return_packages packet
-						        WHERE packet.assignment_id = session.assignment_id
-						    ) OR EXISTS (
-						        SELECT 1
-						        FROM contribution_publication_attempts attempt
-						        WHERE attempt.assignment_id = session.assignment_id
-						    ) THEN 'SUBMITTED'
-						    WHEN EXISTS (
-						        SELECT 1
-						        FROM contributor_assignment_hidden hidden
-						        WHERE hidden.assignment_id = session.assignment_id
-						    ) THEN 'REMOVED'
-						    ELSE 'ACTIVE'
-						END AS local_state
-						FROM contributor_assignment_sessions session
-						WHERE session.assignment_id = ?
-						""")) {
+		try (Connection connection = database.openConnection()) {
+			return find(connection, assignmentId);
+		}
+	}
+
+	/**
+	 * Reads assignment disposition in the caller's consistent database snapshot.
+	 * The caller retains connection ownership.
+	 *
+	 * @param connection   caller-owned connection
+	 * @param assignmentId immutable assignment identity
+	 * @return installed assignment disposition, or empty when absent
+	 * @throws SQLException         if state cannot be read
+	 * @throws NullPointerException if either argument is null
+	 */
+	public Optional<State> find(Connection connection, UUID assignmentId) throws SQLException {
+		Objects.requireNonNull(connection, "connection");
+		Objects.requireNonNull(assignmentId, "assignmentId");
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT CASE
+				    WHEN EXISTS (
+				        SELECT 1
+				        FROM contributor_return_packages packet
+				        WHERE packet.assignment_id = session.assignment_id
+				    ) OR EXISTS (
+				        SELECT 1
+				        FROM contribution_publication_attempts attempt
+				        WHERE attempt.assignment_id = session.assignment_id
+				    ) THEN 'SUBMITTED'
+				    WHEN EXISTS (
+				        SELECT 1
+				        FROM contributor_assignment_hidden hidden
+				        WHERE hidden.assignment_id = session.assignment_id
+				    ) THEN 'REMOVED'
+				    ELSE 'ACTIVE'
+				END AS local_state
+				FROM contributor_assignment_sessions session
+				WHERE session.assignment_id = ?
+				""")) {
 			statement.setString(1, assignmentId.toString());
 			try (ResultSet result = statement.executeQuery()) {
 				if (!result.next()) {

@@ -59,6 +59,7 @@ import au.edu.eq.questionbank.service.workpackage.MasterContributionReviewPlanne
 public final class MasterContributionApplicationCoordinator {
 
 	private final SqliteDatabase database;
+	private final Runnable contextCheck;
 
 	/**
 	 * Creates a contribution application coordinator.
@@ -67,7 +68,22 @@ public final class MasterContributionApplicationCoordinator {
 	 * @throws NullPointerException if database is null
 	 */
 	public MasterContributionApplicationCoordinator(SqliteDatabase database) {
+		this(database, () -> {
+		});
+	}
+
+	/**
+	 * Creates a coordinator with additional application lifecycle invalidation.
+	 * Persisted Coordinator authority is always checked independently.
+	 *
+	 * @param database     authoritative database
+	 * @param contextCheck check invoked before application and commit; throws if
+	 *                     stale
+	 * @throws NullPointerException if an argument is null
+	 */
+	public MasterContributionApplicationCoordinator(SqliteDatabase database, Runnable contextCheck) {
 		this.database = Objects.requireNonNull(database, "database");
+		this.contextCheck = Objects.requireNonNull(contextCheck, "contextCheck");
 	}
 
 	/**
@@ -110,8 +126,12 @@ public final class MasterContributionApplicationCoordinator {
 		Objects.requireNonNull(reviewId, "reviewId");
 		Objects.requireNonNull(archive, "archive");
 		Objects.requireNonNull(layout, "layout");
+		contextCheck.run();
 		RecordedReview review = new MasterContributionDecisionLedger(database).find(reviewId)
 				.orElseThrow(() -> new SQLException("Unknown contribution review: " + reviewId));
+		try (Connection connection = database.openConnection()) {
+			new ContributorCorpusScopeResolver(database).requireContributionPackage(connection, review.packageId());
+		}
 		if (find(reviewId).isPresent()) {
 			return execute(reviewId);
 		}
@@ -275,6 +295,8 @@ public final class MasterContributionApplicationCoordinator {
 		try (Connection connection = database.openConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				contextCheck.run();
+				new ContributorCorpusScopeResolver(database).requireContributionPackage(connection, review.packageId());
 				Optional<ApplicationResult> previous = find(connection, reviewId);
 				if (previous.isPresent()) {
 					requireReconciledClosure(connection, review.packageId());
@@ -344,6 +366,7 @@ public final class MasterContributionApplicationCoordinator {
 					}
 				}
 				insertReconciledClosure(connection, assignmentId, review.packageId(), reviewId, completedAt);
+				contextCheck.run();
 				connection.commit();
 				return new ApplicationResult(reviewId, review.packageId(), completedAt, outcomes, false);
 			} catch (SQLException | IOException | RuntimeException failure) {

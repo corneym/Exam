@@ -139,6 +139,11 @@ public final class ContributionExporter {
 						session.examLocalId());
 				SubjectAssetCollector.CollectedAssets assets = new SubjectAssetCollector(snapshotDatabase, layout,
 						buildDirectory).collectAssignment(graph);
+				ExamWorkAssetIndex issuedAssets;
+				try (var connection = snapshotDatabase.openConnection()) {
+					issuedAssets = new AssignmentIdentityProjection(connection, session.masterInstallationId(),
+							snapshot.baselineRecords()).issuedAssets(assets.index());
+				}
 				Map<String, EntrySource> sources = new LinkedHashMap<>();
 				Map<String, Entry> entries = new LinkedHashMap<>();
 				addStructuredEntry(sources, entries, CHANGES_PATH, EntryRole.RECORDS, encodeRecords(changes));
@@ -151,7 +156,7 @@ public final class ContributionExporter {
 						returnNumber, changes.size(), createdAt);
 				addStructuredEntry(sources, entries, CONTEXT_PATH, EntryRole.RECORDS, encodeRecords(List.of(context)));
 				addStructuredEntry(sources, entries, ExamWorkAssetIndex.INDEX_PATH, EntryRole.INDEX,
-						encodeAssetIndex(assets.index()));
+						encodeAssetIndex(issuedAssets));
 				addBinaryEntries(sources, entries, assets);
 				String applicationVersion = ApplicationVersion.current();
 				int schemaVersion = snapshotDatabase.schemaVersion();

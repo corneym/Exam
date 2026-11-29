@@ -21,6 +21,7 @@ import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusScope;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlan;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 
 /**
  * Coordinates complete static revision export generation.
@@ -142,6 +143,7 @@ public final class RevisionExportService {
 		if (progress == null) {
 			throw new NullPointerException("progress");
 		}
+		ContributorCorpusScope authority = requireOutputScope(request.getSubject());
 
 		// Capture one identity for the whole export. Page generation and SCORM
 		// packaging must not obtain separate wall-clock values as a long-running
@@ -200,6 +202,9 @@ public final class RevisionExportService {
 			// Check the complete site before exposing it at the requested destination.
 			validator.validate(staging, corpus, htmlFiles, questionAssets, answerAssets, sharedContextAssets);
 			progress.update("Publishing export...", 0, 0);
+			if (!authority.equals(requireOutputScope(request.getSubject()))) {
+				throw new IOException("Corpus authority changed during revision generation. Retry the export.");
+			}
 			promote(staging, destination);
 			promoted = true;
 			progress.update("Export complete.", 1, 1);
@@ -226,6 +231,18 @@ public final class RevisionExportService {
 		}
 		RevisionCorpus corpus = corpusBuilder.build(subject);
 		return corpusScope.findNonEmptyUnits(corpus);
+	}
+
+	/**
+	 * Resolves fresh output authority for enclosing output workflows.
+	 *
+	 * @param subject requested Subject
+	 * @return current permitted scope
+	 * @throws IllegalStateException if authority cannot be established or output is
+	 *                               prohibited
+	 */
+	public ContributorCorpusScope requireOutputScope(Subject subject) {
+		return corpusBuilder.requireOutputScope(subject);
 	}
 
 	/**

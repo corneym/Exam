@@ -17,7 +17,6 @@ import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.ManagedAssetPublicationLock;
 import au.edu.eq.questionbank.ManagedDataLayout;
-import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -107,14 +106,9 @@ public final class WorkAssignmentInstallationCoordinator {
 			var inspection = new WorkAssignmentPackageInspector().inspect(source, ApplicationVersion.current(),
 					SqliteDatabase.latestSchemaVersion());
 
-			// The coordinator's own installation must never consume
-			// its issued package as contributor work. Use persisted
-			// installation identity, not filesystem path comparisons.
-			UUID localInstallationId = new SqlitePortableIdentityRepository(database).installationId();
-			if (localInstallationId.equals(inspection.manifest().originInstallationId())) {
-				throw new IOException("Cannot install a contributor assignment into "
-						+ "its originating coordinator installation. " + "Use a separate contributor data directory.");
-			}
+			// Reject local Subject ownership before terminal-return disposal,
+			// predecessor replacement or managed-file publication can begin.
+			new WorkAssignmentInstallationAuthority(database).requireInstallable(inspection.manifest());
 			UUID assignmentId = inspection.manifest().assignmentId();
 			UUID packageId = inspection.manifest().packageId();
 			if (new SqliteContributionReturnLedger(database).findLatest(assignmentId).isPresent()) {
@@ -151,6 +145,16 @@ public final class WorkAssignmentInstallationCoordinator {
 
 	private void releaseSupersededAssignments(WorkAssignmentPackageInspector.Inspection incoming,
 			ManagedAssetPublicationLock lock) throws SQLException, IOException {
+
+		// Fail on ambiguous or wrong-origin identities before disposing any
+		// predecessor.
+		// The graph writer resolves again in its publication transaction.
+		try (Connection connection = database.openConnection()) {
+			AssignmentIdentityProjection projection = new AssignmentIdentityProjection(connection,
+					incoming.manifest().originInstallationId(), incoming.baseline());
+			projection.canonicalRecords(incoming.baseline());
+			projection.canonicalAssets(incoming.assets());
+		}
 		UUID incomingAssignmentId = incoming.manifest().assignmentId();
 		UUID incomingExamId = incoming.manifest().scope().examIds().getFirst();
 		var visibility = new SqliteContributorAssignmentVisibilityRepository(database);
@@ -158,6 +162,7 @@ public final class WorkAssignmentInstallationCoordinator {
 				new ManagedDataLayout(config.dataRoot()));
 		for (var session : sessions.findAll()) {
 			if (session.assignmentId().equals(incomingAssignmentId)
+					|| !session.masterInstallationId().equals(incoming.manifest().originInstallationId())
 					|| !session.examPortableId().equals(incomingExamId)) {
 				continue;
 			}
@@ -210,6 +215,8 @@ public final class WorkAssignmentInstallationCoordinator {
 				connection.setAutoCommit(false);
 				try {
 					reserveWriter(connection);
+					new WorkAssignmentInstallationAuthority(database).requireInstallable(connection,
+							staged.inspection().manifest());
 
 					// Temporarily suspend the previous assignment
 					// within this transaction only. A rollback

@@ -167,6 +167,8 @@ public final class MasterContributionIntake {
 		try (Connection connection = database.openConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				new ContributorCorpusScopeResolver(database).requireContributionIncorporation(connection,
+						inspected.assignment().assignmentId());
 				Optional<ReceivedPackage> previous = find(connection, packageId);
 				if (previous.isPresent()) {
 					ReceivedPackage received = previous.orElseThrow();

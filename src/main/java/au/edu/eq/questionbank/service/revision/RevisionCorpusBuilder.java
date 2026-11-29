@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.Objects;
+import java.util.function.Function;
 
 import au.edu.eq.questionbank.model.CurriculumLevel;
 import au.edu.eq.questionbank.model.CurriculumNode;
@@ -15,6 +17,8 @@ import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.repository.assessment.QuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.repository.curriculum.CurriculumRepository;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalResult;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
@@ -29,10 +33,14 @@ public final class RevisionCorpusBuilder {
 	private final CurriculumRepository curriculumRepository;
 	private final QuestionOutputApplicabilityRepository outputApplicabilityRepository;
 	private final QuestionRetrievalService questionRetrievalService;
+	private final Function<Subject, ContributorCorpusScope> scopeResolver;
 
 	/**
 	 * Creates a builder combining current curriculum structure, derived Question
-	 * applicability and explicit per-Question output exclusions.
+	 * applicability and explicit per-Question output exclusions. SQLite
+	 * applicability supplies fresh operational authority. Other repositories
+	 * require the explicit resolver overload; this constructor otherwise fails
+	 * closed when building or checking output.
 	 *
 	 * @param curriculumRepository          subject and curriculum hierarchy lookup
 	 * @param questionRetrievalService      current-curriculum Question retrieval
@@ -42,6 +50,28 @@ public final class RevisionCorpusBuilder {
 	public RevisionCorpusBuilder(CurriculumRepository curriculumRepository,
 			QuestionRetrievalService questionRetrievalService,
 			QuestionOutputApplicabilityRepository outputApplicabilityRepository) {
+		this(curriculumRepository, questionRetrievalService, outputApplicabilityRepository, subject -> {
+			if (outputApplicabilityRepository instanceof SqliteQuestionOutputApplicabilityRepository sqlite) {
+				return sqlite.resolveCorpusScope(subject);
+			}
+			throw new IllegalStateException("Revision output requires an authority resolver.");
+		});
+	}
+
+	/**
+	 * Creates a builder with explicit fresh operational authority resolution.
+	 *
+	 * @param curriculumRepository          curriculum hierarchy lookup
+	 * @param questionRetrievalService      current-curriculum Question retrieval
+	 * @param outputApplicabilityRepository per-Question output exclusions
+	 * @param scopeResolver                 fresh authoritative scope lookup; never
+	 *                                      a retained snapshot
+	 * @throws NullPointerException if a dependency is null
+	 */
+	public RevisionCorpusBuilder(CurriculumRepository curriculumRepository,
+			QuestionRetrievalService questionRetrievalService,
+			QuestionOutputApplicabilityRepository outputApplicabilityRepository,
+			Function<Subject, ContributorCorpusScope> scopeResolver) {
 		if (curriculumRepository == null) {
 			throw new NullPointerException("curriculumRepository");
 		}
@@ -54,6 +84,7 @@ public final class RevisionCorpusBuilder {
 		this.curriculumRepository = curriculumRepository;
 		this.questionRetrievalService = questionRetrievalService;
 		this.outputApplicabilityRepository = outputApplicabilityRepository;
+		this.scopeResolver = Objects.requireNonNull(scopeResolver, "scopeResolver");
 	}
 
 	/**
@@ -62,11 +93,14 @@ public final class RevisionCorpusBuilder {
 	 * @param subject subject to assemble for revision
 	 * @return curriculum hierarchy with question placements and completeness
 	 *         statistics
+	 * @throws IllegalStateException if current output authority is unavailable or
+	 *                               prohibited
 	 */
 	public RevisionCorpus build(Subject subject) {
 		if (subject == null) {
 			throw new NullPointerException("subject");
 		}
+		ContributorCorpusScope scope = requireOutputScope(subject);
 		SyllabusVersion currentVersion = findCurrentVersion(subject);
 		Map<Long, MutableCorpusNode> nodesById = new LinkedHashMap<Long, MutableCorpusNode>();
 		Set<Long> visitedNodeIds = new HashSet<Long>();
@@ -85,7 +119,7 @@ public final class RevisionCorpusBuilder {
 
 		// Build the complete tree before resolving applicability to its final
 		// classification nodes.
-		placeQuestions(subject, currentVersion, nodesById);
+		placeQuestions(subject, currentVersion, nodesById, scope);
 		List<RevisionCorpusNode> rootNodes = new ArrayList<RevisionCorpusNode>();
 
 		// Share one sequence across Units so placement numbering follows the full
@@ -96,6 +130,25 @@ public final class RevisionCorpusBuilder {
 		}
 		RevisionCorpusStatistics statistics = buildStatistics(mutableRoots);
 		return new RevisionCorpus(subject, currentVersion, rootNodes, statistics);
+	}
+
+	/**
+	 * Checks fresh authority at eligibility, execution and publication boundaries.
+	 *
+	 * @param subject requested Subject
+	 * @return fresh permitted scope
+	 * @throws IllegalStateException if output authority is missing or prohibited
+	 */
+	public ContributorCorpusScope requireOutputScope(Subject subject) {
+		ContributorCorpusScope scope = Objects.requireNonNull(scopeResolver.apply(subject), "output scope");
+		if (outputApplicabilityRepository instanceof SqliteQuestionOutputApplicabilityRepository sqlite
+				&& !scope.equals(sqlite.resolveCorpusScope(subject))) {
+			throw new IllegalStateException("Supplied output scope differs from persisted authority.");
+		}
+		if (scope.subjectId() != subject.getId() || !scope.permitsOutput()) {
+			throw new IllegalStateException("Revision output is unavailable in the current context.");
+		}
+		return scope;
 	}
 
 	private void accumulateStatistics(MutableCorpusNode node, StatisticsAccumulator accumulator) {
@@ -223,8 +276,8 @@ public final class RevisionCorpusBuilder {
 		return ordered;
 	}
 
-	private void placeQuestions(Subject subject, SyllabusVersion currentVersion,
-			Map<Long, MutableCorpusNode> nodesById) {
+	private void placeQuestions(Subject subject, SyllabusVersion currentVersion, Map<Long, MutableCorpusNode> nodesById,
+			ContributorCorpusScope scope) {
 		List<QuestionRetrievalResult> results = questionRetrievalService.findQuestionsApplicableTo(subject);
 		if (results == null) {
 			throw new IllegalStateException("Question retrieval service returned null");
@@ -236,6 +289,19 @@ public final class RevisionCorpusBuilder {
 			Question question = result.getQuestion();
 			if (!subject.equals(question.getExam().getSubject())) {
 				throw new IllegalStateException("Retrieved question belongs to another subject");
+			}
+			if (!scope.includes(question)) {
+				continue;
+			}
+			if (!scope.includesAnswer(question)) {
+
+				// Keep the authoritative Question, but never mutate the repository's object
+				// when suppressing an assignment-only Answer from revision output.
+				question = new Question(question.getId(), question.getBooklet(), question.getQuestionCode(),
+						question.getQuestionText(), question.getMarks(), question.getRegions(),
+						question.getClassification(), question.isSharedContextCaptureRequired(),
+						question.getSourceQuestion(), question.getSharedContext(), question.getResponseType(),
+						question.getContentParts(), question.isSourceCaptureRequired());
 			}
 			Set<Long> excludedCurrentNodeIds = outputApplicabilityRepository.findExcludedCurrentNodeIds(question);
 			if (excludedCurrentNodeIds == null) {

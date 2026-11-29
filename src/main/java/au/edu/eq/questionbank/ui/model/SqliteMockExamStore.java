@@ -30,6 +30,7 @@ import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityReposito
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 
 /**
  * Persists generated mock examinations and their annual Question reservations.
@@ -634,6 +635,10 @@ public final class SqliteMockExamStore {
 	}
 
 	private UUID requireIdentity(Connection connection, EntityType type, long localId) throws SQLException {
+		if (type == EntityType.SUBJECT
+				&& !new ContributorCorpusScopeResolver(database).resolve(connection, localId).permitsOutput()) {
+			throw new SQLException("Managed examinations are unavailable in the current context.");
+		}
 		return identities.findByLocalId(connection, type, localId)
 				.orElseThrow(() -> new IllegalStateException("Missing portable identity for " + type + " " + localId))
 				.portableId();
@@ -647,6 +652,7 @@ public final class SqliteMockExamStore {
 
 	private StoredExam restore(Connection connection, Subject subject, UUID examinationId, Definition definition)
 			throws SQLException {
+		var scope = new ContributorCorpusScopeResolver(database).resolve(connection, subject.getId());
 		Map<ExamBuilderDraft.Section, List<Question>> requested = new EnumMap<>(ExamBuilderDraft.Section.class);
 		for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
 			requested.put(section, new ArrayList<>());
@@ -662,6 +668,9 @@ public final class SqliteMockExamStore {
 					.localId();
 			Question question = questions.findById(connection, localId).orElseThrow(
 					() -> new IllegalStateException("Saved Question no longer exists: " + selection.questionCode()));
+			if (!scope.permitsOutput() || !scope.includesAnswer(question)) {
+				throw new SQLException("Saved examination contains content outside current output authority.");
+			}
 
 			// Fail closed when a committed Question has changed
 			// its marks, printed identity or source group.

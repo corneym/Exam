@@ -77,6 +77,10 @@ public final class ContributionSnapshotReader {
 		SqliteSubjectGraphReader.SubjectGraph graph = new SqliteExamAssignmentGraphReader(stableSnapshotPath)
 				.read(session.subjectLocalId(), session.examLocalId());
 		List<ExchangeRecord> current = new SqliteSubjectPortableRecordReader(stableSnapshotPath).read(graph);
+		try (var connection = snapshotDatabase.openConnection()) {
+			current = new AssignmentIdentityProjection(connection, session.masterInstallationId(), baseline)
+					.issuedRecords(current);
+		}
 
 		// Confirm that both record sets describe the assigned
 		// Subject and Exam, not a different local installation.

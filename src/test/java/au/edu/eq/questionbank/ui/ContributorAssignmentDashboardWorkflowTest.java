@@ -308,6 +308,12 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertFalse(remove.isDisabled());
 		assertFalse(contribution.isDisable());
 		assertTrue(snapshot.isDisable());
+		for (String id : List.of("export-revision-html", "export-revision-scorm", "questions-exam-builder",
+				"import-contribution")) {
+			MenuItem protectedItem = menuBar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
+					.filter(item -> id.equals(item.getId())).findFirst().orElseThrow();
+			assertTrue(protectedItem.isDisable(), id);
+		}
 
 		// There is no separate assignment mode to exit or Switch button.
 		robot.interact(() -> {
@@ -803,6 +809,7 @@ class ContributorAssignmentDashboardWorkflowTest {
 				assertEquals(1, exams.getItems().size());
 				assertEquals(first.examLocalId(), exams.getItems().getFirst().exam().getId());
 				assertFalse(originalDashboard.isDisabled());
+				assertCaptureSnapshots(first.examLocalId());
 			});
 		} finally {
 			release.countDown();
@@ -917,6 +924,7 @@ class ContributorAssignmentDashboardWorkflowTest {
 		// Exercise an ordinary selector transition first.
 		robot.interact(() -> assignments.getSelectionModel().select(second));
 		awaitDashboardExam(robot, second.examLocalId(), 1);
+		robot.interact(() -> assertCaptureSnapshots(second.examLocalId()));
 		robot.interact(() -> {
 			assertTrue(originalDashboard == field("corpusDashboardPane", CorpusDashboardPane.class));
 			TableView<BookletCorpusStatus> booklets = dashboardField(originalDashboard, "bookletTable",
@@ -929,8 +937,10 @@ class ContributorAssignmentDashboardWorkflowTest {
 		// Return to the first assignment before removing it.
 		robot.interact(() -> assignments.getSelectionModel().select(first));
 		awaitDashboardExam(robot, first.examLocalId(), 2);
+		robot.interact(() -> assertCaptureSnapshots(first.examLocalId()));
 		removeSelectedAssignment(robot);
 		awaitDashboardExam(robot, second.examLocalId(), 1);
+		robot.interact(() -> assertCaptureSnapshots(second.examLocalId()));
 		assertEquals(second.assignmentId(), sessions().active().orElseThrow().assignmentId());
 		assertTrue(sessions().find(first.assignmentId()).isPresent());
 		robot.interact(() -> {
@@ -1126,6 +1136,22 @@ class ContributorAssignmentDashboardWorkflowTest {
 			assertTrue(pane.getHeaderText().startsWith(expectedHeader), pane.getHeaderText());
 			((ButtonBase) pane.lookupButton(ButtonType.OK)).fire();
 		});
+	}
+
+	@SuppressWarnings("unchecked")
+	private void assertCaptureSnapshots(long examId) {
+		for (Object pane : List.of(field("questionCapturePane", QuestionCapturePane.class),
+				field("answerCapturePane", AnswerCapturePane.class))) {
+			try {
+				Field snapshot = pane.getClass().getDeclaredField("questionSnapshot");
+				snapshot.setAccessible(true);
+				List<Question> questions = (List<Question>) snapshot.get(pane);
+				assertFalse(questions.isEmpty());
+				assertTrue(questions.stream().allMatch(question -> question.getExam().getId() == examId));
+			} catch (ReflectiveOperationException failure) {
+				throw new IllegalStateException(failure);
+			}
+		}
 	}
 
 	private void assertControlsReleased(FxRobot robot) {
