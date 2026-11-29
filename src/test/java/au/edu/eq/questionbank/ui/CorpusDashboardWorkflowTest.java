@@ -779,28 +779,29 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			setField(application, "performanceRecorder", measured);
 			try {
 
-				// First exercise Capture → Change Exam using the ordinary control.
-				fireControl(robot, "#change-exam-assets");
-				WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-						() -> robot.lookup("#exam-assets-workspace").tryQuery().isPresent());
+				// Exercise Capture -> Change Exam using the ordinary control.
+				fireReadyControl(robot, "#change-exam-assets");
+				WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+						() -> primaryStage.getScene().getRoot().lookup("#exam-assets-workspace") != null));
 
-				// Re-enter Dashboard Home; its actual persistence refresh stays async.
+				// Dashboard Home becomes visible before its asynchronous
+				// persistence refresh has finished.
 				WaitForAsyncUtils.asyncFx(() -> {
 					invoke(application, "refreshAndShowCorpusDashboardHome", new Class<?>[0]);
 					return null;
 				}).get();
-				WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-						() -> robot.lookup("#corpus-dashboard-exams").tryQuery().filter(TableView.class::isInstance)
-								.map(TableView.class::cast).map(table -> table.getItems().size() == 1).orElse(false));
 
-				// Then use the Dashboard's real selected-Exam management action.
-				Node root = primaryStage.getScene().getRoot();
-				Button manage = lookupOnFx(robot, root, "#corpus-dashboard-manage-exam-assets", Button.class);
-				assertNotNull(manage);
-				assertFalse(manage.isDisabled());
-				fireControl(robot, manage);
-				WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-						() -> robot.lookup("#exam-assets-workspace").tryQuery().isPresent());
+				// Wait for the populated Dashboard and its selected Exam.
+				WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+					Node node = primaryStage.getScene().getRoot().lookup("#corpus-dashboard-exams");
+					return node instanceof TableView<?> table && table.getItems().size() == 1
+							&& table.getSelectionModel().getSelectedItem() != null;
+				}));
+
+				// The management action must also be enabled before activation.
+				fireReadyControl(robot, "#corpus-dashboard-manage-exam-assets");
+				WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+						() -> primaryStage.getScene().getRoot().lookup("#exam-assets-workspace") != null));
 			} finally {
 
 				// The application owns its original session recorder.
@@ -1245,17 +1246,23 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			invoke(application, "refreshAndShowCorpusDashboardHome", new Class<?>[0]);
 			return null;
 		}).get();
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-exams").tryQuery().isPresent());
-		TableView<?> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
-		robot.interact(() -> exams.getSelectionModel().selectFirst());
-		fireControl(robot, "#corpus-dashboard-manage-exam-assets");
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-				() -> robot.lookup("#exam-assets-workspace").tryQuery().isPresent());
+
+		// Select only after the current Dashboard has published its Exam.
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node node = primaryStage.getScene().getRoot().lookup("#corpus-dashboard-exams");
+			if (!(node instanceof TableView<?> table) || table.getItems().size() != 1 || table.isDisabled()) {
+				return false;
+			}
+			table.getSelectionModel().selectFirst();
+			return table.getSelectionModel().getSelectedItem() != null;
+		}));
+		fireReadyControl(robot, "#corpus-dashboard-manage-exam-assets");
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+				() -> primaryStage.getScene().getRoot().lookup("#exam-assets-workspace") != null));
 		ExamAssetsPane pane = field(application, "examAssetsPane", ExamAssetsPane.class);
 
-		// Reproduce the state reached after Dashboard-launched workbook preflight found
-		// unresolved structural requirements.
+		// Reproduce the state reached after Dashboard-launched workbook
+		// preflight found unresolved structural requirements.
 		setField(application, "legacyQuestionImportDashboardOwned", Boolean.TRUE);
 		robot.interact(() -> pane.showLegacyImportRequirements("2019", Path.of("legacy-biology.xlsx"),
 				List.of(new LegacyBookletRequirement("QCAA", 2020, "Paper 1")), () -> {
@@ -1266,18 +1273,24 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 						throw new RuntimeException(exception);
 					}
 				}));
-		Button returnDashboard = lookup(robot, "#exam-assets-return-dashboard", Button.class);
-		assertTrue(returnDashboard.isVisible());
+		robot.interact(() -> {
+			Node root = primaryStage.getScene().getRoot();
+			Button returnDashboard = (Button) root.lookup("#exam-assets-return-dashboard");
+			assertNotNull(returnDashboard);
+			assertTrue(returnDashboard.isVisible());
 
-		// Pending structural intake deliberately disables ordinary Return; Cancel
-		// Import
-		// must therefore consume the transaction and perform the Dashboard return
-		// itself.
-		assertTrue(returnDashboard.isDisabled());
-		fireControl(robot, "#exam-assets-legacy-import-cancel");
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-home").tryQuery().isPresent());
-		assertTrue(robot.lookup("#corpus-dashboard-home").tryQuery().isPresent());
+			// Pending structural intake deliberately disables ordinary Return.
+			assertTrue(returnDashboard.isDisabled());
+		});
+
+		// Cancel Import must consume the transaction and return home.
+		fireReadyControl(robot, "#exam-assets-legacy-import-cancel");
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node root = primaryStage.getScene().getRoot();
+			return root.lookup("#corpus-dashboard-home") != null && root.lookup("#exam-assets-workspace") == null;
+		}));
+		assertTrue(
+				evaluateOnFx(robot, () -> primaryStage.getScene().getRoot().lookup("#corpus-dashboard-home") != null));
 	}
 
 	@Test
@@ -1566,28 +1579,64 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		SqliteExamWriter writer = new SqliteExamWriter(new SqliteDatabase(databasePath));
 		Subject subject = WaitForAsyncUtils.asyncFx(subjects::getValue).get();
 		assertTrue(writer.findExamsForSubject(subject).isEmpty());
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery().isPresent());
-		fireControl(robot, "#corpus-dashboard-add-exam");
-		CheckBox legacy = lookup(robot, "#exam-assets-legacy-import", CheckBox.class);
-		Button add = lookup(robot, "#exam-assets-add-new-exam", Button.class);
-		assertFalse(evaluateOnFx(robot, legacy::isDisabled));
-		robot.interact(legacy::fire);
+		fireReadyControl(robot, "#corpus-dashboard-add-exam");
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node root = primaryStage.getScene().getRoot();
+			return root.lookup("#exam-assets-workspace") != null
+					&& root.lookup("#exam-assets-legacy-import") instanceof CheckBox legacy && !legacy.isDisabled();
+		}));
+
+		// Select legacy mode through the real control.
+		fireReadyControl(robot, "#exam-assets-legacy-import");
+		robot.interact(() -> {
+			Node root = primaryStage.getScene().getRoot();
+			CheckBox legacy = (CheckBox) root.lookup("#exam-assets-legacy-import");
+			assertTrue(legacy.isSelected());
+		});
+		Button add = lookupOnFx(robot, primaryStage.getScene().getRoot(), "#exam-assets-add-new-exam", Button.class);
+		assertNotNull(add);
+		assertFalse(evaluateOnFx(robot, add::isDisabled));
+
+		// Modal-producing actions must leave the test thread available.
 		Platform.runLater(add::fire);
 		waitForDialogShowing(robot, "Import Legacy Question Metadata");
 		DialogPane dialog = showingDialogPane(robot, "Import Legacy Question Metadata");
 		robot.interact(((Button) dialog.lookupButton(ButtonType.CANCEL))::fire);
 		waitForDialogHidden(robot, "Import Legacy Question Metadata");
 		assertTrue(writer.findExamsForSubject(subject).isEmpty());
-		assertFalse(evaluateOnFx(robot, legacy::isDisabled));
-		fireControl(robot, "#exam-assets-return-dashboard");
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery().isPresent());
-		fireControl(robot, "#corpus-dashboard-add-exam");
-		assertFalse(evaluateOnFx(robot, legacy::isSelected));
-		robot.interact(add::fire);
-		assertEquals("NEW EXAM", lookup(robot, "#exam-assets-state", Label.class).getText());
-		fireControl(robot, "#exam-assets-new-exam-cancel");
+
+		// The modal window closing does not necessarily mean that its
+		// owning workflow has finished restoring the controls.
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node node = primaryStage.getScene().getRoot().lookup("#exam-assets-legacy-import");
+			return node instanceof CheckBox legacy && !legacy.isDisabled();
+		}));
+		fireReadyControl(robot, "#exam-assets-return-dashboard");
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node root = primaryStage.getScene().getRoot();
+			return root.lookup("#corpus-dashboard-home") != null && root.lookup("#exam-assets-workspace") == null;
+		}));
+		fireReadyControl(robot, "#corpus-dashboard-add-exam");
+
+		// Re-entering Exam/Assets must complete before inspecting its
+		// reset legacy-import state.
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node root = primaryStage.getScene().getRoot();
+			return root.lookup("#exam-assets-workspace") != null
+					&& root.lookup("#exam-assets-add-new-exam") instanceof Button button && !button.isDisabled();
+		}));
+		robot.interact(() -> {
+			Node root = primaryStage.getScene().getRoot();
+			CheckBox legacy = (CheckBox) root.lookup("#exam-assets-legacy-import");
+			assertNotNull(legacy);
+			assertFalse(legacy.isSelected());
+		});
+		fireReadyControl(robot, "#exam-assets-add-new-exam");
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node node = primaryStage.getScene().getRoot().lookup("#exam-assets-state");
+			return node instanceof Label label && "NEW EXAM".equals(label.getText());
+		}));
+		fireReadyControl(robot, "#exam-assets-new-exam-cancel");
 		assertTrue(writer.findExamsForSubject(subject).isEmpty());
 	}
 
@@ -2536,6 +2585,25 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			return field(result, "question", Question.class).getId();
 		} catch (Exception exception) {
 			throw new AssertionError("Could not read Search Question identity", exception);
+		}
+	}
+
+	private void fireReadyControl(FxRobot robot, String selector) throws Exception {
+		try {
+			WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+
+				// Locate and activate the currently mounted control in the same
+				// JavaFX event. A disabled control must never be silently fired,
+				// and an earlier workspace's control must not be retained.
+				Node node = primaryStage.getScene().getRoot().lookup(selector);
+				if (!(node instanceof ButtonBase control) || !control.isVisible() || control.isDisabled()) {
+					return false;
+				}
+				control.fire();
+				return true;
+			}));
+		} catch (TimeoutException failure) {
+			throw new AssertionError("Timed out waiting for enabled control: " + selector, failure);
 		}
 	}
 

@@ -998,17 +998,45 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertFalse(removal.canRemoveUnchanged(first.assignmentId()));
 		assertThrows(IllegalStateException.class, () -> removal.removeUnchanged(first.assignmentId()));
 		robot.interact(() -> invoke("refreshCorpusDashboardHome", new Class<?>[] { long.class }, -1L));
-		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
-			CorpusDashboardPane dashboard = field("corpusDashboardPane", CorpusDashboardPane.class);
-			TableView<QuestionCorpusWorkItem> work = dashboardField(dashboard, "questionTable", TableView.class);
-			return work.getItems().stream().anyMatch(item -> item.question().getId() == captured.getId());
-		}).get());
-		robot.interact(() -> assertTrue(field("assignmentRemoveButton", Button.class).isDisabled()));
 		Path contribution = assignmentArchive.getParent().resolve("submitted-first-assignment.examwork");
-		Platform.runLater(() -> invoke("startAssignmentContributionExport",
-				new Class<?>[] { Stage.class, ApplicationConfig.class, UUID.class, Path.class }, primaryStage,
-				contributor, first.assignmentId(), contribution));
-		DialogPane submitted = awaitDialog(robot, "Assignment Contribution Submitted");
+		DialogPane submitted;
+		try {
+
+			// A populated Dashboard alone does not establish that the
+			// contributor context is ready to accept an export request.
+			WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+				CorpusDashboardPane dashboard = field("corpusDashboardPane", CorpusDashboardPane.class);
+				if (dashboard == null || dashboard.isDisabled()) {
+					return false;
+				}
+				TableView<QuestionCorpusWorkItem> work = dashboardField(dashboard, "questionTable", TableView.class);
+				MenuItem export = field("contributionExportMenuItem", MenuItem.class);
+				return export != null && !export.isDisable()
+						&& work.getItems().stream().anyMatch(item -> item.question().getId() == captured.getId());
+			}).get());
+
+			// Invoke the non-blocking export entry point on the JavaFX thread
+			// and verify that its asynchronous operation has actually started.
+			robot.interact(() -> {
+				assertTrue(field("assignmentRemoveButton", Button.class).isDisabled());
+				invoke("startAssignmentContributionExport",
+						new Class<?>[] { Stage.class, ApplicationConfig.class, UUID.class, Path.class }, primaryStage,
+						contributor, first.assignmentId(), contribution);
+				assertTrue(field("contributionExportRunning", Boolean.class),
+						() -> describeContributionExportState(contribution));
+			});
+			submitted = awaitDialog(robot, "Assignment Contribution Submitted");
+		} catch (TimeoutException failure) {
+			String diagnostics;
+			try {
+				diagnostics = WaitForAsyncUtils.asyncFx(() -> describeContributionExportState(contribution)).get(5,
+						TimeUnit.SECONDS);
+			} catch (Exception diagnosticFailure) {
+				failure.addSuppressed(diagnosticFailure);
+				diagnostics = "Unable to obtain JavaFX diagnostic state: " + diagnosticFailure;
+			}
+			throw new AssertionError("Contribution submission timed out.\n" + diagnostics, failure);
+		}
 		robot.interact(() -> {
 			assertTrue(submitted.getHeaderText().startsWith("The contribution package was created and validated."),
 					submitted.getHeaderText());
@@ -1220,6 +1248,40 @@ class ContributorAssignmentDashboardWorkflowTest {
 		} catch (ReflectiveOperationException failure) {
 			throw new IllegalStateException(failure);
 		}
+	}
+
+	private String describeContributionExportState(Path contribution) {
+		StringBuilder diagnostics = new StringBuilder();
+
+		// Distinguish a rejected export request from an active export,
+		// a completed publication and a contributor context refresh.
+		diagnostics.append("Contribution export running: ").append(field("contributionExportRunning", Boolean.class))
+				.append('\n');
+		diagnostics.append("Contributor removal running: ").append(field("contributorRemovalRunning", Boolean.class))
+				.append('\n');
+		diagnostics.append("Contributor context refresh generation: ")
+				.append(field("contributorContextRefreshGeneration", Long.class)).append('\n');
+		diagnostics.append("Working Subject refresh generation: ")
+				.append(field("workingSubjectRefreshGeneration", Long.class)).append('\n');
+		diagnostics.append("Application busy: ").append(busyOverlay().isBusy()).append('\n');
+		MenuItem export = field("contributionExportMenuItem", MenuItem.class);
+		diagnostics.append("Contribution export disabled: ").append(export == null ? "unavailable" : export.isDisable())
+				.append('\n');
+		diagnostics.append("Contribution archive exists: ").append(Files.isRegularFile(contribution)).append('\n');
+
+		// The expected success dialogue may have been replaced by an error
+		// or recovery dialogue. Preserve its actual message in the test report.
+		diagnostics.append("Visible windows:\n");
+		for (Window window : Window.getWindows()) {
+			if (window instanceof Stage stage && stage.isShowing()) {
+				diagnostics.append("  Title: ").append(stage.getTitle()).append('\n');
+				if (stage.getScene() != null && stage.getScene().getRoot() instanceof DialogPane pane) {
+					diagnostics.append("  Header: ").append(pane.getHeaderText()).append('\n');
+					diagnostics.append("  Content: ").append(pane.getContentText()).append('\n');
+				}
+			}
+		}
+		return diagnostics.toString();
 	}
 
 	private <T> T field(String name, Class<T> type) {
