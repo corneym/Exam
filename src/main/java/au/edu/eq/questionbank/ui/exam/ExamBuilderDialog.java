@@ -2,10 +2,15 @@ package au.edu.eq.questionbank.ui.exam;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.time.Year;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -23,8 +28,10 @@ import au.edu.eq.questionbank.ui.ScreenAwareWindows;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
 import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
+import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.concurrent.Task;
 import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.control.Alert;
@@ -35,10 +42,13 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.ChoiceDialog;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Dialog;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Separator;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.FlowPane;
@@ -49,6 +59,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
+import javafx.util.StringConverter;
 
 /**
  * Displays and edits the ordered Question selections for a mock examination
@@ -96,6 +107,12 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private final Button saveManagedExamButton = new Button("Save to Question Bank");
 	private final CheckBox includePaperTwoCheckBox = new CheckBox("Include Paper 2");
 	private final Label paperTwoLabel = new Label("Paper 2");
+	private final ComboBox<Path> previewFiles = new ComboBox<>();
+	private final VBox previewPanel = new VBox(8);
+	private long previewRequest;
+	private final SplitPane previewSplit = new SplitPane();
+	private final Label previewStatus = new Label("Generate the examination to preview its PDFs.");
+	private final PdfWorkspacePane previewWorkspace = new PdfWorkspacePane();
 
 	/**
 	 * Creates an examination builder supporting standalone Question selection.
@@ -166,11 +183,14 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		fileActions.setAlignment(Pos.CENTER_LEFT);
 		workspace.getChildren().add(0, fileActions);
 
-		// Examination metadata changes are unsaved draft changes,
-		// just as adding or reordering a Question is.
+		// Metadata changes invalidate the previous finalisation
+		// result as well as marking the draft as unsaved.
 		for (TextField field : List.of(yearField, paperOnePerusalField, paperOneWorkingField, paperTwoPerusalField,
 				paperTwoWorkingField)) {
-			field.textProperty().addListener((_, _, _) -> dirty = true);
+			field.textProperty().addListener((_, _, _) -> {
+				dirty = true;
+				clearFinalisationFailure();
+			});
 		}
 		setOnCloseRequest(event -> {
 			if (generating || !confirmDiscardChanges()) {
@@ -313,21 +333,19 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		if (generating || generationAction == null || draft.isEmpty()) {
 			return;
 		}
+		invalidateGeneratedPreview();
 		PrintableExamSettings settings;
 		PrintableAssessmentPlan plan;
-		Path outputDirectory;
+		Path parentDirectory;
 		try {
 			settings = readSettings();
 			plan = draft.buildPlan();
-
-			// Do not permit an inconsistent examination model
-			// to bypass the ordinary Paper 2 controls.
 			if (!managedIncludePaperTwo && !plan.getPaperTwo().isEmpty()) {
 				throw new IllegalStateException("Paper 2 is excluded but contains Questions.");
 			}
-			outputDirectory = destination.toRealPath();
-			requireOutsideManagedData(outputDirectory);
-			if (!Files.isDirectory(outputDirectory)) {
+			parentDirectory = destination.toRealPath();
+			requireOutsideManagedData(parentDirectory);
+			if (!Files.isDirectory(parentDirectory)) {
 				throw new IOException("Select an existing output directory.");
 			}
 		} catch (IOException | IllegalArgumentException | IllegalStateException failure) {
@@ -340,18 +358,33 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		getDialogPane().lookupButton(ButtonType.CLOSE).setDisable(true);
 		statusLabel.setText("Generating examination PDFs...");
 
-		// Capture the validated settings and ordered plan before
-		// starting background work. The existing writer derives
-		// populated booklet availability directly from this plan.
-		Task<Void> task = new Task<>() {
+		// Create a unique output directory for every generation.
+		// The selected directory is only the parent destination.
+		Task<GeneratedOutput> task = new Task<>() {
 
 			@Override
-			protected Void call() throws IOException {
-				action.generate(settings, plan, outputDirectory);
-				return null;
+			protected GeneratedOutput call() throws IOException {
+				Path outputDirectory = createGenerationDirectory(parentDirectory, settings);
+				try {
+					requireOutsideManagedData(outputDirectory);
+					action.generate(settings, plan, outputDirectory);
+					return new GeneratedOutput(outputDirectory, generatedPdfPaths(plan, outputDirectory));
+				} catch (IOException | RuntimeException failure) {
+
+					// Report the actual output location if generation fails.
+					// Do not delete files that may have been partially produced.
+					throw new IOException(
+							"Output directory: " + outputDirectory + " — "
+									+ Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()),
+							failure);
+				}
 			}
 		};
-		task.setOnSucceeded(_ -> finishGeneration("Examination generated: " + outputDirectory));
+		task.setOnSucceeded(_ -> {
+			GeneratedOutput output = task.getValue();
+			finishGeneration("Examination generated: " + output.directory());
+			publishGeneratedPreview(output.documents());
+		});
 		task.setOnFailed(_ -> {
 			Throwable failure = task.getException();
 			finishGeneration("Generation failed: " + (failure == null ? "Unknown error"
@@ -431,6 +464,11 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 	private void changed() {
 		dirty = true;
+
+		// The earlier finalisation result described a different
+		// examination selection and must not remain current.
+		clearFinalisationFailure();
+		invalidateGeneratedPreview();
 		refresh();
 	}
 
@@ -460,15 +498,15 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private void chooseGenerationDirectory() {
 		try {
 
-			// Validate the metadata before asking the user
-			// to select a destination.
+			// Validate the examination metadata before opening
+			// the destination chooser.
 			readSettings();
 		} catch (IllegalArgumentException failure) {
 			statusLabel.setText(failure.getMessage());
 			return;
 		}
 		DirectoryChooser chooser = new DirectoryChooser();
-		chooser.setTitle("Select Examination Output Directory");
+		chooser.setTitle("Select Parent Directory for Examination Output");
 		File destination = chooser.showDialog(getDialogPane().getScene().getWindow());
 		if (destination != null) {
 			startGeneration(destination.toPath());
@@ -548,6 +586,13 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		}
 	}
 
+	private void clearFinalisationFailure() {
+		String message = statusLabel.getText();
+		if (message != null && message.startsWith("Cannot finalise examination:")) {
+			statusLabel.setText("Examination changed. Finalise again to check reservations.");
+		}
+	}
+
 	private void configureControls() {
 		addButton.setId("exam-builder-add");
 		moveDownButton.setId("exam-builder-down");
@@ -593,6 +638,59 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		getDialogPane().setPrefHeight(Math.min(740, bounds.getHeight() - 48));
 	}
 
+	private void configureGeneratedPreview() {
+		previewPanel.setId("exam-builder-preview-panel");
+		previewPanel.setPadding(new Insets(12));
+		previewPanel.setMinWidth(0);
+		previewFiles.setId("exam-builder-preview-file");
+		previewFiles.setMaxWidth(Double.MAX_VALUE);
+		previewFiles.setDisable(true);
+		previewFiles.setPromptText("Select generated PDF");
+		previewFiles.setConverter(new StringConverter<>() {
+
+			@Override
+			public Path fromString(String filename) {
+
+				// The selector is non-editable. Only paths published
+				// by the current generation may be selected.
+				return null;
+			}
+
+			@Override
+			public String toString(Path path) {
+				return path == null ? "" : path.getFileName().toString();
+			}
+		});
+		previewFiles.valueProperty().addListener((_, _, path) -> showGeneratedPreview(path));
+		previewStatus.setId("exam-builder-preview-status");
+		previewStatus.setWrapText(true);
+		previewWorkspace.setId("exam-builder-pdf-preview");
+		previewWorkspace.setMinWidth(0);
+		previewWorkspace.setVisible(false);
+		previewWorkspace.setManaged(false);
+
+		// This workspace is solely for document inspection.
+		// It must never enter Question or Answer capture mode.
+		previewWorkspace.setSelectionAvailable(_ -> false);
+		previewWorkspace.setSelectionCursorEnabled(false);
+		VBox.setVgrow(previewWorkspace, Priority.ALWAYS);
+		Label title = new Label("Generated PDF preview");
+		previewPanel.getChildren().setAll(title, previewFiles, previewStatus, new Separator(), previewWorkspace);
+		previewSplit.setId("exam-builder-preview-split");
+		previewSplit.setOrientation(Orientation.HORIZONTAL);
+
+		// A metadata edit invalidates generated output even when
+		// the examination has not otherwise been marked dirty.
+		for (TextField field : List.of(yearField, paperOnePerusalField, paperOneWorkingField, paperTwoPerusalField,
+				paperTwoWorkingField)) {
+			field.textProperty().addListener((_, _, _) -> invalidateGeneratedPreview());
+		}
+
+		// Release PDFBox sessions and invalidate pending loads when
+		// the dialog is hidden. Retain the generated files themselves.
+		setOnHidden(_ -> invalidateGeneratedPreview());
+	}
+
 	private void configureHandlers() {
 		addButton.setOnAction(_ -> addQuestion());
 		removeButton.setOnAction(_ -> removeQuestion());
@@ -612,7 +710,11 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		workspace.getChildren().setAll(summaryLabel, new Separator(), sectionRow, questionList, questionActions,
 				new Separator(), totalLabel);
 		VBox.setVgrow(questionList, Priority.ALWAYS);
+
+		// Retain the existing full-width builder layout until
+		// the first successful generation produces previewable PDFs.
 		getDialogPane().setContent(workspace);
+		configureGeneratedPreview();
 	}
 
 	private boolean confirmDiscardChanges() {
@@ -646,6 +748,38 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		chooser.getExtensionFilters()
 				.setAll(new FileChooser.ExtensionFilter("Examination drafts (*.exam.json)", "*.exam.json"));
 		return chooser;
+	}
+
+	private Path createGenerationDirectory(Path parentDirectory, PrintableExamSettings settings) throws IOException {
+
+		// Remove characters unsuitable for directory names while
+		// retaining letters and numbers from international Subject names.
+		String subjectName = settings.subject().replaceAll("[^\\p{L}\\p{N} _-]+", "_").replaceAll("\\s+", " ").strip();
+		if (subjectName.isBlank()) {
+			subjectName = "Examination";
+		}
+
+		// Limit Subject-name length to avoid unnecessarily long
+		// output paths without splitting a Unicode character.
+		if (subjectName.codePointCount(0, subjectName.length()) > 60) {
+			subjectName = subjectName.substring(0, subjectName.offsetByCodePoints(0, 60)).strip();
+		}
+		String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss", Locale.ROOT));
+		String baseName = "%s - Mock %d - %s".formatted(subjectName, settings.year(), timestamp);
+		int sequence = 1;
+		while (true) {
+			String directoryName = sequence == 1 ? baseName
+					: baseName + " - " + String.format(Locale.ROOT, "%02d", sequence);
+			Path candidate = parentDirectory.resolve(directoryName);
+			try {
+
+				// Atomic directory creation protects against simultaneous
+				// generation requests. Never reuse an existing directory.
+				return Files.createDirectory(candidate);
+			} catch (FileAlreadyExistsException collision) {
+				sequence++;
+			}
+		}
 	}
 
 	private void deleteManagedDraft() {
@@ -684,6 +818,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		if (managedStore == null || !managedWritable || draft.isFinalised() || draft.isEmpty() || generating) {
 			return;
 		}
+		SqliteMockExamStore.StoredExam stored;
 		try {
 			PrintableExamSettings settings = readSettings();
 			if (!confirmManagedAction("Finalise examination",
@@ -696,17 +831,22 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 				return;
 			}
 
-			// Finalisation saves the current complete selection and
-			// creates all reservations in one database transaction.
-			// The persistence service also revalidates annual conflicts.
-			SqliteMockExamStore.StoredExam stored = managedStore.finalise(draft, settings, managedIncludePaperTwo);
-			publishExamination(stored.draft(), stored.settings(), stored.includePaperTwo(),
-					"Examination finalised for cohort " + settings.year() + ".");
+			// Validate the complete current examination and create
+			// all reservations in one database transaction.
+			stored = managedStore.finalise(draft, settings, managedIncludePaperTwo);
 		} catch (SQLException | RuntimeException failure) {
+			showFinalisationFailure(failure);
+			return;
+		}
+		try {
+			publishExamination(stored.draft(), stored.settings(), stored.includePaperTwo(),
+					"Examination finalised for cohort " + stored.settings().year() + ".");
+		} catch (RuntimeException failure) {
 
-			// A failed finalisation leaves the draft editable and
-			// preserves the previous committed database state.
-			statusLabel.setText("Cannot finalise examination: " + failure.getMessage());
+			// Persistence has already succeeded. Do not incorrectly
+			// report this as a rejected database finalisation.
+			statusLabel.setText("Examination finalised, but its display could not "
+					+ "be refreshed. Reopen the saved examination.");
 			updateActionState();
 		}
 	}
@@ -717,6 +857,49 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		getDialogPane().lookupButton(ButtonType.CLOSE).setDisable(false);
 		statusLabel.setText(message);
 		updateActionState();
+	}
+
+	private List<Path> generatedPdfPaths(PrintableAssessmentPlan plan, Path outputDirectory) {
+		List<Path> expected = new ArrayList<>();
+		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
+		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
+		boolean hasPaperTwo = !plan.getPaperTwo().isEmpty();
+		if (hasMcq) {
+			expected.add(outputDirectory.resolve("MCQ.pdf"));
+		}
+		if (hasPaperOne) {
+			expected.add(outputDirectory.resolve("Paper 1.pdf"));
+		}
+		if (hasPaperTwo) {
+			expected.add(outputDirectory.resolve("Paper 2.pdf"));
+		}
+		expected.add(outputDirectory.resolve("Marking Guide.pdf"));
+
+		// Use the known output contract and actual files, rather
+		// than indiscriminately listing PDFs from the directory.
+		return expected.stream().filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList();
+	}
+
+	private void invalidateGeneratedPreview() {
+		previewRequest++;
+		boolean hadPreview = !previewFiles.getItems().isEmpty() || previewSplit.getItems().contains(previewPanel);
+		previewFiles.getSelectionModel().clearSelection();
+		previewFiles.getItems().clear();
+		previewFiles.setDisable(true);
+		previewWorkspace.setVisible(false);
+		previewWorkspace.setManaged(false);
+		previewStatus.setText("Generate the examination to preview its current PDFs.");
+		if (!hadPreview) {
+			return;
+		}
+		try {
+
+			// Clearing the workspace also invalidates any pending
+			// asynchronous document load and closes its open session.
+			previewWorkspace.clearDocuments();
+		} catch (RuntimeException failure) {
+			previewStatus.setText("Preview cleared. Unable to close the previous PDF: " + failure.getMessage());
+		}
 	}
 
 	private void moveQuestion(int offset) {
@@ -781,6 +964,11 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			throw new IllegalArgumentException("Paper 2 is excluded but contains Questions.");
 		}
 
+		// A reconstructed managed or portable examination may
+		// contain refreshed source content. Never associate the
+		// previous generated files with the reconstructed model.
+		invalidateGeneratedPreview();
+
 		// Preserve the original draft object referenced by
 		// the application and Question selection callbacks.
 		draft.replaceWith(replacement);
@@ -795,10 +983,35 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		sectionBox.getSelectionModel().selectFirst();
 		refresh();
 
-		// Metadata changes may fire the normal dirty listeners.
-		// Clear dirty after publishing the complete definition.
+		// Metadata changes may fire the ordinary dirty listeners.
+		// Clear dirty only after publishing the complete definition.
 		dirty = false;
 		statusLabel.setText(message);
+	}
+
+	private void publishGeneratedPreview(List<Path> documents) {
+		Objects.requireNonNull(documents, "documents");
+		if (documents.isEmpty()) {
+			return;
+		}
+		if (getDialogPane().getContent() != previewSplit) {
+
+			// Detach the original workspace before making it
+			// a child of the integrated split pane.
+			getDialogPane().setContent(null);
+			previewSplit.getItems().setAll(workspace, previewPanel);
+			getDialogPane().setContent(previewSplit);
+			previewSplit.setDividerPositions(0.48);
+		}
+		previewFiles.getItems().setAll(documents);
+		previewFiles.setDisable(false);
+		previewStatus.setText("Select a generated PDF.");
+
+		// Prefer the Paper 1 response book when present.
+		// Otherwise select the first generated document.
+		Path preferred = documents.stream().filter(path -> path.getFileName().toString().equals("Paper 1.pdf"))
+				.findFirst().orElse(documents.getFirst());
+		previewFiles.getSelectionModel().select(preferred);
 	}
 
 	private int readInteger(TextField field, String description) {
@@ -954,6 +1167,73 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		}
 	}
 
+	private void showFinalisationFailure(Throwable failure) {
+		String message = Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
+
+		// Keep the ordinary status label short. Detailed
+		// diagnostics belong in a scrollable, resizable dialog.
+		statusLabel.setText("Cannot finalise examination: see details.");
+		updateActionState();
+		TextArea details = new TextArea(message);
+		details.setId("exam-builder-finalisation-details");
+		details.setEditable(false);
+		details.setWrapText(true);
+		details.setPrefColumnCount(64);
+		details.setPrefRowCount(14);
+		details.setMaxWidth(Double.MAX_VALUE);
+		details.setMaxHeight(Double.MAX_VALUE);
+		Alert alert = new Alert(Alert.AlertType.ERROR, "", ButtonType.OK);
+		alert.initOwner(getDialogPane().getScene().getWindow());
+		alert.setTitle("Examination Finalisation");
+		alert.setHeaderText("Cannot finalise examination");
+		alert.setResizable(true);
+		DialogPane pane = alert.getDialogPane();
+		pane.setId("exam-builder-finalisation-error");
+		pane.setContent(details);
+		GridPane.setHgrow(details, Priority.ALWAYS);
+		GridPane.setVgrow(details, Priority.ALWAYS);
+		Rectangle2D bounds = ScreenAwareWindows.visualBounds(getOwner());
+		pane.setPrefWidth(Math.min(740, bounds.getWidth() - 48));
+		details.positionCaret(0);
+		alert.showAndWait();
+	}
+
+	private void showGeneratedPreview(Path path) {
+		long request = ++previewRequest;
+		previewWorkspace.setVisible(false);
+		previewWorkspace.setManaged(false);
+		try {
+
+			// Do not display the previous PDF under the name
+			// of a newly selected document.
+			previewWorkspace.clearDocuments();
+		} catch (RuntimeException failure) {
+			previewStatus.setText("Unable to clear the previous PDF: " + failure.getMessage());
+			return;
+		}
+		if (path == null || !previewFiles.getItems().contains(path)) {
+			previewStatus.setText("Generate the examination to preview its current PDFs.");
+			return;
+		}
+		previewStatus.setText("Loading " + path.getFileName() + "...");
+		previewWorkspace.openViewerPdfAsync(path, failure -> {
+
+			// A newer selection, examination edit or dialog closure
+			// supersedes this asynchronous completion.
+			if (request != previewRequest || !Objects.equals(previewFiles.getValue(), path)) {
+				return;
+			}
+			if (failure != null) {
+				previewStatus.setText("Cannot preview " + path.getFileName() + ": "
+						+ Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()));
+				return;
+			}
+			previewWorkspace.setManaged(true);
+			previewWorkspace.setVisible(true);
+			previewStatus.setText("Showing " + path.getFileName());
+		});
+	}
+
 	private void startNewExamination() {
 		ExamBuilderDraft replacement = new ExamBuilderDraft(draft.getSubject());
 		PrintableExamSettings settings = new PrintableExamSettings(draft.getSubject().getName(),
@@ -1085,5 +1365,13 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		 */
 		void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path destination)
 				throws IOException;
+	}
+
+	private record GeneratedOutput(Path directory, List<Path> documents) {
+
+		private GeneratedOutput {
+			Objects.requireNonNull(directory, "directory");
+			documents = List.copyOf(documents);
+		}
 	}
 }
