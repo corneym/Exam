@@ -709,6 +709,90 @@ public final class PdfWorkspacePane extends VBox implements AutoCloseable {
 	}
 
 	/**
+	 * Opens a standalone read-only PDF and renders its first page outside the
+	 * JavaFX application thread.
+	 *
+	 * <p>
+	 * A subsequent document request invalidates any outstanding load. Superseded
+	 * sessions are closed rather than published. The completion callback receives
+	 * null on success or the failure.
+	 *
+	 * @param path      PDF to open
+	 * @param completed completion callback
+	 * @throws NullPointerException if either argument is null
+	 */
+	public void openViewerPdfAsync(Path path, Consumer<Throwable> completed) {
+		Objects.requireNonNull(path, "path");
+		Objects.requireNonNull(completed, "completed");
+		if (closed) {
+			completed.accept(new CancellationException("PDF workspace has closed"));
+			return;
+		}
+		Path normalizedPath = path.toAbsolutePath().normalize();
+		long request = ++documentRequest;
+		Task<LoadedExamPage> task = new Task<>() {
+
+			@Override
+			protected LoadedExamPage call() throws Exception {
+				PdfSession session = PdfSession.open(normalizedPath);
+				try {
+					BufferedImage rendered = session.renderPage(1, DISPLAY_DPI);
+					return new LoadedExamPage(session, SwingFXUtils.toFXImage(rendered, null));
+				} catch (Exception | Error failure) {
+					try {
+						session.close();
+					} catch (Exception closeFailure) {
+						failure.addSuppressed(closeFailure);
+					}
+					throw failure;
+				}
+			}
+		};
+		task.setOnSucceeded(_ -> {
+			LoadedExamPage loaded = task.getValue();
+			if (request != documentRequest || closed) {
+
+				// A newer request owns the workspace. Do not allow
+				// a completed older load to replace the current PDF.
+				CancellationException stale = new CancellationException("PDF view changed during loading");
+				Exception closeFailure = closeSession(loaded.session(), null);
+				if (closeFailure != null) {
+					stale.addSuppressed(closeFailure);
+				}
+				completed.accept(stale);
+				return;
+			}
+			Exception closeFailure = closeSession(viewerPdfSession, null);
+			viewerPdfSession = null;
+			if (closeFailure != null) {
+				Exception loadedCloseFailure = closeSession(loaded.session(), null);
+				if (loadedCloseFailure != null) {
+					closeFailure.addSuppressed(loadedCloseFailure);
+				}
+				completed.accept(closeFailure);
+				return;
+			}
+			hideViewerCompletionAction();
+			if (displayedDocument != DocumentMode.VIEWER) {
+				viewerReturnDocument = displayedDocument;
+				viewerReturnPageNumber = currentPageNumber;
+			}
+			viewerPdfSession = loaded.session();
+			displayedDocument = DocumentMode.VIEWER;
+			currentPageNumber = 1;
+			clearSelection();
+			pagePane.setCursor(Cursor.DEFAULT);
+			fullWidthSelectionCheckBox.setVisible(false);
+			fullWidthSelectionCheckBox.setManaged(false);
+			applyPageImage(loaded.image(), viewerPdfSession);
+			completed.accept(null);
+		});
+		task.setOnFailed(_ -> completed.accept(request == documentRequest && !closed ? task.getException()
+				: new CancellationException("PDF view changed during loading")));
+		Thread.ofVirtual().name("viewer-pdf-load").start(task);
+	}
+
+	/**
 	 * Sets the consumer notified after a PDF page has been displayed.
 	 *
 	 * @param pageChangedHandler receives the current one-based page number
