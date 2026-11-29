@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
@@ -43,6 +44,7 @@ import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
+import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.AnswerFile;
 import au.edu.eq.questionbank.model.AnswerRegion;
@@ -59,20 +61,32 @@ import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
+import au.edu.eq.questionbank.pdf.PdfStore;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
 import au.edu.eq.questionbank.pdf.PrintableExamSettings;
 import au.edu.eq.questionbank.pdf.PrintableQuestionNumbering;
+import au.edu.eq.questionbank.pdf.QuestionExtractor;
 import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
+import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
+import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
+import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionEngine;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionPool;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionRequest;
 import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
+import au.edu.eq.questionbank.ui.search.ExamQuestionSelectionDialog;
 import javafx.application.Platform;
 import javafx.event.ActionEvent;
 import javafx.scene.Scene;
@@ -85,6 +99,7 @@ import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.image.ImageView;
@@ -100,11 +115,106 @@ class ExamBuilderDialogTest {
 	@TempDir
 	Path tempDirectory;
 
+	private static ExamSelectionOutcome.Generated generatedMcqCandidate(List<Question> questions) {
+		List<RandomExamSelectionPool.WholeQuestionCandidate> pool = questions.stream().map(question -> {
+			var subtopic = question.getClassification();
+			var topic = subtopic.getParent();
+			var unit = topic.getParent();
+			return new RandomExamSelectionPool.WholeQuestionCandidate(List.of(question),
+					List.of(new RandomExamSelectionPool.MarkAttribution(question.getId(), unit.getId(), topic.getId(),
+							subtopic.getId(), 0, question.getMarks())));
+		}).toList();
+		var subtopic = questions.getFirst().getClassification();
+		var topic = subtopic.getParent();
+		var unit = topic.getParent();
+		int total = questions.stream().mapToInt(Question::getMarks).sum();
+		RandomExamSelectionRequest request = new RandomExamSelectionRequest(
+				RandomExamSelectionRequest.Composition.MCQ_ONLY, total, total, 0, 0, 0, 0,
+				List.of(new RandomExamSelectionRequest.UnitAllocation(3, unit.getId(), 100,
+						Map.of(topic.getId(), 100))),
+				RandomExamSelectionRequest.SelectionStrategy.FULLY_RANDOM, 12345L);
+		var result = RandomExamSelectionEngine.generate(request, pool);
+		assertTrue(result.compliant());
+		return new ExamSelectionOutcome.Generated(request, result);
+	}
+
 	@Start
 	public void start(Stage stage) {
 		this.stage = stage;
 		stage.setScene(new Scene(new StackPane(), 400, 300));
 		stage.show();
+	}
+
+	@Test
+	void acceptsGeneratedCandidateOnlyAfterReplacementConfirmation(FxRobot robot) throws Exception {
+		ManagedExamFixture fixture = createManagedExamFixture();
+		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
+		var section = ExamBuilderDraft.Section.MULTIPLE_CHOICE;
+		assertTrue(draft.add(section, fixture.first()));
+		UUID examinationId = draft.getExaminationId();
+		ExamSelectionOutcome.Generated generated = generatedMcqCandidate(List.of(fixture.second()));
+		ExamBuilderDialog dialog = createManagedExamDialog(robot, fixture, draft, true,
+				(_, _, _, _) -> Optional.empty());
+		robot.interact(() -> dialog.configureCompleteQuestionSelector((_, _, _, locked) -> {
+			assertTrue(locked.isEmpty());
+			return Optional.of(generated);
+		}));
+		try {
+			robot.interact(dialog::show);
+			Button add = robot.lookup("#exam-builder-add").queryButton();
+			Button save = robot.lookup("#exam-builder-save-managed").queryButton();
+			Button finalise = robot.lookup("#exam-builder-finalise").queryButton();
+			Label status = robot.lookup("#exam-builder-status").queryAs(Label.class);
+			CheckBox includePaperTwo = robot.lookup("#exam-builder-include-paper-two").queryAs(CheckBox.class);
+
+			// Cancelling the replacement must preserve the old draft.
+			Platform.runLater(add::fire);
+			answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.CANCEL_CLOSE);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> status.getText().startsWith("Random candidate not accepted."));
+			assertEquals(List.of(fixture.first().getId()),
+					draft.getQuestions(section).stream().map(Question::getId).toList());
+			assertEquals(examinationId, draft.getExaminationId());
+
+			// Confirming publishes the complete candidate.
+			Platform.runLater(add::fire);
+			answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.OK_DONE);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> status.getText().startsWith("Random candidate accepted"));
+
+			// Candidate acceptance reloads authoritative Question
+			// records. Compare persistent identifiers rather than
+			// the Java object identities of reconstructed records.
+			assertEquals(List.of(fixture.second().getId()),
+					draft.getQuestions(section).stream().map(Question::getId).toList());
+			assertEquals(fixture.second().getMarks(), draft.getTotalMarks(section));
+			assertEquals(examinationId, draft.getExaminationId());
+			assertFalse(draft.isFinalised());
+			assertFalse(includePaperTwo.isSelected());
+			assertTrue(fixture.store().lockedQuestionIds(fixture.subject(), 2026).isEmpty());
+
+			// Saving retains the candidate without reserving it.
+			robot.interact(save::fire);
+			var saved = fixture.store().find(examinationId, fixture.subject()).orElseThrow();
+			assertFalse(saved.draft().isFinalised());
+			assertFalse(saved.includePaperTwo());
+			assertEquals(List.of(fixture.second().getId()),
+					saved.draft().getQuestions(section).stream().map(Question::getId).toList());
+			assertTrue(fixture.store().lockedQuestionIds(fixture.subject(), 2026).isEmpty());
+
+			// The existing finalisation workflow creates reservations.
+			Platform.runLater(finalise::fire);
+			answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.OK_DONE);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> status.getText().startsWith("Examination finalised"));
+			assertTrue(draft.isFinalised());
+			assertEquals(Set.of(fixture.second().getId()), fixture.store().lockedQuestionIds(fixture.subject(), 2026));
+			assertTrue(add.isDisabled());
+		} finally {
+			robot.interact(() -> {
+				dialog.setOnCloseRequest(null);
+				dialog.close();
+			});
+		}
 	}
 
 	@Test
@@ -406,6 +516,48 @@ class ExamBuilderDialogTest {
 	}
 
 	@Test
+	void generatedCandidateRejectsReservationCreatedWhileSelectorWasOpen(FxRobot robot) throws Exception {
+		ManagedExamFixture fixture = createManagedExamFixture();
+		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
+		UUID examinationId = draft.getExaminationId();
+		ExamSelectionOutcome.Generated generated = generatedMcqCandidate(List.of(fixture.first(), fixture.second()));
+		ExamBuilderDialog dialog = createManagedExamDialog(robot, fixture, draft, true,
+				(_, _, _, _) -> Optional.empty());
+		robot.interact(() -> dialog.configureCompleteQuestionSelector((_, _, year, locked) -> {
+			assertTrue(locked.isEmpty());
+
+			// Simulate another examination reserving
+			// a Question after the chooser opened.
+			ExamBuilderDraft competing = new ExamBuilderDraft(fixture.subject());
+			assertTrue(competing.add(ExamBuilderDraft.Section.MULTIPLE_CHOICE, fixture.second()));
+			PrintableExamSettings settings = new PrintableExamSettings(fixture.subject().getName(), year, 5, 60, 5, 60);
+			try {
+				fixture.store().finalise(competing, settings, false);
+			} catch (SQLException failure) {
+				throw new IllegalStateException(failure);
+			}
+			return Optional.of(generated);
+		}));
+		try {
+			robot.interact(dialog::show);
+			Button add = robot.lookup("#exam-builder-add").queryButton();
+			Label status = robot.lookup("#exam-builder-status").queryAs(Label.class);
+			robot.interact(add::fire);
+			assertTrue(status.getText().contains("already reserved"));
+
+			// No partial candidate replacement is permitted.
+			assertTrue(draft.isEmpty());
+			assertEquals(examinationId, draft.getExaminationId());
+			assertEquals(Set.of(fixture.second().getId()), fixture.store().lockedQuestionIds(fixture.subject(), 2026));
+		} finally {
+			robot.interact(() -> {
+				dialog.setOnCloseRequest(null);
+				dialog.close();
+			});
+		}
+	}
+
+	@Test
 	void generatedPdfPreviewSwitchesDocumentsAndPages(FxRobot robot) throws Exception {
 		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
 		Question mcq = createQuestion(1, "7", 1, QuestionResponseType.MULTIPLE_CHOICE);
@@ -520,6 +672,141 @@ class ExamBuilderDialogTest {
 			assertTrue(Files.isRegularFile(secondOutput.resolve("Paper 1.pdf")));
 		} finally {
 			robot.interact(dialog::close);
+		}
+	}
+
+	@Test
+	void generatesAndAcceptsCandidateUsingAuthoritativeRepositories(FxRobot robot) throws Exception {
+		ManagedExamFixture fixture = createManagedExamFixture();
+		SqliteQuestionRepository questions = new SqliteQuestionRepository(fixture.database());
+		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(fixture.database());
+		SqliteQuestionOutputApplicabilityRepository exclusions = new SqliteQuestionOutputApplicabilityRepository(
+				fixture.database());
+		SqliteExamWriter examWriter = new SqliteExamWriter(fixture.database());
+		SqliteAnswerWriter answerWriter = new SqliteAnswerWriter(fixture.database(), examWriter);
+		ExamBooklet booklet = fixture.first().getBooklet();
+		var classification = fixture.first().getClassification();
+		Question third = questions.save(booklet, "3", "", 1,
+				List.of(new QuestionRegion(booklet, 1, 0.1, 0.7, 0.8, 0.2)), classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		answerWriter.insertAnswer(third, "C", List.of());
+		Question available = questions.findById(third.getId()).orElseThrow();
+		var section = ExamBuilderDraft.Section.MULTIPLE_CHOICE;
+
+		// Reserve the first Question through the existing
+		// authoritative examination finalisation workflow.
+		ExamBuilderDraft competing = new ExamBuilderDraft(fixture.subject());
+		assertTrue(competing.add(section, fixture.first()));
+		fixture.store().finalise(competing, new PrintableExamSettings(fixture.subject().getName(), 2026, 5, 60, 5, 60),
+				false);
+
+		// Explicit revision-output exclusion makes the second
+		// Question ineligible for random curriculum selection.
+		exclusions.setExcluded(fixture.second(), fixture.second().getClassification(), true);
+		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
+		UUID examinationId = draft.getExaminationId();
+		QuestionRetrievalService retrieval = new QuestionRetrievalService(questions,
+				new CurriculumSearchNodeExpansionService(curriculum));
+		QuestionPreviewService preview = new QuestionPreviewService(new PdfStore(tempDirectory),
+				new QuestionExtractor());
+		PerformanceRecorder recorder = new PerformanceRecorder(false, tempDirectory.resolve("performance.csv"));
+		AtomicReference<ExamQuestionSelectionDialog> selectorHolder = new AtomicReference<>();
+		ExamBuilderDialog dialog = createManagedExamDialog(robot, fixture, draft, true,
+				(_, _, _, _) -> Optional.empty());
+		robot.interact(() -> dialog.configureCompleteQuestionSelector((owner, destination, year, locked) -> {
+			assertEquals(2026, year);
+			assertEquals(Set.of(fixture.first().getId()), locked);
+			ExamQuestionSelectionDialog selector = new ExamQuestionSelectionDialog(owner, draft, destination,
+					curriculum, retrieval, questions::findAll, preview, exclusions, recorder, year, locked);
+			selectorHolder.set(selector);
+			return selector.showSelection();
+		}));
+		try {
+			robot.interact(dialog::show);
+			Button add = robot.lookup("#exam-builder-add").queryButton();
+			Label builderStatus = robot.lookup("#exam-builder-status").queryAs(Label.class);
+
+			// Open the actual modal Question selector.
+			Platform.runLater(add::fire);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> robot.lookup("#exam-question-selection-modes").tryQuery().isPresent());
+			TabPane modes = robot.lookup("#exam-question-selection-modes").queryAs(TabPane.class);
+			robot.interact(() -> modes.getSelectionModel().select(1));
+			Label generationStatus = robot.lookup("#random-exam-status").queryAs(Label.class);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> generationStatus.getText().equals("Current curriculum loaded."));
+			ComboBox<?> composition = robot.lookup("#random-exam-composition").queryAs(ComboBox.class);
+			ComboBox<?> strategy = robot.lookup("#random-exam-strategy").queryAs(ComboBox.class);
+			TextField total = robot.lookup("#random-exam-total-marks").queryAs(TextField.class);
+			TextField tolerance = robot.lookup("#random-exam-total-tolerance").queryAs(TextField.class);
+			TextField seed = robot.lookup("#random-exam-seed").queryAs(TextField.class);
+			TextArea results = robot.lookup("#random-exam-results").queryAs(TextArea.class);
+			Button generate = robot.lookup("#random-exam-generate").queryButton();
+			robot.interact(() -> {
+				composition.getSelectionModel().select(0);
+				strategy.getSelectionModel().select(2);
+				total.setText("1");
+				tolerance.setText("0");
+				seed.setText("12345");
+				assertFalse(generate.isDisabled());
+				generate.fire();
+			});
+			WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
+					() -> generationStatus.getText().equals("Compliant candidate generated."));
+			robot.interact(() -> {
+				String report = results.getText();
+
+				// Exactly one of the three stored Questions
+				// satisfies both eligibility restrictions.
+				assertTrue(report.contains("Question ID " + available.getId() + ","));
+				assertFalse(report.contains("Question ID " + fixture.first().getId() + ","));
+				assertFalse(report.contains("Question ID " + fixture.second().getId() + ","));
+				assertTrue(draft.isEmpty());
+			});
+			ExamQuestionSelectionDialog selector = selectorHolder.get();
+			ButtonType useType = selector.getDialogPane().getButtonTypes().stream()
+					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OTHER).findFirst().orElseThrow();
+			Button useCandidate = (Button) selector.getDialogPane().lookupButton(useType);
+			assertFalse(useCandidate.isDisabled());
+			robot.interact(useCandidate::fire);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> builderStatus.getText().startsWith("Random candidate accepted"));
+			assertEquals(List.of(available.getId()),
+					draft.getQuestions(section).stream().map(Question::getId).toList());
+			assertEquals(1, draft.getTotalMarks(section));
+			assertEquals(examinationId, draft.getExaminationId());
+			assertFalse(draft.isFinalised());
+			CheckBox includePaperTwo = robot.lookup("#exam-builder-include-paper-two").queryAs(CheckBox.class);
+			assertFalse(includePaperTwo.isSelected());
+
+			// Accepting the candidate has not reserved its Question.
+			assertEquals(Set.of(fixture.first().getId()), fixture.store().lockedQuestionIds(fixture.subject(), 2026));
+			Button save = robot.lookup("#exam-builder-save-managed").queryButton();
+			robot.interact(save::fire);
+			var saved = fixture.store().find(examinationId, fixture.subject()).orElseThrow();
+			assertFalse(saved.includePaperTwo());
+			assertFalse(saved.draft().isFinalised());
+			assertEquals(List.of(available.getId()),
+					saved.draft().getQuestions(section).stream().map(Question::getId).toList());
+
+			// Saving must preserve the existing reservation and
+			// must not create a reservation for the accepted candidate.
+			assertEquals(Set.of(fixture.first().getId()), fixture.store().lockedQuestionIds(fixture.subject(), 2026));
+
+			// Random generation and acceptance must not alter
+			// the authoritative revision-output exclusion.
+			assertEquals(Set.of(classification.getId()), exclusions.findExcludedCurrentNodeIds(fixture.second()));
+			fixture.database().verifyIntegrity();
+		} finally {
+			robot.interact(() -> {
+				ExamQuestionSelectionDialog selector = selectorHolder.get();
+				if (selector != null && selector.isShowing()) {
+					Button cancel = (Button) selector.getDialogPane().lookupButton(ButtonType.CANCEL);
+					cancel.fire();
+				}
+				dialog.setOnCloseRequest(null);
+				dialog.close();
+			});
 		}
 	}
 

@@ -126,7 +126,6 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumSourcePdfRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
-import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.IncompatibleDatabaseException;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
@@ -178,6 +177,7 @@ import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
 import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
+import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
 import au.edu.eq.questionbank.service.workpackage.ContributionExportOutcomeInspector;
 import au.edu.eq.questionbank.service.workpackage.ContributionExporter;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentDashboardContextResolver;
@@ -232,6 +232,7 @@ import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
 import au.edu.eq.questionbank.ui.model.CurriculumSelectionModelFactory;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
+import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
 import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
 import au.edu.eq.questionbank.ui.pdf.PdfFilePicker;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
@@ -288,9 +289,6 @@ import javafx.util.StringConverter;
  */
 public class QuestionBankApplication extends Application {
 
-	private volatile long protectedOperationGeneration;
-	private MenuItem examBuilderMenuItem;
-	private MenuItem contributionImportMenuItem;
 	private static final int EXPORT_PROGRESS_WIDTH = 360;
 	private static final int EXPORT_PROGRESS_SPACING = 10;
 	private static final int AUTHORING_WINDOW_WIDTH = 1400;
@@ -304,6 +302,9 @@ public class QuestionBankApplication extends Application {
 	private static final double INITIAL_WORKSPACE_DIVIDER_POSITION = PREVIEW_PANE_INITIAL_WIDTH / SCENE_WIDTH;
 	private static final Insets PREVIEW_PANE_PADDING = new Insets(10);
 	private static final Path LEGACY_PROPERTIES_FILE = Path.of("questionbank.properties").toAbsolutePath().normalize();
+	private volatile long protectedOperationGeneration;
+	private MenuItem examBuilderMenuItem;
+	private MenuItem contributionImportMenuItem;
 
 	// Application configuration and lifecycle.
 	private ApplicationConfig applicationConfig;
@@ -816,6 +817,30 @@ public class QuestionBankApplication extends Application {
 		return true;
 	}
 
+	private boolean allowExamAssetInspection(Exam exam) {
+		Objects.requireNonNull(exam, "exam");
+		if (workingSubject == null || exam.getSubject().getId() != workingSubject.getId()) {
+			showAlert(Alert.AlertType.WARNING, "Exam / Assets", "The selected Exam is outside the Working Subject.",
+					"Return to the current Corpus Dashboard and try again.");
+			return false;
+		}
+		try {
+			ContributorCorpusScope scope = new ContributorCorpusScopeResolver(
+					new SqliteDatabase(applicationConfig.databasePath())).resolve(workingSubject);
+			if (scope.includes(exam)) {
+				return true;
+			}
+			showAlert(Alert.AlertType.WARNING, "Exam / Assets",
+					"The selected Exam is outside the current corpus authority.",
+					"Select the appropriate active Work Assignment or Working Subject first.");
+			return false;
+		} catch (SQLException failure) {
+			showAlert(Alert.AlertType.ERROR, "Exam / Assets", "Exam asset authority could not be established.",
+					failureMessage(failure));
+			return false;
+		}
+	}
+
 	private boolean allowExamAssetsTransition() {
 		boolean captureWorkInProgress = captureSelectionState.hasPendingSelection()
 				|| questionCapturePane.hasAcceptedRegions() || answerCapturePane.hasAcceptedRegions()
@@ -866,6 +891,20 @@ public class QuestionBankApplication extends Application {
 		showAlert(Alert.AlertType.WARNING, "Selection pending", "Selection pending",
 				"Add or clear the current selection before changing PDF pages.");
 		return false;
+	}
+
+	private boolean allowProtectedOutput(Subject subject, ApplicationConfig config, String title) {
+		try {
+			if (subject == null || !Objects.equals(subject, workingSubject)) {
+				throw new IllegalStateException("Select the requested Working Subject before starting output.");
+			}
+			outputScopeLookup(config).apply(subject);
+			return true;
+		} catch (RuntimeException failure) {
+			showAlert(Alert.AlertType.WARNING, title, "Output is unavailable in the current context.",
+					failure.getMessage());
+			return false;
+		}
 	}
 
 	private boolean allowQuestionPdfReplacement() {
@@ -4315,6 +4354,18 @@ public class QuestionBankApplication extends Application {
 		setViewerMode(true);
 	}
 
+	private Function<Subject, ContributorCorpusScope> outputScopeLookup(ApplicationConfig config) {
+		long generation = protectedOperationGeneration;
+		ContributorCorpusScopeResolver resolver = new ContributorCorpusScopeResolver(
+				new SqliteDatabase(config.databasePath()));
+		return subject -> {
+			if (generation != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Reopen the output operation.");
+			}
+			return resolver.requireOutput(subject);
+		};
+	}
+
 	private void presentCoordinatorContributionReview(Stage primaryStage, ApplicationConfig config, Path archive,
 			ContributionReviewData data) {
 		long openingGeneration = protectedOperationGeneration;
@@ -4421,6 +4472,41 @@ public class QuestionBankApplication extends Application {
 		// Paper assignments are now persisted. Recheck reads the
 		// authoritative booklets, not transient UI selections.
 		continueLegacyQuestionImport(primaryStage, config, pending, true);
+	}
+
+	private void recoverAssignmentContributionExportFailure(ApplicationConfig config, UUID assignmentId,
+			Path destination, Throwable exportFailure) {
+		Task<ContributionExportOutcomeInspector.Outcome> recovery = new ApplicationBackgroundTask<>(() -> {
+			try {
+				ManagedAssetPublicationRecovery.recoverPending(config);
+			} catch (IOException | SQLException | RuntimeException recoveryFailure) {
+
+				// A failed recovery is itself durable-state evidence. Preserve it for the
+				// diagnostic message, then classify the state that remains.
+				exportFailure.addSuppressed(recoveryFailure);
+			}
+			return new ContributionExportOutcomeInspector(new SqliteDatabase(config.databasePath()),
+					new ManagedDataLayout(config.dataRoot())).inspect(assignmentId, destination);
+		});
+		recovery.setOnSucceeded(
+				_ -> showAssignmentContributionExportOutcome(recovery.getValue(), destination, exportFailure));
+		recovery.setOnFailed(_ -> {
+			exportFailure.addSuppressed(recovery.getException());
+			refreshAfterContributorAssignmentClosed(refreshFailure -> {
+				contributionExportRunning = false;
+				updateContributorAssignmentActions();
+				String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
+						: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
+				showAlert(Alert.AlertType.ERROR, "Contribution Export Status Unavailable",
+						"The export outcome could not be confirmed.",
+						failureMessage(exportFailure) + refreshDetail + "\n\nSelected destination:\n" + destination
+								+ "\n\nDo not export this assignment again until application recovery "
+								+ "has confirmed the durable outcome.");
+			});
+		});
+		Thread worker = new Thread(recovery, "examwork-assignment-contribution-recovery");
+		worker.setDaemon(true);
+		worker.start();
 	}
 
 	private void refreshActiveExamContext() {
@@ -5501,6 +5587,51 @@ public class QuestionBankApplication extends Application {
 		alert.showAndWait();
 	}
 
+	private void showAssignmentContributionExportOutcome(ContributionExportOutcomeInspector.Outcome outcome,
+			Path destination, Throwable exportFailure) {
+		if (outcome.state() == ContributionExportOutcomeInspector.State.PUBLICATION_FAILED) {
+			contributionExportRunning = false;
+			updateContributorAssignmentActions();
+			showAlert(Alert.AlertType.ERROR, "Contribution Export Failed", "The contribution was not published.",
+					failureMessage(exportFailure) + "\n\nThe assignment remains available. "
+							+ "Correct the reported problem before retrying.");
+			return;
+		}
+		refreshAfterContributorAssignmentClosed(refreshFailure -> {
+			contributionExportRunning = false;
+			updateContributorAssignmentActions();
+			String archiveDetail = outcome.archivePath().map(path -> "\n\nAuthenticated archive:\n" + path)
+					.orElse("\n\nSelected destination:\n" + destination
+							+ "\nThe archive could not be authenticated at that location.");
+			String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
+					: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
+			switch (outcome.state()) {
+			case PUBLICATION_UNCERTAIN -> showAlert(Alert.AlertType.ERROR, "Contribution Publication Unresolved",
+					"The publication outcome remains uncertain.",
+					failureMessage(exportFailure) + archiveDetail + refreshDetail
+							+ "\n\nDo not export another Contribution. Retain every file at the selected "
+							+ "destination and restart the application so exact recovery can retry.");
+			case PUBLISHED_DATABASE_DISPOSAL_REQUIRED ->
+				showAlert(Alert.AlertType.WARNING, "Contribution Published — Recovery Required",
+						"The Contribution was published, but local database disposal did not complete.",
+						failureMessage(exportFailure) + archiveDetail + refreshDetail
+								+ "\n\nDo not export another Contribution. Retain the original archive; "
+								+ "application recovery will retry the validated disposal plan.");
+			case PUBLISHED_MANAGED_FILE_CLEANUP_REQUIRED ->
+				showAlert(Alert.AlertType.WARNING, "Contribution Published — Cleanup Required",
+						"The Contribution and database disposal completed, but managed-file cleanup remains.",
+						failureMessage(exportFailure) + archiveDetail + refreshDetail
+								+ "\n\nDo not export another Contribution. Retain the original archive; "
+								+ "application recovery will retry exact unreferenced-file cleanup.");
+			case COMPLETED -> showAlert(Alert.AlertType.INFORMATION, "Assignment Contribution Submitted",
+					"The Contribution was published and the local assignment was closed.",
+					"Recovery confirmed the durable outcome." + archiveDetail + refreshDetail
+							+ "\n\nSend the retained archive to the coordinator. Do not export another Contribution.");
+			case PUBLICATION_FAILED -> throw new IllegalStateException("Unreachable unpublished outcome");
+			}
+		});
+	}
+
 	private BackupFailureDecision showAutomaticBackupFailure(Stage primaryStage, Throwable failure) {
 		ButtonType retryButton = new ButtonType("Retry", ButtonBar.ButtonData.OK_DONE);
 		ButtonType exitWithoutBackupButton = new ButtonType("Exit Without Backup", ButtonBar.ButtonData.NO);
@@ -6139,6 +6270,7 @@ public class QuestionBankApplication extends Application {
 							+ "and complete any active collection or import operation.");
 			return;
 		}
+
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
 		boolean locallyAuthoritative;
 		try {
@@ -6149,6 +6281,7 @@ public class QuestionBankApplication extends Application {
 					failure.getMessage());
 			return;
 		}
+
 		CurriculumRepository curriculumRepository = new SqliteCurriculumRepository(database);
 		SqliteQuestionRepository questionRepository = new SqliteQuestionRepository(database, performanceRecorder);
 		QuestionRetrievalService retrievalService = new QuestionRetrievalService(questionRepository,
@@ -6157,23 +6290,41 @@ public class QuestionBankApplication extends Application {
 		QuestionPreviewService previewService = new QuestionPreviewService(pdfStore, questionExtractor);
 		SqliteQuestionOutputApplicabilityRepository outputApplicabilityRepository = new SqliteQuestionOutputApplicabilityRepository(
 				database);
+
 		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
 		SqliteMockExamStore mockExamStore = new SqliteMockExamStore(database);
 		var outputScope = outputScopeLookup(config);
-		Supplier<List<Question>> outputQuestions = () -> outputScope.apply(subject)
-				.selectQuestions(questionRepository.findAll()).stream()
-				.filter(outputScope.apply(subject)::includesAnswer).toList();
-		ExamBuilderDialog.AnnualQuestionSelector annualSelector = (owner, section, cohortYear, lockedQuestionIds) -> {
+
+		// Resolve authority afresh for each corpus request and exclude
+		// entire multipart Questions containing prohibited constituents.
+		Supplier<List<Question>> outputQuestions = () -> {
+			ContributorCorpusScope scope = outputScope.apply(subject);
+			return scope.selectWholeOutputQuestions(questionRepository.findAll());
+		};
+
+		ExamBuilderDialog.CompleteQuestionSelector completeSelector = (owner, section, cohortYear,
+				lockedQuestionIds) -> {
 			outputScope.apply(subject);
+
 			ExamQuestionSelectionDialog selection = new ExamQuestionSelectionDialog(owner, draft, section,
 					curriculumRepository, retrievalService, outputQuestions, previewService,
 					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds,
 					() -> outputScope.apply(subject));
-			return selection.showAndWait();
+
+			return selection.showSelection();
 		};
+
+		// Retain the section-only adapter for the existing Exam Builder
+		// construction and managed-examination APIs.
+		ExamBuilderDialog.AnnualQuestionSelector annualSelector = (owner, section, cohortYear,
+				lockedQuestionIds) -> completeSelector.select(owner, section, cohortYear, lockedQuestionIds)
+						.filter(ExamSelectionOutcome.Manual.class::isInstance)
+						.map(ExamSelectionOutcome.Manual.class::cast).map(ExamSelectionOutcome.Manual::questions);
+
 		ExamBuilderDialog dialog = new ExamBuilderDialog(primaryStage, draft,
 				(owner, section) -> annualSelector.select(owner, section, mockExamStore.currentYear(), Set.of()),
 				outputQuestions);
+
 		dialog.configureOutputAuthority(() -> {
 			ContributorCorpusScope scope = outputScope.apply(subject);
 			for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
@@ -6182,13 +6333,18 @@ public class QuestionBankApplication extends Application {
 				}
 			}
 		});
+
 		PrintableAssessmentWriter assessmentWriter = new PrintableAssessmentWriter(pdfStore, database,
 				() -> outputScope.apply(subject));
+
 		dialog.configureGeneration((settings, plan, destination) -> assessmentWriter.generate(settings, plan,
 				PrintableExamFonts.windowsFontDirectory(), destination), config.dataRoot());
+
 		SqlitePortableIdentityRepository identities = new SqlitePortableIdentityRepository(database);
+
 		dialog.configureDraftFiles(new ExamBuilderDraftFile(identities, questionRepository, mockExamStore));
 		dialog.configureManagedExams(mockExamStore, locallyAuthoritative, annualSelector);
+		dialog.configureCompleteQuestionSelector(completeSelector);
 		dialog.showAndWait();
 	}
 
@@ -7159,86 +7315,6 @@ public class QuestionBankApplication extends Application {
 		worker.setDaemon(true);
 		progress.show();
 		worker.start();
-	}
-
-	private void recoverAssignmentContributionExportFailure(ApplicationConfig config, UUID assignmentId,
-			Path destination, Throwable exportFailure) {
-		Task<ContributionExportOutcomeInspector.Outcome> recovery = new ApplicationBackgroundTask<>(() -> {
-			try {
-				ManagedAssetPublicationRecovery.recoverPending(config);
-			} catch (IOException | SQLException | RuntimeException recoveryFailure) {
-
-				// A failed recovery is itself durable-state evidence. Preserve it for the
-				// diagnostic message, then classify the state that remains.
-				exportFailure.addSuppressed(recoveryFailure);
-			}
-			return new ContributionExportOutcomeInspector(new SqliteDatabase(config.databasePath()),
-					new ManagedDataLayout(config.dataRoot())).inspect(assignmentId, destination);
-		});
-		recovery.setOnSucceeded(
-				_ -> showAssignmentContributionExportOutcome(recovery.getValue(), destination, exportFailure));
-		recovery.setOnFailed(_ -> {
-			exportFailure.addSuppressed(recovery.getException());
-			refreshAfterContributorAssignmentClosed(refreshFailure -> {
-				contributionExportRunning = false;
-				updateContributorAssignmentActions();
-				String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
-						: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
-				showAlert(Alert.AlertType.ERROR, "Contribution Export Status Unavailable",
-						"The export outcome could not be confirmed.",
-						failureMessage(exportFailure) + refreshDetail + "\n\nSelected destination:\n" + destination
-								+ "\n\nDo not export this assignment again until application recovery "
-								+ "has confirmed the durable outcome.");
-			});
-		});
-		Thread worker = new Thread(recovery, "examwork-assignment-contribution-recovery");
-		worker.setDaemon(true);
-		worker.start();
-	}
-
-	private void showAssignmentContributionExportOutcome(ContributionExportOutcomeInspector.Outcome outcome,
-			Path destination, Throwable exportFailure) {
-		if (outcome.state() == ContributionExportOutcomeInspector.State.PUBLICATION_FAILED) {
-			contributionExportRunning = false;
-			updateContributorAssignmentActions();
-			showAlert(Alert.AlertType.ERROR, "Contribution Export Failed", "The contribution was not published.",
-					failureMessage(exportFailure) + "\n\nThe assignment remains available. "
-							+ "Correct the reported problem before retrying.");
-			return;
-		}
-		refreshAfterContributorAssignmentClosed(refreshFailure -> {
-			contributionExportRunning = false;
-			updateContributorAssignmentActions();
-			String archiveDetail = outcome.archivePath().map(path -> "\n\nAuthenticated archive:\n" + path)
-					.orElse("\n\nSelected destination:\n" + destination
-							+ "\nThe archive could not be authenticated at that location.");
-			String refreshDetail = refreshFailure == null || refreshFailure instanceof CancellationException ? ""
-					: "\n\nDashboard refresh also failed:\n" + failureMessage(refreshFailure);
-			switch (outcome.state()) {
-			case PUBLICATION_UNCERTAIN -> showAlert(Alert.AlertType.ERROR, "Contribution Publication Unresolved",
-					"The publication outcome remains uncertain.",
-					failureMessage(exportFailure) + archiveDetail + refreshDetail
-							+ "\n\nDo not export another Contribution. Retain every file at the selected "
-							+ "destination and restart the application so exact recovery can retry.");
-			case PUBLISHED_DATABASE_DISPOSAL_REQUIRED ->
-				showAlert(Alert.AlertType.WARNING, "Contribution Published — Recovery Required",
-						"The Contribution was published, but local database disposal did not complete.",
-						failureMessage(exportFailure) + archiveDetail + refreshDetail
-								+ "\n\nDo not export another Contribution. Retain the original archive; "
-								+ "application recovery will retry the validated disposal plan.");
-			case PUBLISHED_MANAGED_FILE_CLEANUP_REQUIRED ->
-				showAlert(Alert.AlertType.WARNING, "Contribution Published — Cleanup Required",
-						"The Contribution and database disposal completed, but managed-file cleanup remains.",
-						failureMessage(exportFailure) + archiveDetail + refreshDetail
-								+ "\n\nDo not export another Contribution. Retain the original archive; "
-								+ "application recovery will retry exact unreferenced-file cleanup.");
-			case COMPLETED -> showAlert(Alert.AlertType.INFORMATION, "Assignment Contribution Submitted",
-					"The Contribution was published and the local assignment was closed.",
-					"Recovery confirmed the durable outcome." + archiveDetail + refreshDetail
-							+ "\n\nSend the retained archive to the coordinator. Do not export another Contribution.");
-			case PUBLICATION_FAILED -> throw new IllegalStateException("Unreachable unpublished outcome");
-			}
-		});
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive) {
@@ -8535,29 +8611,31 @@ public class QuestionBankApplication extends Application {
 		return true;
 	}
 
-	private Function<Subject, ContributorCorpusScope> outputScopeLookup(ApplicationConfig config) {
-		long generation = protectedOperationGeneration;
-		ContributorCorpusScopeResolver resolver = new ContributorCorpusScopeResolver(
-				new SqliteDatabase(config.databasePath()));
-		return subject -> {
-			if (generation != protectedOperationGeneration) {
-				throw new IllegalStateException("Workspace context changed. Reopen the output operation.");
-			}
-			return resolver.requireOutput(subject);
-		};
-	}
+	private void updateContributorAssignmentActions() {
+		updateProtectedOperationActions();
+		var selected = assignmentSelector.getValue();
+		boolean busy = contributionExportRunning || contributorRemovalRunning;
+		boolean refreshing = contributorContextRefreshGeneration != 0L
+				&& contributorContextRefreshGeneration == workingSubjectRefreshGeneration;
+		boolean removable = selected != null && activeAssignmentContext != null
+				&& selected.assignmentId().equals(activeAssignmentContext.session().assignmentId())
+				&& selected.assignmentId().equals(removableContributorAssignmentId);
 
-	private boolean allowProtectedOutput(Subject subject, ApplicationConfig config, String title) {
-		try {
-			if (subject == null || !Objects.equals(subject, workingSubject)) {
-				throw new IllegalStateException("Select the requested Working Subject before starting output.");
+		// Ordinary assignment switching may supersede an earlier refresh.
+		// Removal and contribution publication must wait for current data.
+		assignmentSelector.setDisable(busy);
+		assignmentRemoveButton.setDisable(busy || refreshing || !removable);
+		if (contributionExportMenuItem != null) {
+			contributionExportMenuItem.setDisable(activeAssignmentContext == null || busy || refreshing);
+		}
+		if (subjectSnapshotExportMenuItem != null || curriculumMenu != null) {
+			boolean restricted = isWorkingSubjectSnapshotExportRestricted() || busy || refreshing;
+			if (subjectSnapshotExportMenuItem != null) {
+				subjectSnapshotExportMenuItem.setDisable(restricted);
 			}
-			outputScopeLookup(config).apply(subject);
-			return true;
-		} catch (RuntimeException failure) {
-			showAlert(Alert.AlertType.WARNING, title, "Output is unavailable in the current context.",
-					failure.getMessage());
-			return false;
+			if (curriculumMenu != null) {
+				curriculumMenu.setDisable(restricted);
+			}
 		}
 	}
 
@@ -8586,34 +8664,6 @@ public class QuestionBankApplication extends Application {
 		}
 		if (contributionImportMenuItem != null) {
 			contributionImportMenuItem.setDisable(!incorporation);
-		}
-	}
-
-	private void updateContributorAssignmentActions() {
-		updateProtectedOperationActions();
-		var selected = assignmentSelector.getValue();
-		boolean busy = contributionExportRunning || contributorRemovalRunning;
-		boolean refreshing = contributorContextRefreshGeneration != 0L
-				&& contributorContextRefreshGeneration == workingSubjectRefreshGeneration;
-		boolean removable = selected != null && activeAssignmentContext != null
-				&& selected.assignmentId().equals(activeAssignmentContext.session().assignmentId())
-				&& selected.assignmentId().equals(removableContributorAssignmentId);
-
-		// Ordinary assignment switching may supersede an earlier refresh.
-		// Removal and contribution publication must wait for current data.
-		assignmentSelector.setDisable(busy);
-		assignmentRemoveButton.setDisable(busy || refreshing || !removable);
-		if (contributionExportMenuItem != null) {
-			contributionExportMenuItem.setDisable(activeAssignmentContext == null || busy || refreshing);
-		}
-		if (subjectSnapshotExportMenuItem != null || curriculumMenu != null) {
-			boolean restricted = isWorkingSubjectSnapshotExportRestricted() || busy || refreshing;
-			if (subjectSnapshotExportMenuItem != null) {
-				subjectSnapshotExportMenuItem.setDisable(restricted);
-			}
-			if (curriculumMenu != null) {
-				curriculumMenu.setDisable(restricted);
-			}
 		}
 	}
 
@@ -8750,30 +8800,6 @@ public class QuestionBankApplication extends Application {
 		// Question-booklet View is inspection only. It must not activate this booklet
 		// for capture or change ExamMetadataPane capture state.
 		viewExamAssetPdf(booklet.getSourceDocument().getRelativePath(), "Question booklet", config);
-	}
-
-	private boolean allowExamAssetInspection(Exam exam) {
-		Objects.requireNonNull(exam, "exam");
-		if (workingSubject == null || exam.getSubject().getId() != workingSubject.getId()) {
-			showAlert(Alert.AlertType.WARNING, "Exam / Assets", "The selected Exam is outside the Working Subject.",
-					"Return to the current Corpus Dashboard and try again.");
-			return false;
-		}
-		try {
-			ContributorCorpusScope scope = new ContributorCorpusScopeResolver(
-					new SqliteDatabase(applicationConfig.databasePath())).resolve(workingSubject);
-			if (scope.includes(exam)) {
-				return true;
-			}
-			showAlert(Alert.AlertType.WARNING, "Exam / Assets",
-					"The selected Exam is outside the current corpus authority.",
-					"Select the appropriate active Work Assignment or Working Subject first.");
-			return false;
-		} catch (SQLException failure) {
-			showAlert(Alert.AlertType.ERROR, "Exam / Assets", "Exam asset authority could not be established.",
-					failureMessage(failure));
-			return false;
-		}
 	}
 
 	private enum BackupFailureDecision {

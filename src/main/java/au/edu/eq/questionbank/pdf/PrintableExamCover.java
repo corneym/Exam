@@ -280,10 +280,14 @@ public final class PrintableExamCover {
 					"Section 1  (" + markText(multipleChoiceCount) + ")");
 			PrintableExamPage.writeText(stream, page, fonts.regular(), 11.5f, 351.5f, 552,
 					"•  " + multipleChoiceCount + " multiple choice " + questionText(multipleChoiceCount));
-			PrintableExamPage.writeText(stream, page, fonts.bold(), 13, 351.5f, 587,
-					"Section 2  (" + markText(shortResponseMarks) + ")");
-			PrintableExamPage.writeText(stream, page, fonts.regular(), 11.5f, 351.5f, 606.5f,
-					"•  " + shortResponseCount + " short response " + questionText(shortResponseCount));
+
+			// An MCQ-only examination has no Section 2.
+			if (shortResponseCount > 0) {
+				PrintableExamPage.writeText(stream, page, fonts.bold(), 13, 351.5f, 587,
+						"Section 2  (" + markText(shortResponseMarks) + ")");
+				PrintableExamPage.writeText(stream, page, fonts.regular(), 11.5f, 351.5f, 606.5f,
+						"•  " + shortResponseCount + " short response " + questionText(shortResponseCount));
+			}
 		} else {
 			PrintableExamPage.writeText(stream, page, fonts.bold(), 13, 351.5f, 532.5f,
 					"Section 1  (" + markText(shortResponseMarks) + ")");

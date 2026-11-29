@@ -3,6 +3,7 @@ package au.edu.eq.questionbank.ui.model;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,7 @@ import au.edu.eq.questionbank.model.SourceQuestion;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentWriter;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionEngine.SearchResult;
 
 /**
  * Maintains the editable Question selections for a mock examination belonging
@@ -499,6 +501,93 @@ public final class ExamBuilderDraft {
 		}
 		examinationId = replacement.getExaminationId();
 		finalised = replacement.isFinalised();
+	}
+
+	/**
+	 * Atomically replaces the editable examination's selections with a generated
+	 * whole-Question candidate.
+	 *
+	 * <p>
+	 * All selections are revalidated against the supplied current corpus and annual
+	 * reservation snapshot. Multipart membership and constituent marks must still
+	 * match the generated candidate.
+	 *
+	 * <p>
+	 * The existing examination identity is preserved. No persistence or annual
+	 * reservation operation is performed.
+	 *
+	 * @param result            generated candidate to accept
+	 * @param corpus            complete current authoritative Question corpus
+	 * @param lockedQuestionIds currently reserved Question identifiers
+	 * @throws NullPointerException     if a required argument or element is null
+	 * @throws IllegalStateException    if the examination is finalised
+	 * @throws IllegalArgumentException if the candidate is empty, stale,
+	 *                                  incomplete, duplicated, reserved or
+	 *                                  otherwise unavailable
+	 */
+	public void replaceWithGeneratedSelection(SearchResult result, List<Question> corpus, Set<Long> lockedQuestionIds) {
+		Objects.requireNonNull(result, "result");
+		List<Question> currentCorpus = List.copyOf(corpus);
+		Set<Long> currentLocks = Set.copyOf(lockedQuestionIds);
+		if (isFinalised()) {
+			throw new IllegalStateException("A finalised examination cannot be replaced.");
+		}
+		if (result.wholeQuestionCount() == 0) {
+			throw new IllegalArgumentException("The generated candidate is empty.");
+		}
+		Map<Long, Question> questionsById = new HashMap<>();
+		for (Question question : currentCorpus) {
+			if (questionsById.putIfAbsent(question.getId(), question) != null) {
+				throw new IllegalArgumentException("The current corpus contains duplicate " + "Question identifiers.");
+			}
+		}
+
+		// Construct and validate an independent replacement before
+		// making any changes to the authoritative examination.
+		ExamBuilderDraft staged = new ExamBuilderDraft(getSubject(), getExaminationId());
+		for (Section section : Section.values()) {
+			for (var candidate : result.candidates(section)) {
+				Question representative = questionsById.get(candidate.representativeId());
+				if (representative == null) {
+					throw new IllegalArgumentException("A generated Question is no longer available.");
+				}
+				List<Question> group = staged.eligibleWholeQuestion(section, representative, currentCorpus);
+				if (group.isEmpty()) {
+					throw new IllegalArgumentException(
+							"Question " + representative.getQuestionCode() + " is no longer eligible.");
+				}
+				List<Long> expectedIds = candidate.questions().stream().map(Question::getId).toList();
+				List<Long> actualIds = group.stream().map(Question::getId).toList();
+
+				// Never silently expand, truncate or split a candidate
+				// whose multipart membership has changed.
+				if (!expectedIds.equals(actualIds)) {
+					throw new IllegalArgumentException("The constituents of Question "
+							+ representative.getQuestionCode() + " have changed. Regenerate the candidate.");
+				}
+				for (int index = 0; index < group.size(); index++) {
+					Question current = group.get(index);
+					Question generated = candidate.questions().get(index);
+					if (currentLocks.contains(current.getId())) {
+						throw new IllegalArgumentException("Question " + current.getQuestionCode()
+								+ " is already reserved. " + "Regenerate the candidate.");
+					}
+					if (current.getMarks() != generated.getMarks()) {
+						throw new IllegalArgumentException("The marks for Question " + current.getQuestionCode()
+								+ " have changed. Regenerate the candidate.");
+					}
+				}
+				if (!staged.addWholeQuestion(section, representative, currentCorpus)) {
+					throw new IllegalArgumentException(
+							"The generated candidate contains " + "an unavailable or duplicated Question.");
+				}
+			}
+		}
+
+		// Validate numbering, section compatibility and completeness
+		// before committing the replacement to the existing draft.
+		staged.buildPlan();
+		replaceWith(staged);
 	}
 
 	/**

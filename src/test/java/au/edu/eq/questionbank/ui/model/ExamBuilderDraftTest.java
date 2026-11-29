@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,10 @@ import au.edu.eq.questionbank.model.Unit;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
 import au.edu.eq.questionbank.pdf.PrintableExamSettings;
 import au.edu.eq.questionbank.pdf.PrintableQuestionNumbering;
+import au.edu.eq.questionbank.ui.model.ExamBuilderDraft.Section;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionEngine.SearchResult;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionPool.MarkAttribution;
+import au.edu.eq.questionbank.ui.model.RandomExamSelectionPool.WholeQuestionCandidate;
 
 class ExamBuilderDraftTest {
 
@@ -278,6 +283,48 @@ class ExamBuilderDraftTest {
 		}, _ -> Optional.empty());
 		assertThrows(IOException.class, () -> failingService.save(file, draft, settings));
 		assertArrayEquals(original, Files.readAllBytes(file));
+	}
+
+	@Test
+	void generatedSelectionReplacesDraftAtomicallyAndPreservesIdentity() {
+		ExamBuilderDraft draft = new ExamBuilderDraft(chemistry);
+		UUID originalIdentity = draft.getExaminationId();
+		ExamBooklet booklet = createBooklet(chemistry, 1);
+		Question original = createQuestion(10, booklet, "1", 1, QuestionResponseType.MULTIPLE_CHOICE, null, true);
+		Question replacement = createQuestion(20, booklet, "2", 1, QuestionResponseType.MULTIPLE_CHOICE, null, true);
+		SourceQuestion source = new SourceQuestion(1, booklet, "21");
+		Question partA = createQuestion(30, booklet, "21a", 2, QuestionResponseType.WRITTEN_RESPONSE, source, true);
+		Question partB = createQuestion(40, booklet, "21b", 3, QuestionResponseType.WRITTEN_RESPONSE, source, true);
+		assertTrue(draft.add(Section.MULTIPLE_CHOICE, original));
+		WholeQuestionCandidate mcq = new WholeQuestionCandidate(List.of(replacement),
+				List.of(new MarkAttribution(replacement.getId(), 1, 2, 3, 0, 1)));
+		WholeQuestionCandidate multipart = new WholeQuestionCandidate(List.of(partA, partB), List.of(
+				new MarkAttribution(partA.getId(), 1, 2, 3, 0, 2), new MarkAttribution(partB.getId(), 1, 2, 3, 0, 3)));
+		SearchResult result = new SearchResult(
+				Map.of(Section.MULTIPLE_CHOICE, List.of(mcq), Section.PAPER_TWO_WRITTEN, List.of(multipart)), true, 0.0,
+				1);
+		List<Question> corpus = List.of(original, replacement, partA, partB);
+
+		// A reservation on one constituent rejects the whole candidate,
+		// including the otherwise available replacement MCQ.
+		assertThrows(IllegalArgumentException.class,
+				() -> draft.replaceWithGeneratedSelection(result, corpus, Set.of(partB.getId())));
+		assertEquals(List.of(original), draft.getQuestions(Section.MULTIPLE_CHOICE));
+		assertTrue(draft.getQuestions(Section.PAPER_TWO_WRITTEN).isEmpty());
+
+		// Missing multipart membership must also reject the candidate.
+		assertThrows(IllegalArgumentException.class,
+				() -> draft.replaceWithGeneratedSelection(result, List.of(original, replacement, partA), Set.of()));
+		assertEquals(List.of(original), draft.getQuestions(Section.MULTIPLE_CHOICE));
+		draft.replaceWithGeneratedSelection(result, corpus, Set.of());
+		assertEquals(List.of(replacement), draft.getQuestions(Section.MULTIPLE_CHOICE));
+		assertEquals(List.of(partA, partB), draft.getQuestions(Section.PAPER_TWO_WRITTEN));
+		assertTrue(draft.getQuestions(Section.PAPER_ONE_WRITTEN).isEmpty());
+		assertEquals(originalIdentity, draft.getExaminationId());
+		assertEquals(2, draft.getTopLevelSelectedCount());
+		assertEquals(3, draft.getTotalSelectedCount());
+		assertFalse(draft.isFinalised());
+		assertEquals(6, draft.buildPlan().getTotalMarks());
 	}
 
 	@Test

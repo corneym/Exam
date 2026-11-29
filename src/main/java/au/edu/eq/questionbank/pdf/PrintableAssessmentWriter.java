@@ -31,17 +31,17 @@ import au.edu.eq.questionbank.model.ImageQuestionContentPart;
 import au.edu.eq.questionbank.model.ImageSharedContextContentPart;
 import au.edu.eq.questionbank.model.PdfQuestionContentPart;
 import au.edu.eq.questionbank.model.Question;
-import au.edu.eq.questionbank.model.Subject;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
-import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
-import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.model.QuestionContentPart;
 import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.SharedContextContentPart;
 import au.edu.eq.questionbank.model.SharedQuestionContext;
 import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
+import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
+import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.audit.QuestionCorpusAudit;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 
 /**
  * Generates printable examination booklets and their corresponding marking
@@ -105,38 +105,6 @@ public final class PrintableAssessmentWriter {
 	PrintableAssessmentWriter(PdfStore pdfStore, Function<Subject, ContributorCorpusScope> scopeResolver) {
 		this.pdfStore = Objects.requireNonNull(pdfStore, "pdfStore");
 		this.scopeResolver = Objects.requireNonNull(scopeResolver, "scopeResolver");
-	}
-
-	private ContributorCorpusScope requireOutput(PrintableAssessmentPlan plan) {
-		List<Question> questions = new ArrayList<>();
-		plan.getMultipleChoice().forEach(item -> questions.add(item.question()));
-		plan.getPaperOne().forEach(item -> questions.add(item.question()));
-		plan.getPaperTwo().forEach(item -> questions.add(item.question()));
-		if (questions.isEmpty()) {
-			throw new IllegalStateException("Examination output requires a non-empty authorised selection.");
-		}
-		Subject subject = questions.getFirst().getExam().getSubject();
-		ContributorCorpusScope scope = Objects.requireNonNull(scopeResolver.apply(subject), "output scope");
-		if (scope.subjectId() != subject.getId() || !scope.permitsOutput()
-				|| questions.stream().anyMatch(question -> !scope.includesAnswer(question))) {
-			throw new IllegalStateException("Examination selection is outside current output authority.");
-		}
-		if (persistedQuestions != null) {
-			for (Question selected : questions) {
-				Question current = persistedQuestions.findById(selected.getId()).orElseThrow(
-						() -> new IllegalStateException("A selected examination Question no longer exists."));
-				if (!scope.includesAnswer(current) || current.getBooklet().getId() != selected.getBooklet().getId()
-						|| current.getExam().getId() != selected.getExam().getId()
-						|| current.getMarks() != selected.getMarks()
-						|| current.getResponseType() != selected.getResponseType()
-						|| !current.getQuestionCode().equals(selected.getQuestionCode())
-						|| current.hasAnswer() != selected.hasAnswer()
-						|| (current.hasAnswer() && current.getAnswer().getId() != selected.getAnswer().getId())) {
-					throw new IllegalStateException("Selected examination content changed. Reopen the examination.");
-				}
-			}
-		}
-		return scope;
 	}
 
 	/**
@@ -242,12 +210,16 @@ public final class PrintableAssessmentWriter {
 	/**
 	 * Appends the complete Paper 1 question and response book.
 	 *
+	 * <p>
+	 * MCQ-only examinations contain the cover and multiple-choice answer grid
+	 * without an empty short-response section or additional written-response pages.
+	 *
 	 * @param document       destination PDF document
 	 * @param fonts          student examination fonts
 	 * @param subject        assessment subject
 	 * @param year           mock assessment year
-	 * @param perusalMinutes perusal time in minutes
-	 * @param workingMinutes working time in minutes
+	 * @param perusalMinutes permitted perusal time
+	 * @param workingMinutes permitted working time
 	 * @param plan           numbered assessment selections
 	 * @throws IOException           if PDF processing fails
 	 * @throws IllegalStateException if current output or selection authority is
@@ -256,8 +228,10 @@ public final class PrintableAssessmentWriter {
 	public void appendPaperOne(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			int perusalMinutes, int workingMinutes, PrintableAssessmentPlan plan) throws IOException {
 		appendPaperOneOpening(document, fonts, subject, year, perusalMinutes, workingMinutes, plan);
-		appendShortResponse(document, fonts, 1, plan.getPaperOneQuestionCount(), plan.getPaperOneShortResponseMarks(),
-				plan.getPaperOne());
+		if (!plan.getPaperOne().isEmpty()) {
+			appendShortResponse(document, fonts, 1, plan.getPaperOneQuestionCount(),
+					plan.getPaperOneShortResponseMarks(), plan.getPaperOne());
+		}
 	}
 
 	/**
@@ -407,35 +381,6 @@ public final class PrintableAssessmentWriter {
 			}
 			documents.put(guidePath, guide);
 			publishDocuments(documents, outputDirectory, plan, authority);
-		}
-	}
-
-	private void publishDocuments(Map<Path, PDDocument> documents, Path outputDirectory, PrintableAssessmentPlan plan,
-			ContributorCorpusScope authority) throws IOException {
-		Path parent = outputDirectory.toAbsolutePath().normalize().getParent();
-		Files.createDirectories(parent);
-		Path staging = Files.createTempDirectory(parent, ".examination-staging-");
-		try {
-
-			// Serialisation can be slow. Finish it privately before the final authority
-			// check, leaving only same-filesystem moves at the publication boundary.
-			for (var document : documents.entrySet()) {
-				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()));
-			}
-			if (!authority.equals(requireOutput(plan))) {
-				throw new IOException("Corpus authority changed during examination generation. Retry generation.");
-			}
-			Files.createDirectories(outputDirectory);
-			for (Path destination : documents.keySet()) {
-
-				// Never overwrite a file created by another operation while rendering.
-				Files.move(staging.resolve(destination.getFileName()), destination);
-			}
-		} finally {
-			for (Path destination : documents.keySet()) {
-				Files.deleteIfExists(staging.resolve(destination.getFileName()));
-			}
-			Files.delete(staging);
 		}
 	}
 
@@ -691,6 +636,67 @@ public final class PrintableAssessmentWriter {
 			}
 		}
 		return height;
+	}
+
+	private void publishDocuments(Map<Path, PDDocument> documents, Path outputDirectory, PrintableAssessmentPlan plan,
+			ContributorCorpusScope authority) throws IOException {
+		Path parent = outputDirectory.toAbsolutePath().normalize().getParent();
+		Files.createDirectories(parent);
+		Path staging = Files.createTempDirectory(parent, ".examination-staging-");
+		try {
+
+			// Serialisation can be slow. Finish it privately before the final authority
+			// check, leaving only same-filesystem moves at the publication boundary.
+			for (var document : documents.entrySet()) {
+				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()));
+			}
+			if (!authority.equals(requireOutput(plan))) {
+				throw new IOException("Corpus authority changed during examination generation. Retry generation.");
+			}
+			Files.createDirectories(outputDirectory);
+			for (Path destination : documents.keySet()) {
+
+				// Never overwrite a file created by another operation while rendering.
+				Files.move(staging.resolve(destination.getFileName()), destination);
+			}
+		} finally {
+			for (Path destination : documents.keySet()) {
+				Files.deleteIfExists(staging.resolve(destination.getFileName()));
+			}
+			Files.delete(staging);
+		}
+	}
+
+	private ContributorCorpusScope requireOutput(PrintableAssessmentPlan plan) {
+		List<Question> questions = new ArrayList<>();
+		plan.getMultipleChoice().forEach(item -> questions.add(item.question()));
+		plan.getPaperOne().forEach(item -> questions.add(item.question()));
+		plan.getPaperTwo().forEach(item -> questions.add(item.question()));
+		if (questions.isEmpty()) {
+			throw new IllegalStateException("Examination output requires a non-empty authorised selection.");
+		}
+		Subject subject = questions.getFirst().getExam().getSubject();
+		ContributorCorpusScope scope = Objects.requireNonNull(scopeResolver.apply(subject), "output scope");
+		if (scope.subjectId() != subject.getId() || !scope.permitsOutput()
+				|| questions.stream().anyMatch(question -> !scope.includesAnswer(question))) {
+			throw new IllegalStateException("Examination selection is outside current output authority.");
+		}
+		if (persistedQuestions != null) {
+			for (Question selected : questions) {
+				Question current = persistedQuestions.findById(selected.getId()).orElseThrow(
+						() -> new IllegalStateException("A selected examination Question no longer exists."));
+				if (!scope.includesAnswer(current) || current.getBooklet().getId() != selected.getBooklet().getId()
+						|| current.getExam().getId() != selected.getExam().getId()
+						|| current.getMarks() != selected.getMarks()
+						|| current.getResponseType() != selected.getResponseType()
+						|| !current.getQuestionCode().equals(selected.getQuestionCode())
+						|| current.hasAnswer() != selected.hasAnswer()
+						|| (current.hasAnswer() && current.getAnswer().getId() != selected.getAnswer().getId())) {
+					throw new IllegalStateException("Selected examination content changed. Reopen the examination.");
+				}
+			}
+		}
+		return scope;
 	}
 
 	private void saveNewDocument(PDDocument document, Path destination) throws IOException {
