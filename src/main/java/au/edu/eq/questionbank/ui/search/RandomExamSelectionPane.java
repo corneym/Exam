@@ -429,7 +429,13 @@ final class RandomExamSelectionPane extends VBox {
 			unitControls.clear();
 			unitDistribution.getChildren().clear();
 			for (CurriculumNode unit : snapshot.units()) {
-				int number = Integer.parseInt(unit.getCode().trim());
+				String unitCode = unit.getCode() == null ? "" : unit.getCode().trim();
+				int number;
+				try {
+					number = Integer.parseInt(unitCode);
+				} catch (NumberFormatException e) {
+					number = Math.toIntExact(unit.getId());
+				}
 				CheckBox selected = new CheckBox("Unit " + number + " — " + unit.getName());
 				selected.setId("random-exam-unit-" + number);
 				selected.setSelected(true);
