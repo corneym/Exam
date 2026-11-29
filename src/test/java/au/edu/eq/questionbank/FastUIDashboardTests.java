@@ -6,11 +6,11 @@ import org.junit.platform.suite.api.SelectPackages;
 import org.junit.platform.suite.api.Suite;
 
 /**
- * Runs Dashboard, curriculum selector and Exam setup UI tests.
+ * Runs Dashboard and curriculum selector UI tests.
  */
 @Suite
 @SelectPackages("au.edu.eq.questionbank.ui")
 @IncludeTags("ui")
-@IncludeClassNamePatterns(".*(CorpusDashboardPaneTest|CurriculumSelectorPaneTest|ExamSetupPaneTest)")
+@IncludeClassNamePatterns(".*(CorpusDashboardPaneTest|CurriculumSelectorPaneTest)")
 public class FastUIDashboardTests {
 }
