@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.AnswerFile;
 import au.edu.eq.questionbank.model.AnswerRegion;
+import au.edu.eq.questionbank.model.Descriptor;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamBooklet;
 import au.edu.eq.questionbank.model.ExamProvider;
@@ -58,6 +59,13 @@ class RandomExamSelectionEngineTest {
 	private static MarkAttribution attribution(Question question, Subtopic subtopic) {
 		return new MarkAttribution(question.getId(), subtopic.getParent().getParent().getId(),
 				subtopic.getParent().getId(), subtopic.getId(), 0, question.getMarks());
+	}
+
+	private static double marksForSubtopic(SearchResult result, long subtopicId) {
+		return result.selections().values().stream().flatMap(List::stream)
+				.flatMap(candidate -> candidate.attribution().stream())
+				.filter(attribution -> attribution.subtopicId() == subtopicId).mapToDouble(MarkAttribution::marks)
+				.sum();
 	}
 
 	private static double marksForTopic(SearchResult result, long topicId) {
@@ -120,6 +128,50 @@ class RandomExamSelectionEngineTest {
 		assertEquals(4.0, marksForUnit(result, unitFour.getId()), 1.0e-9);
 		assertEquals(2.0, marksForTopic(result, topicThreeOne.getId()), 1.0e-9);
 		assertEquals(2.0, marksForTopic(result, topicThreeTwo.getId()), 1.0e-9);
+	}
+
+	@Test
+	void balancedSelectionRetainsMandatoryCompliance() {
+		Subtopic alternativeSubtopic = new Subtopic(304, syllabus, topicThreeOne, "3.1.2", "Alternative Subtopic", 2);
+		List<WholeQuestionCandidate> pool = new ArrayList<>();
+		for (int index = 1; index <= 10; index++) {
+			pool.add(mcq(index, subtopicThreeOne));
+		}
+		for (int index = 11; index <= 20; index++) {
+			pool.add(mcq(index, alternativeSubtopic));
+		}
+		var request = new RandomExamSelectionRequest(Composition.MCQ_ONLY, 8, 8, 0, 0, 0, 0, singleUnit(),
+				SelectionStrategy.SUBTOPIC_BALANCED, 12345L);
+		SearchResult result = RandomExamSelectionEngine.generate(request, pool);
+		assertTrue(result.compliant());
+		assertEquals(8, result.totalMarks());
+		assertEquals(8, result.marks(Section.MULTIPLE_CHOICE));
+		assertEquals(0, result.marks(Section.PAPER_ONE_WRITTEN));
+		assertEquals(0, result.marks(Section.PAPER_TWO_WRITTEN));
+		assertEquals(8, selectedQuestionIds(result).size());
+		assertEquals(4.0, marksForSubtopic(result, subtopicThreeOne.getId()), 1.0e-9);
+		assertEquals(4.0, marksForSubtopic(result, alternativeSubtopic.getId()), 1.0e-9);
+	}
+
+	@Test
+	void descriptorBalancedSelectionPrefersDistinctDescriptors() {
+		List<WholeQuestionCandidate> pool = new ArrayList<>();
+		for (int index = 1; index <= 12; index++) {
+			pool.add(descriptorMcq(index, subtopicThreeOne, 401L + (index - 1) % 3));
+		}
+		var request = new RandomExamSelectionRequest(Composition.MCQ_ONLY, 3, 3, 0, 0, 0, 0, singleUnit(),
+				SelectionStrategy.DESCRIPTOR_BALANCED, 12345L);
+		SearchResult result = RandomExamSelectionEngine.generate(request, pool);
+		assertTrue(result.compliant());
+		assertEquals(3, result.totalMarks());
+		Set<Long> descriptors = new HashSet<>();
+		for (WholeQuestionCandidate candidate : result.candidates(Section.MULTIPLE_CHOICE)) {
+			for (MarkAttribution attribution : candidate.attribution()) {
+				descriptors.add(attribution.descriptorId());
+			}
+		}
+		assertEquals(Set.of(401L, 402L, 403L), descriptors);
+		assertEquals(3, selectedQuestionIds(result).size());
 	}
 
 	@Test
@@ -190,6 +242,23 @@ class RandomExamSelectionEngineTest {
 		assertEquals(10, result.marks(Section.PAPER_TWO_WRITTEN));
 		assertEquals(6, result.wholeQuestionCount());
 		assertEquals(6, selectedQuestionIds(result).size());
+	}
+
+	@Test
+	void imperfectSubtopicBalanceDoesNotPreventCompliance() {
+		Subtopic alternativeSubtopic = new Subtopic(304, syllabus, topicThreeOne, "3.1.2", "Alternative Subtopic", 2);
+		List<WholeQuestionCandidate> pool = List.of(mcq(1, subtopicThreeOne), mcq(2, subtopicThreeOne),
+				mcq(3, subtopicThreeOne), mcq(4, alternativeSubtopic));
+		var request = new RandomExamSelectionRequest(Composition.MCQ_ONLY, 4, 4, 0, 0, 0, 0, singleUnit(),
+				SelectionStrategy.SUBTOPIC_BALANCED, 12345L);
+		SearchResult result = RandomExamSelectionEngine.generate(request, pool, 3, 200);
+
+		// Equal Subtopic marks are impossible because only one
+		// eligible Question assesses the second Subtopic.
+		assertTrue(result.compliant());
+		assertEquals(4, result.totalMarks());
+		assertEquals(3.0, marksForSubtopic(result, subtopicThreeOne.getId()), 1.0e-9);
+		assertEquals(1.0, marksForSubtopic(result, alternativeSubtopic.getId()), 1.0e-9);
 	}
 
 	@Test
@@ -341,6 +410,24 @@ class RandomExamSelectionEngineTest {
 	}
 
 	@Test
+	void subtopicBalancedSearchIsReproducible() {
+		Subtopic alternativeSubtopic = new Subtopic(304, syllabus, topicThreeOne, "3.1.2", "Alternative Subtopic", 2);
+		List<WholeQuestionCandidate> pool = new ArrayList<>();
+		for (int index = 1; index <= 12; index++) {
+			Subtopic classification = index % 2 == 0 ? subtopicThreeOne : alternativeSubtopic;
+			pool.add(mcq(index, classification));
+		}
+		var request = new RandomExamSelectionRequest(Composition.MCQ_ONLY, 6, 6, 0, 0, 0, 0, singleUnit(),
+				SelectionStrategy.SUBTOPIC_BALANCED, 12345L);
+		SearchResult first = RandomExamSelectionEngine.generate(request, pool);
+		Collections.reverse(pool);
+		SearchResult second = RandomExamSelectionEngine.generate(request, pool);
+		assertTrue(first.compliant());
+		assertTrue(second.compliant());
+		assertEquals(first, second);
+	}
+
+	@Test
 	void usesRequestedUnequalPaperSplit() {
 		var request = request(Composition.MCQ_P1_P2, 22, 2, 25, 0, singleUnit(), 12345L);
 		List<WholeQuestionCandidate> pool = List.of(mcq(1, subtopicThreeOne), mcq(2, subtopicThreeOne),
@@ -365,6 +452,18 @@ class RandomExamSelectionEngineTest {
 			question.setAnswer(new Answer(id, null, List.of(new AnswerRegion(answerFile, 1, 0.1, 0.1, 0.8, 0.2))));
 		}
 		return question;
+	}
+
+	private WholeQuestionCandidate descriptorMcq(long id, Subtopic subtopic, long descriptorId) {
+		Descriptor descriptor = new Descriptor(descriptorId, syllabus, subtopic,
+				subtopic.getCode() + "." + descriptorId, "Descriptor " + descriptorId, 1);
+		Question question = new Question(id, booklet, Long.toString(id), "", 1,
+				List.of(new QuestionRegion(booklet, 1, 0.1, 0.1, 0.8, 0.2)), descriptor, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		question.setAnswer(new Answer(id, "C", List.of()));
+		MarkAttribution attribution = new MarkAttribution(question.getId(), subtopic.getParent().getParent().getId(),
+				subtopic.getParent().getId(), subtopic.getId(), descriptor.getId(), question.getMarks());
+		return new WholeQuestionCandidate(List.of(question), List.of(attribution));
 	}
 
 	private WholeQuestionCandidate mcq(long id, Subtopic subtopic) {
