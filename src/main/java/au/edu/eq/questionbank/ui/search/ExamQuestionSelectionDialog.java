@@ -15,10 +15,10 @@ import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.SourceQuestion;
 import au.edu.eq.questionbank.repository.assessment.QuestionOutputApplicabilityRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.repository.curriculum.CurriculumRepository;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.ui.ScreenAwareWindows;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
@@ -232,14 +232,6 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		updateSelectionSummary();
 	}
 
-	private ContributorCorpusScope requireScope() {
-		ContributorCorpusScope scope = Objects.requireNonNull(scopeSupplier.get(), "output scope");
-		if (!scope.permitsOutput() || scope.subjectId() != draft.getSubject().getId()) {
-			throw new IllegalStateException("Examination selection is unavailable in the current context.");
-		}
-		return scope;
-	}
-
 	private void configureDialog() {
 		setTitle("Select Examination Questions");
 		setHeaderText(section + " — Cohort " + cohortYear);
@@ -299,6 +291,7 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		addButton.setTooltip(
 				new Tooltip("Add all checked eligible Questions. " + "Selecting any constituent part selects "
 						+ "the entire multipart Question. " + "Selections remain checked " + "when filters change."));
+
 		getDialogPane().getButtonTypes().add(1, useCandidateButtonType);
 		Button useCandidateButton = (Button) getDialogPane().lookupButton(useCandidateButtonType);
 		useCandidateButton.setId("random-exam-use-candidate");
@@ -312,22 +305,29 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		useCandidateButton.managedProperty().bind(useCandidateButton.visibleProperty());
 		useCandidateButton.disableProperty()
 				.bind(randomTab.selectedProperty().not().or(randomPane.candidateAvailableProperty().not()));
+
 		searchPane.configureExamSelection(section.responseType(), this::resolveWholeQuestion, this::unavailableReason,
 				checkedQuestions, this::updateSelectionSummary);
+
 		setResultConverter(buttonType -> {
 			if (buttonType == useCandidateButtonType) {
 				RandomExamSelectionPane.Preview preview = randomPane.preview();
-				if (randomTab.isSelected() && randomPane.candidateAvailableProperty().get() && preview != null) {
+
+				if (randomTab.isSelected() && randomPane.candidateAvailableProperty().get() && preview != null
+						&& isGeneratedCandidateAuthorised(preview)) {
 
 					// Preserve the generated outcome independently
 					// of the existing single-section return contract.
 					acceptedGenerated = new ExamSelectionOutcome.Generated(preview.request(), preview.result());
 				}
+
 				return null;
 			}
+
 			if (buttonType != addButtonType || randomTab.isSelected() || checkedQuestions.isEmpty()) {
 				return null;
 			}
+
 			try {
 				ContributorCorpusScope scope = requireScope();
 				if (checkedQuestions.values().stream().anyMatch(question -> !scope.includesAnswer(question))) {
@@ -346,8 +346,10 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 					return null;
 				}
 			}
+
 			return List.copyOf(checkedQuestions.values());
 		});
+
 		updateSelectionSummary();
 	}
 
@@ -355,14 +357,31 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 			CurriculumRepository curriculumRepository, QuestionRetrievalService retrievalService,
 			QuestionOutputApplicabilityRepository outputApplicabilityRepository) {
 
+		// Every generation obtains current authority and a fresh corpus,
+		// independently of the cached manual-selection corpus.
+		ContributorCorpusScope scope = requireScope();
+
+		List<Question> currentCorpus = scope.selectWholeOutputQuestions(allQuestionsSupplier.get());
+
 		// Generate against a separate empty draft. Questions already
 		// in the current editable draft remain available for a
 		// proposed complete replacement.
 		ExamBuilderDraft generationDraft = new ExamBuilderDraft(draft.getSubject());
-		var pool = RandomExamSelectionPool.load(request, generationDraft, getCorpus(), lockedQuestionIds,
+
+		var pool = RandomExamSelectionPool.load(request, generationDraft, currentCorpus, lockedQuestionIds,
 				curriculumRepository, retrievalService, outputApplicabilityRepository);
+
 		var result = RandomExamSelectionEngine.generate(request, pool);
+
 		RandomExamSelectionReport report = RandomExamSelectionReport.evaluate(request, result.selections(), pool);
+
+		// Generation may take time. Do not return a candidate generated
+		// under authority that has changed during the operation.
+		if (!scope.equals(requireScope())) {
+			throw new IllegalStateException(
+					"Examination authority changed during generation. Generate a new candidate.");
+		}
+
 		return new RandomExamSelectionPane.Preview(request, result, report);
 	}
 
@@ -375,6 +394,45 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 			corpus = List.copyOf(allQuestionsSupplier.get());
 		}
 		return corpus;
+	}
+
+	private boolean isGeneratedCandidateAuthorised(RandomExamSelectionPane.Preview preview) {
+		try {
+			ContributorCorpusScope scope = requireScope();
+
+			// Reject previously generated content that is no longer
+			// permitted, even when the dialog remains open.
+			for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
+				if (preview.result().questions(section).stream()
+						.anyMatch(question -> !scope.includesAnswer(question))) {
+					return false;
+				}
+			}
+
+			List<Question> currentCorpus = scope.selectWholeOutputQuestions(allQuestionsSupplier.get());
+
+			// Validate current Question membership, marks and eligibility
+			// using an independent draft. The real examination is unchanged.
+			ExamBuilderDraft validationDraft = new ExamBuilderDraft(draft.getSubject());
+
+			validationDraft.replaceWithGeneratedSelection(preview.result(), currentCorpus, lockedQuestionIds);
+
+			return scope.equals(requireScope());
+
+		} catch (RuntimeException failure) {
+
+			// Missing authority, unavailable Questions or changed multipart
+			// membership must prevent candidate acceptance.
+			return false;
+		}
+	}
+
+	private ContributorCorpusScope requireScope() {
+		ContributorCorpusScope scope = Objects.requireNonNull(scopeSupplier.get(), "output scope");
+		if (!scope.permitsOutput() || scope.subjectId() != draft.getSubject().getId()) {
+			throw new IllegalStateException("Examination selection is unavailable in the current context.");
+		}
+		return scope;
 	}
 
 	private List<Question> resolveWholeQuestion(Question question) {

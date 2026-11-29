@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.service.workpackage;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -63,6 +64,46 @@ public record ContributorCorpusScope(long subjectId, Context context, UUID assig
 						&& (!visibleExamIds.isEmpty() || !hiddenQuestionIds.isEmpty() || !hiddenAnswerIds.isEmpty()))) {
 			throw new IllegalArgumentException("Inconsistent contributor corpus scope");
 		}
+	}
+
+	/**
+	 * Selects Questions and their associated Answers that are permitted for
+	 * examination output, preserving complete multipart Question groups.
+	 *
+	 * <p>
+	 * If any constituent of a multipart Question is outside the permitted corpus,
+	 * the entire source Question is excluded.
+	 *
+	 * @param questions complete candidate corpus from persistence
+	 * @return immutable permitted Questions in their original input order
+	 * @throws NullPointerException  if the list or any Question is null
+	 * @throws IllegalStateException if the current context prohibits output
+	 */
+	public List<Question> selectWholeOutputQuestions(List<Question> questions) {
+		if (!permitsOutput()) {
+			throw new IllegalStateException("Examination output is unavailable in the current context.");
+		}
+
+		List<Question> snapshot = List.copyOf(questions);
+
+		record SourceGroup(long bookletId, long sourceId) {
+		}
+
+		Set<SourceGroup> excludedGroups = new HashSet<>();
+
+		// Identify prohibited multipart groups before removing individual
+		// Questions. Otherwise, filtering could silently split a Question.
+		for (Question question : snapshot) {
+			if (!includesAnswer(question) && question.getSourceQuestion() != null) {
+				excludedGroups
+						.add(new SourceGroup(question.getBooklet().getId(), question.getSourceQuestion().getId()));
+			}
+		}
+
+		return snapshot.stream().filter(this::includesAnswer)
+				.filter(question -> question.getSourceQuestion() == null || !excludedGroups
+						.contains(new SourceGroup(question.getBooklet().getId(), question.getSourceQuestion().getId())))
+				.toList();
 	}
 
 	/**

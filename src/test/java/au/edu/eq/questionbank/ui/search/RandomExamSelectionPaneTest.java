@@ -54,6 +54,7 @@ import au.edu.eq.questionbank.repository.curriculum.InMemoryCurriculumRepository
 import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft.Section;
 import au.edu.eq.questionbank.ui.model.ExamSelectionOutcome;
@@ -149,36 +150,54 @@ class RandomExamSelectionPaneTest {
 		CurriculumFixture fixture = curriculumFixture("Chemistry", 1, false);
 		Question question = mcq(1001, fixture.primary());
 		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
+
 		QuestionRetrievalRepository retrievalRepository = nodes -> nodes.contains(question.getClassification())
 				? List.of(new QuestionApplicabilityMatch(question, question.getClassification()))
 				: List.of();
+
 		QuestionRetrievalService retrieval = new QuestionRetrievalService(retrievalRepository,
 				new CurriculumSearchNodeExpansionService(fixture.repository()));
+
 		QuestionPreviewService preview = new QuestionPreviewService(new PdfStore(tempDirectory),
 				new QuestionExtractor());
+
 		PerformanceRecorder recorder = new PerformanceRecorder(false, tempDirectory.resolve("performance.csv"));
+
+		ContributorCorpusScope scope = new ContributorCorpusScope(fixture.subject().getId(),
+				ContributorCorpusScope.Context.COORDINATOR, null, Set.of(question.getExam().getId()));
+
 		AtomicReference<ExamQuestionSelectionDialog> holder = new AtomicReference<>();
 		AtomicReference<Optional<ExamSelectionOutcome>> returned = new AtomicReference<>();
+
 		robot.interact(() -> holder.set(new ExamQuestionSelectionDialog(stage, draft, Section.PAPER_ONE_WRITTEN,
 				fixture.repository(), retrieval, () -> List.of(question), preview,
-				new InMemoryQuestionOutputApplicabilityRepository(), recorder, 2026, Set.of())));
+				new InMemoryQuestionOutputApplicabilityRepository(), recorder, 2026, Set.of(), () -> scope)));
+
 		ExamQuestionSelectionDialog dialog = holder.get();
+
 		Platform.runLater(() -> returned.set(dialog.showSelection()));
+
 		try {
 			await(robot, dialog::isShowing);
+
 			TabPane modes = robot.lookup("#exam-question-selection-modes").queryAs(TabPane.class);
 			robot.interact(() -> modes.getSelectionModel().select(1));
+
 			Label status = robot.lookup("#random-exam-status").queryAs(Label.class);
 			await(robot, () -> status.getText().equals("Current curriculum loaded."));
+
 			ComboBox<?> composition = robot.lookup("#random-exam-composition").queryAs(ComboBox.class);
 			ComboBox<?> strategy = robot.lookup("#random-exam-strategy").queryAs(ComboBox.class);
 			TextField total = textField(robot, "#random-exam-total-marks");
 			TextField tolerance = textField(robot, "#random-exam-total-tolerance");
 			Label targetSummary = robot.lookup("#random-exam-target-summary").queryAs(Label.class);
 			Button generate = robot.lookup("#random-exam-generate").queryButton();
+
 			ButtonType useType = dialog.getDialogPane().getButtonTypes().stream()
 					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OTHER).findFirst().orElseThrow();
+
 			Button useCandidate = (Button) dialog.getDialogPane().lookupButton(useType);
+
 			robot.interact(() -> {
 				assertTrue(useCandidate.isDisabled());
 
@@ -186,15 +205,20 @@ class RandomExamSelectionPaneTest {
 				total.setText("110");
 				assertTrue(targetSummary.getText().contains("Paper 1: 55 marks (MCQ 20 + written 35)"));
 				assertTrue(targetSummary.getText().contains("Paper 2: 55 marks"));
+
 				composition.getSelectionModel().select(0);
 				strategy.getSelectionModel().select(2);
 				total.setText("1");
 				tolerance.setText("0");
+
 				assertTrue(useCandidate.isDisabled());
 				assertFalse(generate.isDisabled());
+
 				generate.fire();
 			});
+
 			await(robot, () -> status.getText().equals("Compliant candidate generated."));
+
 			robot.interact(() -> {
 				assertFalse(useCandidate.isDisabled());
 
@@ -207,18 +231,144 @@ class RandomExamSelectionPaneTest {
 				total.setText("1");
 				generate.fire();
 			});
+
 			await(robot, () -> status.getText().equals("Compliant candidate generated."));
+
 			robot.interact(useCandidate::fire);
 			await(robot, () -> returned.get() != null);
+
 			ExamSelectionOutcome outcome = returned.get().orElseThrow();
 			assertTrue(outcome instanceof ExamSelectionOutcome.Generated);
+
 			ExamSelectionOutcome.Generated generated = (ExamSelectionOutcome.Generated) outcome;
+
 			assertEquals(List.of(question), generated.result().questions(Section.MULTIPLE_CHOICE));
 			assertEquals(RandomExamSelectionRequest.Composition.MCQ_ONLY, generated.request().composition());
 			assertTrue(generated.result().compliant());
 
 			// Only the owning Exam Builder may publish the selection.
 			assertTrue(draft.isEmpty());
+
+		} finally {
+			robot.interact(() -> {
+				if (dialog.isShowing()) {
+					Button cancel = (Button) dialog.getDialogPane().lookupButton(ButtonType.CANCEL);
+					cancel.fire();
+				}
+			});
+		}
+	}
+
+	@Test
+	void authorityChangesPreventRegenerationAndCandidateAcceptance(FxRobot robot) throws TimeoutException {
+
+		CurriculumFixture fixture = curriculumFixture("Chemistry", 1, false);
+		Question question = mcq(1001, fixture.primary());
+		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
+
+		long subjectId = fixture.subject().getId();
+		Set<Long> visibleExams = Set.of(question.getExam().getId());
+
+		ContributorCorpusScope permitted = new ContributorCorpusScope(subjectId,
+				ContributorCorpusScope.Context.COORDINATOR, null, visibleExams);
+
+		AtomicReference<ContributorCorpusScope> currentScope = new AtomicReference<>(permitted);
+
+		QuestionRetrievalRepository retrievalRepository = nodes -> nodes.contains(question.getClassification())
+				? List.of(new QuestionApplicabilityMatch(question, question.getClassification()))
+				: List.of();
+
+		QuestionRetrievalService retrieval = new QuestionRetrievalService(retrievalRepository,
+				new CurriculumSearchNodeExpansionService(fixture.repository()));
+
+		QuestionPreviewService preview = new QuestionPreviewService(new PdfStore(tempDirectory),
+				new QuestionExtractor());
+
+		PerformanceRecorder recorder = new PerformanceRecorder(false, tempDirectory.resolve("performance.csv"));
+
+		AtomicReference<ExamQuestionSelectionDialog> holder = new AtomicReference<>();
+		AtomicReference<Optional<ExamSelectionOutcome>> returned = new AtomicReference<>();
+
+		robot.interact(() -> holder.set(new ExamQuestionSelectionDialog(stage, draft, Section.PAPER_ONE_WRITTEN,
+				fixture.repository(), retrieval, () -> List.of(question), preview,
+				new InMemoryQuestionOutputApplicabilityRepository(), recorder, 2026, Set.of(), currentScope::get)));
+
+		ExamQuestionSelectionDialog dialog = holder.get();
+
+		Platform.runLater(() -> returned.set(dialog.showSelection()));
+
+		try {
+			await(robot, dialog::isShowing);
+
+			TabPane modes = robot.lookup("#exam-question-selection-modes").queryAs(TabPane.class);
+			robot.interact(() -> modes.getSelectionModel().select(1));
+
+			Label status = robot.lookup("#random-exam-status").queryAs(Label.class);
+
+			await(robot, () -> status.getText().equals("Current curriculum loaded."));
+
+			ComboBox<?> composition = robot.lookup("#random-exam-composition").queryAs(ComboBox.class);
+			ComboBox<?> strategy = robot.lookup("#random-exam-strategy").queryAs(ComboBox.class);
+
+			TextField total = textField(robot, "#random-exam-total-marks");
+			TextField tolerance = textField(robot, "#random-exam-total-tolerance");
+			TextArea results = robot.lookup("#random-exam-results").queryAs(TextArea.class);
+
+			Button generate = robot.lookup("#random-exam-generate").queryButton();
+
+			Button useCandidate = robot.lookup("#random-exam-use-candidate").queryButton();
+
+			robot.interact(() -> {
+				composition.getSelectionModel().select(0);
+				strategy.getSelectionModel().select(2);
+				total.setText("1");
+				tolerance.setText("0");
+				generate.fire();
+			});
+
+			await(robot, () -> status.getText().equals("Compliant candidate generated."));
+
+			robot.interact(() -> {
+				assertFalse(useCandidate.isDisabled());
+				assertTrue(draft.isEmpty());
+			});
+
+			// Revoke output authority while the selector remains open.
+			currentScope.set(new ContributorCorpusScope(subjectId, ContributorCorpusScope.Context.ASSIGNMENT_ONLY, null,
+					Set.of()));
+
+			robot.interact(generate::fire);
+
+			await(robot, () -> status.getText().startsWith("Operation failed:"));
+
+			robot.interact(() -> {
+				assertTrue(results.getText().isEmpty());
+				assertTrue(useCandidate.isDisabled());
+				assertTrue(draft.isEmpty());
+			});
+
+			// Restoring authority permits a fresh generation.
+			currentScope.set(permitted);
+
+			robot.interact(generate::fire);
+
+			await(robot, () -> status.getText().equals("Compliant candidate generated."));
+
+			robot.interact(() -> assertFalse(useCandidate.isDisabled()));
+
+			// The context still permits output, but the selected Answer
+			// has become prohibited since candidate generation.
+			currentScope.set(new ContributorCorpusScope(subjectId, ContributorCorpusScope.Context.HOD, null,
+					visibleExams, Set.of(), Set.of(question.getAnswer().getId())));
+
+			robot.interact(useCandidate::fire);
+
+			await(robot, () -> returned.get() != null);
+
+			assertTrue(returned.get().isEmpty());
+			assertTrue(draft.isEmpty());
+			assertFalse(draft.isFinalised());
+
 		} finally {
 			robot.interact(() -> {
 				if (dialog.isShowing()) {
@@ -316,46 +466,72 @@ class RandomExamSelectionPaneTest {
 	@Test
 	void selectorGeneratesWholeExaminationWithoutChangingDraft(FxRobot robot) throws TimeoutException {
 		CurriculumFixture fixture = curriculumFixture("Chemistry", 3, true);
+
 		Question available = mcq(1001, fixture.primary());
 		Question locked = mcq(1002, fixture.primary());
 		Question retained = mcq(1003, fixture.secondary());
+
 		List<Question> corpus = List.of(available, locked, retained);
+
 		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
 		assertTrue(draft.add(Section.MULTIPLE_CHOICE, retained));
+
 		var originalIdentity = draft.getExaminationId();
+
 		QuestionRetrievalRepository retrievalRepository = nodes -> corpus.stream()
 				.filter(question -> nodes.contains(question.getClassification()))
 				.map(question -> new QuestionApplicabilityMatch(question, question.getClassification())).toList();
+
 		QuestionRetrievalService retrieval = new QuestionRetrievalService(retrievalRepository,
 				new CurriculumSearchNodeExpansionService(fixture.repository()));
+
 		QuestionPreviewService preview = new QuestionPreviewService(new PdfStore(tempDirectory),
 				new QuestionExtractor());
+
 		PerformanceRecorder recorder = new PerformanceRecorder(false, tempDirectory.resolve("performance.csv"));
+
+		ContributorCorpusScope scope = new ContributorCorpusScope(fixture.subject().getId(),
+				ContributorCorpusScope.Context.COORDINATOR, null, Set.of(available.getExam().getId()));
+
 		AtomicReference<ExamQuestionSelectionDialog> holder = new AtomicReference<>();
+
 		robot.interact(() -> {
 			ExamQuestionSelectionDialog dialog = new ExamQuestionSelectionDialog(stage, draft,
 					Section.PAPER_ONE_WRITTEN, fixture.repository(), retrieval, () -> corpus, preview,
-					new InMemoryQuestionOutputApplicabilityRepository(), recorder, 2026, Set.of(locked.getId()));
+					new InMemoryQuestionOutputApplicabilityRepository(), recorder, 2026, Set.of(locked.getId()),
+					() -> scope);
+
 			holder.set(dialog);
 			dialog.show();
 		});
+
 		ExamQuestionSelectionDialog dialog = holder.get();
+
 		try {
 			TabPane modes = robot.lookup("#exam-question-selection-modes").queryAs(TabPane.class);
+
 			ButtonType addType = dialog.getDialogPane().getButtonTypes().stream()
 					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OK_DONE).findFirst().orElseThrow();
+
 			Button add = (Button) dialog.getDialogPane().lookupButton(addType);
+
 			CheckBox availableOnly = robot.lookup("#exam-question-available-only").queryAs(CheckBox.class);
+
 			robot.interact(() -> {
 				assertEquals(0, modes.getSelectionModel().getSelectedIndex());
 				availableOnly.fire();
 				modes.getSelectionModel().select(1);
 			});
+
 			Label status = robot.lookup("#random-exam-status").queryAs(Label.class);
+
 			await(robot, () -> status.getText().equals("Current curriculum loaded."));
+
 			ComboBox<?> composition = robot.lookup("#random-exam-composition").queryAs(ComboBox.class);
 			ComboBox<?> strategy = robot.lookup("#random-exam-strategy").queryAs(ComboBox.class);
+
 			CheckBox unitFour = robot.lookup("#random-exam-unit-4").queryAs(CheckBox.class);
+
 			TextField unitThreePercent = textField(robot, "#random-exam-unit-percent-3");
 			TextField unitFourPercent = textField(robot, "#random-exam-unit-percent-4");
 			TextField firstTopic = textField(robot, "#random-exam-topic-percent-201");
@@ -365,9 +541,11 @@ class RandomExamSelectionPaneTest {
 			TextField mcqMarks = textField(robot, "#random-exam-mcq-marks");
 			TextField paperTwoPercent = textField(robot, "#random-exam-p2-percent");
 			TextField tolerance = textField(robot, "#random-exam-total-tolerance");
+
 			Label validation = robot.lookup("#random-exam-validation").queryAs(Label.class);
 			Button generate = robot.lookup("#random-exam-generate").queryButton();
 			TextArea results = robot.lookup("#random-exam-results").queryAs(TextArea.class);
+
 			robot.interact(() -> {
 				assertEquals(3, composition.getItems().size());
 				assertEquals(3, strategy.getItems().size());
@@ -387,6 +565,7 @@ class RandomExamSelectionPaneTest {
 				unitFour.fire();
 				total.setText("1");
 				tolerance.setText("0");
+
 				assertEquals("1", mcqMarks.getText());
 				assertTrue(mcqMarks.isDisabled());
 				assertTrue(paperTwoPercent.isDisabled());
@@ -397,15 +576,21 @@ class RandomExamSelectionPaneTest {
 				firstTopic.setText("100");
 				assertTrue(generate.isDisabled());
 				assertNotEquals("Configuration valid.", validation.getText());
+
 				secondTopic.setText("0");
 				thirdTopic.setText("0");
+
 				assertEquals("Configuration valid.", validation.getText());
 				assertFalse(generate.isDisabled());
+
 				generate.fire();
 			});
+
 			await(robot, () -> status.getText().equals("Compliant candidate generated."));
+
 			robot.interact(() -> {
 				String report = results.getText();
+
 				assertTrue(report.contains("All mandatory examination constraints " + "are satisfied."));
 				assertTrue(report.contains("CURRICULUM DISTRIBUTION"));
 				assertTrue(report.contains("OPTIONAL BALANCING"));
@@ -417,6 +602,7 @@ class RandomExamSelectionPaneTest {
 				// The existing draft selection belongs to the
 				// excluded Unit 4 and is not part of this candidate.
 				assertFalse(report.contains("Question ID " + retained.getId() + ","));
+
 				assertTrue(add.isDisabled());
 				assertEquals(originalIdentity, draft.getExaminationId());
 				assertEquals(List.of(retained), draft.getQuestions(Section.MULTIPLE_CHOICE));
@@ -432,12 +618,14 @@ class RandomExamSelectionPaneTest {
 				modes.getSelectionModel().selectFirst();
 				assertTrue(availableOnly.isSelected());
 			});
+
 		} finally {
 			robot.interact(() -> {
 				Button close = (Button) dialog.getDialogPane().lookupButton(ButtonType.CANCEL);
 				close.fire();
 			});
 		}
+
 		assertEquals(originalIdentity, draft.getExaminationId());
 		assertEquals(List.of(retained), draft.getQuestions(Section.MULTIPLE_CHOICE));
 		assertNull(dialog.getResult());

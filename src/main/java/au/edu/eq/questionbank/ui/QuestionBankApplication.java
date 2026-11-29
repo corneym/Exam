@@ -6270,6 +6270,7 @@ public class QuestionBankApplication extends Application {
 							+ "and complete any active collection or import operation.");
 			return;
 		}
+
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
 		boolean locallyAuthoritative;
 		try {
@@ -6280,6 +6281,7 @@ public class QuestionBankApplication extends Application {
 					failure.getMessage());
 			return;
 		}
+
 		CurriculumRepository curriculumRepository = new SqliteCurriculumRepository(database);
 		SqliteQuestionRepository questionRepository = new SqliteQuestionRepository(database, performanceRecorder);
 		QuestionRetrievalService retrievalService = new QuestionRetrievalService(questionRepository,
@@ -6288,23 +6290,27 @@ public class QuestionBankApplication extends Application {
 		QuestionPreviewService previewService = new QuestionPreviewService(pdfStore, questionExtractor);
 		SqliteQuestionOutputApplicabilityRepository outputApplicabilityRepository = new SqliteQuestionOutputApplicabilityRepository(
 				database);
+
 		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
 		SqliteMockExamStore mockExamStore = new SqliteMockExamStore(database);
 		var outputScope = outputScopeLookup(config);
 
-		// Both manual and random selection must use the current
-		// authorised Question and Answer corpus.
+		// Resolve authority afresh for each corpus request and exclude
+		// entire multipart Questions containing prohibited constituents.
 		Supplier<List<Question>> outputQuestions = () -> {
 			ContributorCorpusScope scope = outputScope.apply(subject);
-			return scope.selectQuestions(questionRepository.findAll()).stream().filter(scope::includesAnswer).toList();
+			return scope.selectWholeOutputQuestions(questionRepository.findAll());
 		};
+
 		ExamBuilderDialog.CompleteQuestionSelector completeSelector = (owner, section, cohortYear,
 				lockedQuestionIds) -> {
 			outputScope.apply(subject);
+
 			ExamQuestionSelectionDialog selection = new ExamQuestionSelectionDialog(owner, draft, section,
 					curriculumRepository, retrievalService, outputQuestions, previewService,
 					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds,
 					() -> outputScope.apply(subject));
+
 			return selection.showSelection();
 		};
 
@@ -6314,9 +6320,11 @@ public class QuestionBankApplication extends Application {
 				lockedQuestionIds) -> completeSelector.select(owner, section, cohortYear, lockedQuestionIds)
 						.filter(ExamSelectionOutcome.Manual.class::isInstance)
 						.map(ExamSelectionOutcome.Manual.class::cast).map(ExamSelectionOutcome.Manual::questions);
+
 		ExamBuilderDialog dialog = new ExamBuilderDialog(primaryStage, draft,
 				(owner, section) -> annualSelector.select(owner, section, mockExamStore.currentYear(), Set.of()),
 				outputQuestions);
+
 		dialog.configureOutputAuthority(() -> {
 			ContributorCorpusScope scope = outputScope.apply(subject);
 			for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
@@ -6325,11 +6333,15 @@ public class QuestionBankApplication extends Application {
 				}
 			}
 		});
+
 		PrintableAssessmentWriter assessmentWriter = new PrintableAssessmentWriter(pdfStore, database,
 				() -> outputScope.apply(subject));
+
 		dialog.configureGeneration((settings, plan, destination) -> assessmentWriter.generate(settings, plan,
 				PrintableExamFonts.windowsFontDirectory(), destination), config.dataRoot());
+
 		SqlitePortableIdentityRepository identities = new SqlitePortableIdentityRepository(database);
+
 		dialog.configureDraftFiles(new ExamBuilderDraftFile(identities, questionRepository, mockExamStore));
 		dialog.configureManagedExams(mockExamStore, locallyAuthoritative, annualSelector);
 		dialog.configureCompleteQuestionSelector(completeSelector);
