@@ -130,14 +130,17 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 			requireUnchanged(connection, baseline, entities, retiredEntities);
 		}
 		if (independentExam) {
+			if (!retiredEntities.isEmpty()) {
+				throw new IllegalStateException("Shared authoritative baseline contains an unexpected retirement");
+			}
 
-			// Independent Exam authority owns the complete shared graph. Retain it
-			// physically and let the logical corpus policy hide assignment-origin
-			// additions using detached return provenance after session release. The
-			// unchanged-removal check above remains mandatory.
-			String hash = planHash(session, List.of(), List.of(), List.of());
+			// Baseline membership is exact ownership evidence. Preserve the shared
+			// authoritative graph and dispose only locally captured additions.
+			List<Entity> additions = entities.stream().filter(entity -> !entity.reattachable()).toList();
+			List<Asset> assets = managedAssets(connection, additions, List.of(), session.baselineAssets());
+			String hash = planHash(session, additions, List.of(), assets);
 			return new Plan(session.assignmentId(), reason, session.returnPackageId(), session.assignmentPackageId(),
-					session.assignmentArchiveSha256(), hash, List.of(), List.of(), List.of());
+					session.assignmentArchiveSha256(), hash, additions, List.of(), assets);
 		}
 		List<Asset> assets = managedAssets(connection, entities, retiredEntities, session.baselineAssets());
 		String hash = planHash(session, entities, retiredEntities, assets);

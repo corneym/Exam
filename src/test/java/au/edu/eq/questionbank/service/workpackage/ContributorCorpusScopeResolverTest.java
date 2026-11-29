@@ -224,7 +224,7 @@ class ContributorCorpusScopeResolverTest {
 	}
 
 	@Test
-	void submittedSharedExamRetainsGraphButHidesContributorOnlyQuestionAndAnswer() throws Exception {
+	void submittedSharedExamDisposesContributorOnlyQuestionAndAnswerButPreservesBaseline() throws Exception {
 		execute("""
 				INSERT INTO questions (booklet_id, classification_node_id, question_code, question_text,
 				    marks, shared_context_capture_required, response_type)
@@ -244,20 +244,21 @@ class ContributorCorpusScopeResolverTest {
 		markSubmitted();
 		var release = new ContributorAssignmentCorpusDisposalService(database, new ManagedDataLayout(config.dataRoot()))
 				.releaseSubmitted(assignment.assignmentId());
-		assertEquals(0, release.entityCount());
+		assertEquals(2, release.entityCount());
 		assertTrue(sessions.findAll().isEmpty());
 		assertEquals(1, new SqliteExamWriter(database).findExamsForSubject(subject).size());
 		assertTrue(Files.exists(config.dataRoot().resolve(WorkAssignmentArchiveFixture.QUESTION_PATH)));
 		var retainedQuestions = new SqliteQuestionRepository(database).findAll();
-		assertEquals(2, retainedQuestions.size());
+		assertEquals(1, retainedQuestions.size());
 		var ordinary = resolver.resolve(subject);
 		assertEquals(Context.HOD, ordinary.context());
 		assertEquals(List.of("1"), ordinary.selectQuestions(retainedQuestions).stream()
 				.map(question -> question.getQuestionCode()).toList());
-		var baseline = retainedQuestions.stream().filter(question -> question.getQuestionCode().equals("1")).findFirst()
-				.orElseThrow();
-		assertTrue(baseline.hasAnswer());
-		assertFalse(ordinary.includesAnswer(baseline));
+		var baseline = retainedQuestions.getFirst();
+		assertFalse(baseline.hasAnswer());
+		assertTrue(ordinary.includesAnswer(baseline));
+		assertTrue(ordinary.hiddenQuestionIds().isEmpty());
+		assertTrue(ordinary.hiddenAnswerIds().isEmpty());
 	}
 
 	@Test

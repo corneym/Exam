@@ -27,6 +27,10 @@ import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
+import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
+import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger.PackageEntry;
+import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger.PackageOutcome;
 import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentArchiveStager.StagedAssignment;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentAssetExtractor.Extraction;
@@ -59,6 +63,7 @@ class SubjectImportGraphWriterAssignmentTest {
 			new SubjectImportGraphWriter(fixture.contributorDb()).installAssignment(connection, fixture.extraction());
 			connection.commit();
 		}
+		markImportedAuthority(fixture);
 		try (Connection connection = fixture.contributorDb().openConnection();
 				Statement statement = connection.createStatement()) {
 			statement.execute("""
@@ -107,6 +112,7 @@ class SubjectImportGraphWriterAssignmentTest {
 					fixture.extraction());
 			connection.commit();
 		}
+		markImportedAuthority(fixture);
 		try (Connection connection = fixture.contributorDb().openConnection()) {
 			connection.setAutoCommit(false);
 			second = new SubjectImportGraphWriter(fixture.contributorDb()).installAssignment(connection,
@@ -280,6 +286,22 @@ class SubjectImportGraphWriterAssignmentTest {
 		StagedAssignment staged = stager.stage(archive);
 		Extraction extraction = new WorkAssignmentAssetExtractor(contributor).extract(staged);
 		return new Fixture(sourceDb, contributorDb, contributor, staged, extraction);
+	}
+
+	private void markImportedAuthority(Fixture fixture) throws SQLException {
+		ExamWorkManifest manifest = fixture.staged().inspection().manifest();
+		long subjectId = new SqlitePortableIdentityRepository(fixture.contributorDb())
+				.findByPortableId(EntityType.SUBJECT, manifest.subjectId()).orElseThrow().localId();
+		PackageEntry imported = new PackageEntry(UUID.randomUUID(), "a".repeat(64), manifest.originInstallationId(),
+				manifest.subjectId(), "b".repeat(64), "c".repeat(64), PackageOutcome.APPLIED,
+				directory.resolve("verified-import-backup.zip").toString(), "Approved imported Subject authority");
+		try (Connection connection = fixture.contributorDb().openConnection()) {
+			connection.setAutoCommit(false);
+			new SqliteSubjectImportLedger(fixture.contributorDb()).recordPackage(connection, imported);
+			new SqliteImportedSubjectAuthorityRepository(fixture.contributorDb()).recordImported(connection, subjectId,
+					imported.packageId());
+			connection.commit();
+		}
 	}
 
 	private record Fixture(SqliteDatabase sourceDb, SqliteDatabase contributorDb, ApplicationConfig contributor,

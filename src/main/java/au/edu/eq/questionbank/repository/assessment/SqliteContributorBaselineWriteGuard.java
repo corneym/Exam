@@ -317,8 +317,7 @@ public final class SqliteContributorBaselineWriteGuard {
 				""", scope.subjectId())) {
 			throw new IllegalStateException("This Subject is an imported read-only snapshot.");
 		}
-		var boundary = ContributorCorpusScopeResolver.findFirstAssignmentInstallation(connection, scope.examId());
-		if (boundary.isEmpty()) {
+		if (!ContributorCorpusScopeResolver.hasAssignmentEvidence(connection, scope.examId())) {
 
 			// An installed session for another Exam in the Subject does not acquire
 			// ownership of this independently local record.
@@ -329,13 +328,12 @@ public final class SqliteContributorBaselineWriteGuard {
 			throw new IllegalStateException("This record belongs to an inactive contributor assignment.");
 		}
 		Long questionId = scope.questionId();
-		if (questionId != null && !ContributorCorpusScopeResolver.hasIndependentRecordAuthority(connection,
-				EntityType.QUESTION, questionId.longValue(), boundary.orElseThrow())) {
+		if (questionId != null && ContributorCorpusScopeResolver.isContributorAddition(connection, EntityType.QUESTION,
+				questionId.longValue(), scope.examId())) {
 			throw new IllegalStateException("This Question belongs to an inactive contributor assignment.");
 		}
-		if (scope.type() == EntityType.ANSWER
-				&& !ContributorCorpusScopeResolver.hasIndependentRecordAuthority(connection, EntityType.ANSWER,
-						scope.localId(), boundary.orElseThrow())) {
+		if (scope.type() == EntityType.ANSWER && ContributorCorpusScopeResolver.isContributorAddition(connection,
+				EntityType.ANSWER, scope.localId(), scope.examId())) {
 			throw new IllegalStateException("This Answer belongs to an inactive contributor assignment.");
 		}
 		return null;

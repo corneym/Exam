@@ -173,6 +173,7 @@ public final class ExamAssetsPane extends VBox {
 	private final Button returnToCorpusDashboardButton = new Button("Return to Corpus Dashboard");
 	private Long assignedInspectionExamId;
 	private Set<Long> visibleExamIds;
+	private ExamVisibilityResolver visibleExamResolver;
 	private Set<Long> coordinatorLockedExamIds = Set.of();
 	private boolean subjectStructureReadOnly;
 
@@ -551,6 +552,16 @@ public final class ExamAssetsPane extends VBox {
 	}
 
 	/**
+	 * Supplies fresh corpus visibility for direct Exam correction operations.
+	 *
+	 * @param resolver persistence-backed authority resolver, or {@code null} to use
+	 *                 the latest configured snapshot
+	 */
+	public void setVisibleExamResolver(ExamVisibilityResolver resolver) {
+		visibleExamResolver = resolver;
+	}
+
+	/**
 	 * Opens Exam/Assets on one persisted Exam and optionally selects one of its
 	 * Question booklets.
 	 *
@@ -572,6 +583,13 @@ public final class ExamAssetsPane extends VBox {
 		}
 		if (bookletId != null && bookletId.longValue() <= 0) {
 			throw new IllegalArgumentException("bookletId must be positive when supplied");
+		}
+		if (visibleExamResolver != null) {
+			Set<Long> resolved = Set.copyOf(visibleExamResolver.resolve(subject));
+			if (resolved.stream().anyMatch(id -> id == null || id < 1)) {
+				throw new IllegalArgumentException("Visible Exam IDs must be positive");
+			}
+			visibleExamIds = resolved;
 		}
 		if (visibleExamIds != null && !visibleExamIds.contains(examId)) {
 			throw new IllegalArgumentException("Exam is outside the current corpus authority");
@@ -615,6 +633,20 @@ public final class ExamAssetsPane extends VBox {
 			throw new IllegalStateException("A new Exam cannot be started while structural work is pending.");
 		}
 		legacyImportCheckBox.setSelected(false);
+	}
+
+	/** Resolves exact visible Exam identities for one current Subject operation. */
+	@FunctionalInterface
+	public interface ExamVisibilityResolver {
+
+		/**
+		 * Resolves a fresh corpus visibility snapshot.
+		 *
+		 * @param subject current Working Subject
+		 * @return exact visible local Exam identities
+		 * @throws SQLException if authority cannot be resolved
+		 */
+		Set<Long> resolve(Subject subject) throws SQLException;
 	}
 
 	/**

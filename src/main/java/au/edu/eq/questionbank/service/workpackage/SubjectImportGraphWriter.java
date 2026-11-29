@@ -476,6 +476,7 @@ public final class SubjectImportGraphWriter {
 				|| !verified.manifest().equals(extraction.staged().inspection().manifest())) {
 			throw new IOException("Assignment archive changed after private staging");
 		}
+		new WorkAssignmentInstallationAuthority(database).requireInstallable(connection, verified.manifest());
 		StagedPackage staged = assignmentStaging(verified, extraction);
 		DecodedPackage decoded = new DecodedPackage(verified.manifest(), verified.records(), verified.assets());
 		Map<EntityType, List<ExchangeRecord>> ordered = new EnumMap<>(EntityType.class);

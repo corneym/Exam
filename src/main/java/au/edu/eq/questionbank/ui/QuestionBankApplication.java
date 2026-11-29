@@ -1723,6 +1723,8 @@ public class QuestionBankApplication extends Application {
 		// Structural authority is established before the workspace
 		// is populated from persistence.
 		examAssetsPane.setStructureAuthority(subjectReadOnly, lockedExamIds, assignedExamId, scope.visibleExamIds());
+		examAssetsPane.setVisibleExamResolver(
+				subject -> new ContributorCorpusScopeResolver(database).resolve(subject).visibleExamIds());
 	}
 
 	private void configurePdfWorkspace() {
