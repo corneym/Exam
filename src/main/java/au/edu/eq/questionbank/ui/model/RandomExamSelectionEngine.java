@@ -62,22 +62,21 @@ public final class RandomExamSelectionEngine {
 	}
 
 	/**
-	 * Generates an examination using an explicit search budget.
+	 * Generates an examination using an explicit bounded search budget.
 	 *
 	 * <p>
-	 * Fully random selection stops at the first compliant examination. Balanced
-	 * selection continues searching to improve optional curriculum preferences
-	 * without sacrificing mandatory examination compliance.
+	 * Fully random selection stops at the first compliant candidate. Balanced
+	 * strategies continue improving optional curriculum coverage until an ideal
+	 * balance is found or the search budget is exhausted.
 	 *
 	 * @param request    validated examination configuration
 	 * @param candidates eligible whole-Question candidates
-	 * @param restarts   positive number of independent attempts
-	 * @param iterations positive number of iterations per attempt
-	 * @return best selection discovered during the search
-	 * @throws NullPointerException     if a required argument is null
-	 * @throws IllegalArgumentException if the search budget or candidate pool is
-	 *                                  invalid
-	 * @throws CancellationException    if the search thread is interrupted
+	 * @param restarts   positive number of independent search attempts
+	 * @param iterations positive improvement iterations per attempt
+	 * @return best selection discovered by the bounded search
+	 * @throws NullPointerException     if an argument is null
+	 * @throws IllegalArgumentException if the budget or pool is invalid
+	 * @throws CancellationException    if the search is interrupted
 	 */
 	public static SearchResult generate(RandomExamSelectionRequest request, List<WholeQuestionCandidate> candidates,
 			int restarts, int iterations) {
@@ -87,10 +86,9 @@ public final class RandomExamSelectionEngine {
 		}
 		checkCancelled();
 		List<WholeQuestionCandidate> pool = preparePool(request, candidates);
-		RandomExamSelectionBalance balance = new RandomExamSelectionBalance(request.strategy(), pool);
 		Random random = new Random(request.randomSeed());
 		int[] bestAssignments = new int[pool.size()];
-		Score bestScore = evaluate(request, pool, bestAssignments, balance);
+		Score bestScore = evaluate(request, pool, bestAssignments);
 		if (pool.isEmpty()) {
 			return createResult(pool, bestAssignments, bestScore, 0);
 		}
@@ -98,7 +96,7 @@ public final class RandomExamSelectionEngine {
 		for (int restart = 0; restart < restarts; restart++) {
 			checkCancelled();
 			int[] assignments = initialise(request, pool, random);
-			Score currentScore = evaluate(request, pool, assignments, balance);
+			Score currentScore = evaluate(request, pool, assignments);
 			evaluatedCandidates++;
 			if (isBetter(currentScore, bestScore)) {
 				bestAssignments = assignments.clone();
@@ -111,7 +109,7 @@ public final class RandomExamSelectionEngine {
 				checkCancelled();
 				int[] proposed = assignments.clone();
 				mutate(request, pool, proposed, random);
-				Score proposedScore = evaluate(request, pool, proposed, balance);
+				Score proposedScore = evaluate(request, pool, proposed);
 				evaluatedCandidates++;
 				if (isBetter(proposedScore, bestScore)) {
 					bestAssignments = proposed.clone();
@@ -121,13 +119,12 @@ public final class RandomExamSelectionEngine {
 					break;
 				}
 
-				// Retain improvements, but occasionally accept a
-				// worse intermediate selection to escape local minima.
+				// Simulated annealing permits occasional worsening
+				// moves without weakening hard examination compliance.
 				double progress = (double) iteration / iterations;
 				double temperature = Math.max(0.01, 4.0 * (1.0 - progress));
 				double deterioration = proposedScore.penalty() - currentScore.penalty();
-				boolean accept = isBetter(proposedScore, currentScore) || deterioration <= 0
-						|| random.nextDouble() < Math.exp(-deterioration / temperature);
+				boolean accept = deterioration <= 0 || random.nextDouble() < Math.exp(-deterioration / temperature);
 				if (accept) {
 					assignments = proposed;
 					currentScore = proposedScore;
@@ -162,85 +159,24 @@ public final class RandomExamSelectionEngine {
 	}
 
 	private static Score evaluate(RandomExamSelectionRequest request, List<WholeQuestionCandidate> pool,
-			int[] assignments, RandomExamSelectionBalance balance) {
-		int mcqMarks = 0;
-		int paperOneMarks = 0;
-		int paperTwoMarks = 0;
-		Map<Long, Double> unitMarks = new HashMap<>();
-		Map<Long, Double> topicMarks = new HashMap<>();
+			int[] assignments) {
+		Map<Section, List<WholeQuestionCandidate>> selections = new EnumMap<>(Section.class);
+		for (Section section : Section.values()) {
+			selections.put(section, new ArrayList<>());
+		}
 		for (int index = 0; index < assignments.length; index++) {
 			int assignment = assignments[index];
 			if (assignment == UNSELECTED) {
 				continue;
 			}
-			WholeQuestionCandidate candidate = pool.get(index);
-			switch (assignment) {
-			case MCQ -> mcqMarks += candidate.marks();
-			case PAPER_ONE -> paperOneMarks += candidate.marks();
-			case PAPER_TWO -> paperTwoMarks += candidate.marks();
-			default -> throw new IllegalStateException("Unknown section assignment.");
-			}
-			for (MarkAttribution attribution : candidate.attribution()) {
-				unitMarks.merge(attribution.unitId(), attribution.marks(), Double::sum);
-				topicMarks.merge(attribution.topicId(), attribution.marks(), Double::sum);
-			}
-		}
-		int totalMarks = mcqMarks + paperOneMarks + paperTwoMarks;
-		double mcqDeviation = Math.abs(mcqMarks - request.mcqMarks());
-		double totalDeviation = Math.abs(totalMarks - request.totalMarks());
-		double totalExcess = Math.max(0, totalDeviation - request.totalMarksTolerance());
-		int paperOneTarget = request.targetMarks(Section.PAPER_ONE_WRITTEN);
-		int paperTwoTarget = request.targetMarks(Section.PAPER_TWO_WRITTEN);
-		double paperOneDeviation = Math.abs(paperOneMarks - paperOneTarget);
-		double paperTwoDeviation = Math.abs(paperTwoMarks - paperTwoTarget);
-		double paperOneExcess = Math.max(0, paperOneDeviation - request.totalMarksTolerance());
-		double paperTwoExcess = Math.max(0, paperTwoDeviation - request.totalMarksTolerance());
-		double missingSections = 0;
-		if (paperOneTarget > 0 && paperOneMarks == 0) {
-			missingSections++;
-		}
-		if (paperTwoTarget > 0 && paperTwoMarks == 0) {
-			missingSections++;
-		}
-		boolean compliant = totalMarks > 0 && mcqDeviation == 0 && totalExcess == 0 && paperOneExcess == 0
-				&& paperTwoExcess == 0 && missingSections == 0;
-
-		// Retain the mandatory mark and distribution objective
-		// established by the constrained selection algorithm.
-		double constraintPenalty = 25.0 * mcqDeviation + 15.0 * totalExcess + 8.0 * paperOneExcess
-				+ 8.0 * paperTwoExcess + 25.0 * missingSections + 0.1 * totalDeviation + 0.05 * paperOneDeviation
-				+ 0.05 * paperTwoDeviation;
-		for (RandomExamSelectionRequest.UnitAllocation allocation : request.units()) {
-			double actualUnitMarks = unitMarks.getOrDefault(allocation.unitId(), 0.0);
-			double actualUnitPercent = totalMarks == 0 ? 0.0 : 100.0 * actualUnitMarks / totalMarks;
-			double unitDeviation = Math.abs(actualUnitPercent - allocation.percentage());
-			double unitExcess = Math.max(0.0, unitDeviation - request.unitTolerance());
-			if (unitExcess > EPSILON) {
-				compliant = false;
-			}
-			constraintPenalty += 4.0 * unitExcess + 0.02 * unitDeviation;
-			double totalTopicPenalty = 0;
-			for (var topic : allocation.topicPercentages().entrySet()) {
-				double actualTopicMarks = topicMarks.getOrDefault(topic.getKey(), 0.0);
-				double actualTopicPercent = actualUnitMarks <= EPSILON ? 0.0
-						: 100.0 * actualTopicMarks / actualUnitMarks;
-				double topicDeviation = Math.abs(actualTopicPercent - topic.getValue());
-				double topicExcess = Math.max(0.0, topicDeviation - request.topicTolerance());
-				if (topicExcess > EPSILON) {
-					compliant = false;
-				}
-				totalTopicPenalty += 3.0 * topicExcess + 0.02 * topicDeviation;
-			}
-
-			// Prevent a Unit with many Topics from dominating
-			// the objective solely because of its Topic count.
-			constraintPenalty += totalTopicPenalty / allocation.topicPercentages().size();
+			Section section = sectionFor(assignment);
+			selections.get(section).add(pool.get(index));
 		}
 
-		// Optional curriculum preferences influence the search
-		// but must never change the compliance flag.
-		double balancingPenalty = balance.penalty(pool, assignments);
-		return new Score(compliant, constraintPenalty, balancingPenalty);
+		// Use the reporting model as the single authority for
+		// mandatory compliance while retaining separate scoring objectives.
+		RandomExamSelectionReport report = RandomExamSelectionReport.evaluate(request, selections, pool);
+		return new Score(report.compliant(), report.mandatoryPenalty(), report.optionalPenalty());
 	}
 
 	private static int[] initialise(RandomExamSelectionRequest request, List<WholeQuestionCandidate> pool,
@@ -411,16 +347,9 @@ public final class RandomExamSelectionEngine {
 			return false;
 		}
 
-		// Fully random selection retains first-compliant
-		// termination rather than favouring a particular
-		// lower-level curriculum distribution.
-		if (request.strategy() == RandomExamSelectionRequest.SelectionStrategy.FULLY_RANDOM) {
-			return true;
-		}
-
-		// A balanced examination is optimal when it has no
-		// remaining lower-level distribution penalty.
-		return score.balancingPenalty() <= EPSILON;
+		// Fully random selection accepts the first compliant
+		// candidate. Balanced selection pursues its soft goal.
+		return request.strategy() == RandomExamSelectionRequest.SelectionStrategy.FULLY_RANDOM || score.idealBalance();
 	}
 
 	/**
@@ -529,11 +458,16 @@ public final class RandomExamSelectionEngine {
 
 	private record Score(boolean compliant, double constraintPenalty, double balancingPenalty) {
 
-		private double penalty() {
+		double idealBalanceThreshold() {
+			return EPSILON;
+		}
 
-			// Weight lower-level preferences sufficiently to guide
-			// random improvement without overwhelming constraints.
-			return constraintPenalty + 10.0 * balancingPenalty;
+		boolean idealBalance() {
+			return balancingPenalty <= idealBalanceThreshold();
+		}
+
+		double penalty() {
+			return constraintPenalty + balancingPenalty;
 		}
 	}
 }
