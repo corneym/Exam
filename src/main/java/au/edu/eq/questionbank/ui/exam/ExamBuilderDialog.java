@@ -113,6 +113,11 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private final SplitPane previewSplit = new SplitPane();
 	private final Label previewStatus = new Label("Generate the examination to preview its PDFs.");
 	private final PdfWorkspacePane previewWorkspace = new PdfWorkspacePane();
+	private Path previewedPdf;
+	private PdfPrintAction printAction = GeneratedExamPdfPrinter::print;
+	private final Button printButton = new Button("Print PDF...");
+	private boolean printing;
+	private final Label printStatus = new Label();
 
 	/**
 	 * Creates an examination builder supporting standalone Question selection.
@@ -193,7 +198,10 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			});
 		}
 		setOnCloseRequest(event -> {
-			if (generating || !confirmDiscardChanges()) {
+
+			// Do not close the examination while a native print
+			// dialog or print submission is still active.
+			if (generating || printing || !confirmDiscardChanges()) {
 				event.consume();
 			}
 		});
@@ -255,7 +263,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		workspace.getChildren().addAll(new Separator(), generateButton, statusLabel);
 		generateButton.setOnAction(_ -> chooseGenerationDirectory());
 		setOnCloseRequest(event -> {
-			if (generating) {
+			if (generating || printing) {
 				event.consume();
 			}
 		});
@@ -329,8 +337,15 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		updateActionState();
 	}
 
+	void setPrintAction(PdfPrintAction action) {
+		if (printing) {
+			throw new IllegalStateException("A print request is already active.");
+		}
+		printAction = Objects.requireNonNull(action, "action");
+	}
+
 	void startGeneration(Path destination) {
-		if (generating || generationAction == null || draft.isEmpty()) {
+		if (generating || printing || generationAction == null || draft.isEmpty()) {
 			return;
 		}
 		invalidateGeneratedPreview();
@@ -371,8 +386,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 					return new GeneratedOutput(outputDirectory, generatedPdfPaths(plan, outputDirectory));
 				} catch (IOException | RuntimeException failure) {
 
-					// Report the actual output location if generation fails.
-					// Do not delete files that may have been partially produced.
+					// Report the actual output location if generation
+					// fails. Retain partially produced files.
 					throw new IOException(
 							"Output directory: " + outputDirectory + " — "
 									+ Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()),
@@ -393,7 +408,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		task.setOnCancelled(_ -> finishGeneration("Generation cancelled."));
 		Thread worker = new Thread(task, "mock-examination-generation");
 
-		// Do not abandon a PDF write solely because the
+		// Do not abandon PDF publication solely because the
 		// JavaFX application thread is terminating.
 		worker.setDaemon(false);
 		worker.start();
@@ -651,8 +666,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			@Override
 			public Path fromString(String filename) {
 
-				// The selector is non-editable. Only paths published
-				// by the current generation may be selected.
+				// The selector is non-editable. Only generated
+				// examination paths may be selected.
 				return null;
 			}
 
@@ -662,6 +677,13 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			}
 		});
 		previewFiles.valueProperty().addListener((_, _, path) -> showGeneratedPreview(path));
+		printButton.setId("exam-builder-print-pdf");
+		printButton.setDisable(true);
+		printButton.setTooltip(new Tooltip("Print the selected generated PDF using the "
+				+ "printer and page settings chosen in the print dialog."));
+		printButton.setOnAction(_ -> printGeneratedPreview());
+		printStatus.setId("exam-builder-print-status");
+		printStatus.setWrapText(true);
 		previewStatus.setId("exam-builder-preview-status");
 		previewStatus.setWrapText(true);
 		previewWorkspace.setId("exam-builder-pdf-preview");
@@ -670,24 +692,26 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		previewWorkspace.setManaged(false);
 
 		// This workspace is solely for document inspection.
-		// It must never enter Question or Answer capture mode.
 		previewWorkspace.setSelectionAvailable(_ -> false);
 		previewWorkspace.setSelectionCursorEnabled(false);
 		VBox.setVgrow(previewWorkspace, Priority.ALWAYS);
+		HBox documentActions = new HBox(8, previewFiles, printButton);
+		documentActions.setAlignment(Pos.CENTER_LEFT);
+		HBox.setHgrow(previewFiles, Priority.ALWAYS);
 		Label title = new Label("Generated PDF preview");
-		previewPanel.getChildren().setAll(title, previewFiles, previewStatus, new Separator(), previewWorkspace);
+		previewPanel.getChildren().setAll(title, documentActions, previewStatus, printStatus, new Separator(),
+				previewWorkspace);
 		previewSplit.setId("exam-builder-preview-split");
 		previewSplit.setOrientation(Orientation.HORIZONTAL);
 
-		// A metadata edit invalidates generated output even when
-		// the examination has not otherwise been marked dirty.
+		// Metadata changes invalidate both preview and print eligibility.
 		for (TextField field : List.of(yearField, paperOnePerusalField, paperOneWorkingField, paperTwoPerusalField,
 				paperTwoWorkingField)) {
 			field.textProperty().addListener((_, _, _) -> invalidateGeneratedPreview());
 		}
 
-		// Release PDFBox sessions and invalidate pending loads when
-		// the dialog is hidden. Retain the generated files themselves.
+		// Release PDF sessions and invalidate outstanding loads
+		// when the dialog closes, without deleting generated files.
 		setOnHidden(_ -> invalidateGeneratedPreview());
 	}
 
@@ -859,6 +883,16 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		updateActionState();
 	}
 
+	private void finishPrinting(String message) {
+		printing = false;
+		workspace.setDisable(false);
+		previewPanel.setDisable(false);
+		getDialogPane().lookupButton(ButtonType.CLOSE).setDisable(false);
+		printStatus.setText(message);
+		updateActionState();
+		updatePrintActionState();
+	}
+
 	private List<Path> generatedPdfPaths(PrintableAssessmentPlan plan, Path outputDirectory) {
 		List<Path> expected = new ArrayList<>();
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
@@ -882,6 +916,9 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 	private void invalidateGeneratedPreview() {
 		previewRequest++;
+		previewedPdf = null;
+		printButton.setDisable(true);
+		printStatus.setText("");
 		boolean hadPreview = !previewFiles.getItems().isEmpty() || previewSplit.getItems().contains(previewPanel);
 		previewFiles.getSelectionModel().clearSelection();
 		previewFiles.getItems().clear();
@@ -894,8 +931,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		}
 		try {
 
-			// Clearing the workspace also invalidates any pending
-			// asynchronous document load and closes its open session.
+			// Also invalidate pending asynchronous viewer loads
+			// and release the currently displayed PDF session.
 			previewWorkspace.clearDocuments();
 		} catch (RuntimeException failure) {
 			previewStatus.setText("Preview cleared. Unable to close the previous PDF: " + failure.getMessage());
@@ -956,6 +993,60 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		} catch (SQLException | RuntimeException failure) {
 			statusLabel.setText("Cannot open saved examination: " + failure.getMessage());
 		}
+	}
+
+	private void printGeneratedPreview() {
+		if (generating || printing || previewedPdf == null || !previewWorkspace.isVisible()
+				|| !previewFiles.getItems().contains(previewedPdf) || !previewedPdf.equals(previewFiles.getValue())) {
+			return;
+		}
+		Path document = previewedPdf;
+		if (!Files.isRegularFile(document, LinkOption.NOFOLLOW_LINKS)) {
+
+			// Never substitute another generated PDF when the
+			// selected file has disappeared.
+			previewedPdf = null;
+			printButton.setDisable(true);
+			printStatus.setText("Cannot print: the generated PDF is no longer available.");
+			return;
+		}
+		PdfPrintAction action = printAction;
+		printing = true;
+
+		// Prevent examination edits, document switching and closure
+		// until the print dialog or print submission finishes.
+		workspace.setDisable(true);
+		previewPanel.setDisable(true);
+		getDialogPane().lookupButton(ButtonType.CLOSE).setDisable(true);
+		updatePrintActionState();
+		printStatus.setText("Opening print dialog for " + document.getFileName() + "...");
+		Task<Boolean> task = new Task<>() {
+
+			@Override
+			protected Boolean call() throws Exception {
+
+				// Use only the captured file path. Never read
+				// JavaFX controls from the print worker.
+				return action.print(document);
+			}
+		};
+		task.setOnSucceeded(_ -> {
+			String message = Boolean.TRUE.equals(task.getValue()) ? "Print request submitted: " + document.getFileName()
+					: "Printing cancelled.";
+			finishPrinting(message);
+		});
+		task.setOnFailed(_ -> {
+			Throwable failure = task.getException();
+			finishPrinting("Cannot print " + document.getFileName() + ": " + (failure == null ? "Unknown error"
+					: Objects.toString(failure.getMessage(), failure.getClass().getSimpleName())));
+		});
+		task.setOnCancelled(_ -> finishPrinting("Printing cancelled."));
+		Thread worker = new Thread(task, "mock-examination-print");
+
+		// Do not abandon a submitted print job merely because
+		// the JavaFX application thread is terminating.
+		worker.setDaemon(false);
+		worker.start();
 	}
 
 	private void publishExamination(ExamBuilderDraft replacement, PrintableExamSettings settings,
@@ -1200,12 +1291,18 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 	private void showGeneratedPreview(Path path) {
 		long request = ++previewRequest;
+
+		// Printing is unavailable until the new selected PDF
+		// has actually loaded and rendered successfully.
+		previewedPdf = null;
+		printButton.setDisable(true);
+		printStatus.setText("");
 		previewWorkspace.setVisible(false);
 		previewWorkspace.setManaged(false);
 		try {
 
-			// Do not display the previous PDF under the name
-			// of a newly selected document.
+			// Do not display the previous document under
+			// the newly selected document's name.
 			previewWorkspace.clearDocuments();
 		} catch (RuntimeException failure) {
 			previewStatus.setText("Unable to clear the previous PDF: " + failure.getMessage());
@@ -1218,7 +1315,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		previewStatus.setText("Loading " + path.getFileName() + "...");
 		previewWorkspace.openViewerPdfAsync(path, failure -> {
 
-			// A newer selection, examination edit or dialog closure
+			// A newer selection, examination edit or closure
 			// supersedes this asynchronous completion.
 			if (request != previewRequest || !Objects.equals(previewFiles.getValue(), path)) {
 				return;
@@ -1228,8 +1325,10 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 						+ Objects.toString(failure.getMessage(), failure.getClass().getSimpleName()));
 				return;
 			}
+			previewedPdf = path;
 			previewWorkspace.setManaged(true);
 			previewWorkspace.setVisible(true);
+			updatePrintActionState();
 			previewStatus.setText("Showing " + path.getFileName());
 		});
 	}
@@ -1328,6 +1427,12 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		}
 	}
 
+	private void updatePrintActionState() {
+		boolean currentDocument = previewedPdf != null && previewWorkspace.isVisible()
+				&& previewFiles.getItems().contains(previewedPdf) && previewedPdf.equals(previewFiles.getValue());
+		printButton.setDisable(generating || printing || !currentDocument);
+	}
+
 	/**
 	 * Selects whole Questions for a specified examination section, taking annual
 	 * reservations into account.
@@ -1365,6 +1470,12 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		 */
 		void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path destination)
 				throws IOException;
+	}
+
+	@FunctionalInterface
+	interface PdfPrintAction {
+
+		boolean print(Path document) throws Exception;
 	}
 
 	private record GeneratedOutput(Path directory, List<Path> documents) {
