@@ -15,10 +15,12 @@ import java.util.UUID;
  *
  * <p>
  * Published return evidence and unresolved publication attempts take precedence
- * over local visibility. Such an assignment is SUBMITTED and remains
- * fail-closed until publication is finalised or confirmed not to have started.
- * An unchanged assignment deliberately hidden by its contributor is REMOVED.
- * Otherwise, an installed assignment is ACTIVE.
+ * over local visibility while an assignment working corpus is still installed.
+ * Such an assignment is SUBMITTED and remains fail-closed until publication is
+ * finalised or confirmed not to have started. Completed disposal removes the
+ * installed session, while detached terminal return evidence remains available
+ * through the return ledger. An unchanged assignment deliberately hidden by its
+ * contributor is REMOVED. Otherwise, an installed assignment is ACTIVE.
  *
  * <p>
  * This repository reads the lifecycle only. Removal and reactivation must be
@@ -87,8 +89,9 @@ public final class SqliteContributorAssignmentVisibilityRepository {
 	 * Finds installed assignments available for further capture.
 	 *
 	 * <p>
-	 * Submitted or removed assignments remain in the database but are not returned
-	 * by this query.
+	 * Submitted or removed sessions that have not yet been disposed are not
+	 * returned by this query. A disposed submission has no installed session and is
+	 * represented only by detached terminal and recovery evidence.
 	 *
 	 * @return immutable list of active assignment UUIDs
 	 * @throws SQLException if installed assignments cannot be read

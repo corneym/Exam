@@ -998,15 +998,21 @@ class ContributorAssignmentDashboardWorkflowTest {
 		Platform.runLater(() -> invoke("startAssignmentContributionExport",
 				new Class<?>[] { Stage.class, ApplicationConfig.class, UUID.class, Path.class }, primaryStage,
 				contributor, first.assignmentId(), contribution));
-		acknowledgeDialog(robot, "Assignment Contribution Submitted",
-				"The contribution package was created and validated.");
+		DialogPane submitted = awaitDialog(robot, "Assignment Contribution Submitted");
+		robot.interact(() -> {
+			assertTrue(submitted.getHeaderText().startsWith("The contribution package was created and validated."),
+					submitted.getHeaderText());
+			assertTrue(submitted.getContentText().contains("local assignment working copy has been removed"),
+					submitted.getContentText());
+			assertFalse(submitted.getContentText().contains("assignment is now read-only"), submitted.getContentText());
+			((ButtonBase) submitted.lookupButton(ButtonType.OK)).fire();
+		});
 		assertTrue(Files.isRegularFile(contribution));
 		awaitDashboardExam(robot, second.examLocalId(), 1);
 		assertEquals(second.assignmentId(), sessions().active().orElseThrow().assignmentId());
 		var visibility = new SqliteContributorAssignmentVisibilityRepository(database);
-		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED,
-				visibility.find(first.assignmentId()).orElseThrow());
-		assertTrue(sessions().find(first.assignmentId()).isPresent());
+		assertTrue(visibility.find(first.assignmentId()).isEmpty());
+		assertTrue(sessions().find(first.assignmentId()).isEmpty());
 		assertFalse(removal.canRemoveUnchanged(first.assignmentId()));
 		assertTrue(new SqliteContributionReturnLedger(database).findLatest(first.assignmentId()).isPresent());
 		robot.interact(() -> {
@@ -1016,10 +1022,10 @@ class ContributorAssignmentDashboardWorkflowTest {
 			assertEquals(second.assignmentId(), assignments.getValue().assignmentId());
 		});
 
-		// The submitted Question remains durable, but is no longer part
-		// of the active contributor Dashboard.
+		// Successful publication disposes the submitted working graph. Search and
+		// revision output therefore cannot rediscover the submitted Question.
 		assertTrue(new SqliteQuestionRepository(database).findAll().stream()
-				.anyMatch(question -> question.getId() == captured.getId()));
+				.noneMatch(question -> question.getId() == captured.getId()));
 		database.verifyIntegrity();
 	}
 
