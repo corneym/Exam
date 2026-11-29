@@ -21,7 +21,7 @@ import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityReposito
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository.LocalIds;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentArchiveStager.StagedAssignment;
 
 /**
@@ -288,7 +288,7 @@ public final class WorkAssignmentInstallationCoordinator {
 	}
 
 	private long requiredLocalId(Map<Key, Long> installed, EntityType type, UUID portableId) throws SQLException {
-		Key key = SubjectReconciliationReview.recordKey(type.name(), portableId);
+		Key key = SubjectImportApprovalPlan.recordKey(type.name(), portableId);
 		Long result = installed.get(key);
 		if (result == null || result < 1) {
 			throw new SQLException("Missing installed assignment identity: " + type + ":" + portableId);

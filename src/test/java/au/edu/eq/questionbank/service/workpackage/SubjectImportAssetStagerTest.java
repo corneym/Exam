@@ -13,8 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
-import java.util.List;
 import java.util.UUID;
+import java.util.Map;
 
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.junit.jupiter.api.Test;
@@ -24,16 +24,10 @@ import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
-import au.edu.eq.questionbank.service.workpackage.CurriculumReconciler.Classification;
-import au.edu.eq.questionbank.service.workpackage.CurriculumReconciler.Proposal;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkAssetIndex.Reference;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.AssetKind;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.StagedPackage;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate.Certificate;
-import au.edu.eq.questionbank.service.workpackage.SubjectImportSnapshotFingerprint.Fingerprint;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationPreviewService.AssetEvidence;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationPreviewService.Result;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Decision;
 
 /**
  * Integration tests for non-publishing Subject import asset staging.
@@ -180,8 +174,7 @@ class SubjectImportAssetStagerTest {
 		byte[] sourceBytes = "Contributor Biology PDF".getBytes(StandardCharsets.UTF_8);
 		Files.write(sourceFile, sourceBytes);
 		Path archive = directory.resolve("biology.examwork");
-		ExamWorkManifest manifest = new SubjectSnapshotExporter(sourceDatabase,
-				new ManagedDataLayout(source.dataRoot())).export(1, archive);
+		new SubjectSnapshotExporter(sourceDatabase, new ManagedDataLayout(source.dataRoot())).export(1, archive);
 		Reference reference;
 		try (ZipFile zip = ZipFile.builder().setPath(archive).get();
 				InputStream input = zip.getInputStream(zip.getEntry(ExamWorkAssetIndex.INDEX_PATH))) {
@@ -190,23 +183,11 @@ class SubjectImportAssetStagerTest {
 					.filter(item -> item.managedPath().equals("subjects/Biology/exams/retained.pdf")).findFirst()
 					.orElseThrow();
 		}
-		Fingerprint incoming = new SubjectImportSnapshotFingerprint().inspect(archive);
-		Fingerprint masterFingerprint = new Fingerprint(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
-				"Biology", "a".repeat(64), "a".repeat(64));
-		Proposal subject = new Proposal("SUBJECT", manifest.subjectId(), null, null, null, Classification.NEW,
-				"New contributor Biology Subject");
-		AssetEvidence asset = new AssetEvidence(reference.managedPath(), reference.usage(), reference.ownerType(),
-				reference.ownerId(), null, reference.sha256(), null, Classification.NEW, "New contributor PDF asset");
-		SubjectReconciliationReview review = new SubjectReconciliationReview(new Result(masterFingerprint.packageId(),
-				incoming.packageId(), "Biology", List.of(subject), List.of(), List.of(asset), List.of()));
-		review.decide(SubjectReconciliationReview.recordKey(subject.recordType(), subject.incomingId()),
-				Decision.ACCEPT, "Coordinator approved new Biology Subject");
-		review.decide(SubjectReconciliationReview.assetKey(asset), Decision.ACCEPT,
-				"Coordinator approved incoming Biology PDF");
-		SubjectImportApprovalPlan plan = SubjectImportApprovalPlan.prepare(review, masterFingerprint, incoming);
 		ApplicationConfig master = ApplicationConfig.fromDataRoot(directory.resolve("master"));
 		Files.createDirectories(master.dataRoot());
 		new SqliteDatabase(master.databasePath()).initialiseSchema();
+		var inspection = new SubjectSnapshotIntakePreview(new SqliteDatabase(master.databasePath())).inspect(archive);
+		SubjectImportApprovalPlan plan = SubjectImportApprovalPlan.prepareNewSubject(inspection, Map.of());
 		return new Fixture(master, archive, plan, reference, sourceBytes);
 	}
 

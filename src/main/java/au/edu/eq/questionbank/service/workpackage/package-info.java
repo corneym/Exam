@@ -16,7 +16,8 @@
  * <li>{@code records/assets.jsonl}: mandatory logical binary asset index.</li>
  * <li>{@code records/*.jsonl}: portable current-state domain records.</li>
  * <li>{@code baseline/*.jsonl}: immutable baseline record values.</li>
- * <li>{@code receipts/*.jsonl}: acknowledged import outcomes.</li>
+ * <li>{@code receipts/*.jsonl}: historical import outcomes, retained for
+ * released-package recognition.</li>
  * <li>{@code assets/sha256/xx/digest.suffix}: immutable binary content.</li>
  * </ul>
  *
@@ -41,7 +42,6 @@
  * Compatibility is checked against the explicitly declared minimum reader
  * application and schema versions. Producer versions identify provenance.
  *
- * *
  * <p>
  * The {@code subjectName} must be one valid, portable managed-directory
  * component. Path separators, traversal components, reserved Windows device
@@ -50,21 +50,31 @@
  * <h2>Package purposes</h2>
  *
  * <ul>
- * <li>{@code SUBJECT_SNAPSHOT}: a portable Subject dataset.</li>
+ * <li>{@code SUBJECT_SNAPSHOT}: a complete authoritative Subject dataset for
+ * initial import or explicitly approved authoritative refresh.</li>
  * <li>{@code WORK_ASSIGNMENT}: coordinator-issued offline work with an
  * assignment identity and baseline identity.</li>
  * <li>{@code CONTRIBUTION}: contributor work returned against an identified
  * assignment and baseline.</li>
- * <li>{@code IMPORT_RECEIPT}: coordinator acknowledgement of an import,
- * including accepted, skipped, rejected or conflicted outcomes.</li>
+ * <li>{@code IMPORT_RECEIPT}: a historical coordinator acknowledgement format.
+ * Archives remain recognisable, but the acknowledgement workflow is
+ * unavailable.</li>
  * </ul>
  *
  * <p>
- * An assignment is not a lock. Partial returns may occur repeatedly. An import
- * receipt does not automatically complete the assignment. Baseline snapshots
- * are immutable and must remain available for later three-way reconciliation. A
- * baseline identifier alone does not prove that the underlying baseline values
- * are available.
+ * An outstanding assignment locks its coordinator Exam. Current assignments
+ * permit one final Contribution; durable publication completes the
+ * contributor's work without a receipt and starts recoverable working-corpus
+ * disposal. Detached submission evidence and the original archive support exact
+ * replay. Coordinator review and incorporation remain separate authoritative
+ * operations. Each subsequent assignment installs a complete authoritative
+ * baseline.
+ *
+ * <p>
+ * Issued baseline values and revision identities are immutable. Historical
+ * multiple-return lineage, receipt acknowledgements and optional assignment
+ * reconciliation evidence remain supported where required for persisted data or
+ * released-package compatibility; they do not enable retired workflows.
  *
  * <h2>Portable domain records</h2>
  *
@@ -84,8 +94,8 @@
  * <p>
  * The package layer validates record-envelope structure, canonical
  * serialisation and duplicate identities. Domain-specific relationship schemas,
- * referential mapping and merge semantics are defined by the later Subject
- * export/import and reconciliation work.
+ * referential mapping and merge semantics are enforced by Subject
+ * import/refresh and coordinator Contribution reconciliation services.
  *
  * <h2>Asset references</h2>
  *

@@ -53,7 +53,7 @@ import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Oper
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.AssetKind;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.StagedAsset;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.StagedPackage;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 
 /**
  * Applies approved portable Subject records in one caller-owned transaction.
@@ -136,8 +136,8 @@ public final class SubjectImportGraphWriter {
 	 * <p>
 	 * A new authoritative Subject installation preserves originating revision
 	 * identifiers for newly inserted records while retaining the generated
-	 * canonical entity identities. Existing shared records and legacy
-	 * reconciliation retain their destination revisions.
+	 * canonical entity identities. Existing shared records retain their destination
+	 * revisions.
 	 *
 	 * @param connection   caller-owned transaction; commit and rollback are
 	 *                     external
@@ -185,7 +185,7 @@ public final class SubjectImportGraphWriter {
 		// Resolve approved existing records before dependent insertions.
 		for (EntityType type : ORDER) {
 			for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-				Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 				Action action = actions.get(key);
 				if (action.operation() != Operation.LINK_ALIAS) {
 					continue;
@@ -201,7 +201,7 @@ public final class SubjectImportGraphWriter {
 		// Insert base entities in foreign-key dependency order.
 		for (EntityType type : ORDER) {
 			for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-				Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 				Action action = actions.get(key);
 				if (action.operation() != Operation.INSERT_RECORD) {
 					continue;
@@ -223,7 +223,7 @@ public final class SubjectImportGraphWriter {
 		// Repair nullable references after all entity rows exist.
 		for (EntityType type : ORDER) {
 			for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-				Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 				if (actions.get(key).operation() != Operation.INSERT_RECORD) {
 					continue;
 				}
@@ -239,7 +239,7 @@ public final class SubjectImportGraphWriter {
 				continue;
 			}
 			for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-				Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 				if (actions.get(key).operation() != Operation.INSERT_RECORD) {
 					continue;
 				}
@@ -251,25 +251,23 @@ public final class SubjectImportGraphWriter {
 		// This occurs only after all relevant Question, Answer and
 		// Shared Context writes, and remains in the same transaction.
 		for (ExchangeRecord record : ordered.getOrDefault(EntityType.EXAM_BOOKLET, List.of())) {
-			Key key = SubjectReconciliationReview.recordKey(EntityType.EXAM_BOOKLET.name(), record.recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(EntityType.EXAM_BOOKLET.name(), record.recordId());
 			if (actions.get(key).operation() != Operation.INSERT_RECORD) {
 				continue;
 			}
 			insertChildren(connection, EntityType.EXAM_BOOKLET, localIds.get(key), record, decoded, staged, localIds);
 		}
-		if (plan.isNewSubjectInstallation()) {
 
-			// Restore authoritative revisions only after every scalar,
-			// relationship and child write has finished firing triggers.
-			// Existing shared records must retain their local revisions.
-			for (EntityType type : ORDER) {
-				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
-					if (actions.get(key).operation() != Operation.INSERT_RECORD) {
-						continue;
-					}
-					restoreNewSubjectRevision(connection, type, localIds.get(key), canonicalIds.get(key), record);
+		// Restore authoritative revisions only after every scalar,
+		// relationship and child write has finished firing triggers.
+		// Existing shared records must retain their local revisions.
+		for (EntityType type : ORDER) {
+			for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
+				if (actions.get(key).operation() != Operation.INSERT_RECORD) {
+					continue;
 				}
+				restoreNewSubjectRevision(connection, type, localIds.get(key), canonicalIds.get(key), record);
 			}
 		}
 
@@ -352,7 +350,7 @@ public final class SubjectImportGraphWriter {
 			if (!TABLES.containsKey(type)) {
 				throw new IOException("Entity type has no supported insertion mapping");
 			}
-			Key key = SubjectReconciliationReview.recordKey(record.recordType(), record.recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(record.recordType(), record.recordId());
 			if (!recordsSeen.add(key) || !actions.containsKey(key)) {
 				throw new IOException("Unreviewed or duplicate imported record: " + key);
 			}
@@ -483,7 +481,7 @@ public final class SubjectImportGraphWriter {
 		ExamWorkAssetIndex canonicalAssets = projection.canonicalAssets(verified.assets());
 		Map<Key, ExchangeRecord> expected = new HashMap<>();
 		for (ExchangeRecord record : canonicalBaseline) {
-			expected.put(SubjectReconciliationReview.recordKey(record.recordType(), record.recordId()), record);
+			expected.put(SubjectImportApprovalPlan.recordKey(record.recordType(), record.recordId()), record);
 		}
 		StagedPackage staged = assignmentStaging(verified, extraction);
 		DecodedPackage decoded = new DecodedPackage(verified.manifest(), verified.records(), verified.assets());
@@ -515,9 +513,9 @@ public final class SubjectImportGraphWriter {
 						continue;
 					}
 					long localId = existing.orElseThrow().localId();
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					requireExistingAssignmentRecord(connection, content, type, localId,
-							expected.get(SubjectReconciliationReview.recordKey(type.name(), canonicalId)),
+							expected.get(SubjectImportApprovalPlan.recordKey(type.name(), canonicalId)),
 							canonicalAssets);
 					localIds.put(key, localId);
 				}
@@ -526,7 +524,7 @@ public final class SubjectImportGraphWriter {
 			// Insert genuinely new records in dependency order.
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (localIds.containsKey(key)) {
 						continue;
 					}
@@ -540,7 +538,7 @@ public final class SubjectImportGraphWriter {
 			// entity has an established local primary key.
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (inserted.contains(key)) {
 						repairDeferredReferences(connection, type, localIds.get(key), record.values(), localIds);
 					}
@@ -554,7 +552,7 @@ public final class SubjectImportGraphWriter {
 					continue;
 				}
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (inserted.contains(key)) {
 						insertChildren(connection, type, localIds.get(key), record, decoded, staged, localIds);
 					}
@@ -565,7 +563,7 @@ public final class SubjectImportGraphWriter {
 			// applicability reviews. Restore authoritative review
 			// evidence only after those writes have finished.
 			for (ExchangeRecord record : ordered.getOrDefault(EntityType.EXAM_BOOKLET, List.of())) {
-				Key key = SubjectReconciliationReview.recordKey(EntityType.EXAM_BOOKLET.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(EntityType.EXAM_BOOKLET.name(), record.recordId());
 				if (inserted.contains(key)) {
 					insertChildren(connection, EntityType.EXAM_BOOKLET, localIds.get(key), record, decoded, staged,
 							localIds);
@@ -574,7 +572,7 @@ public final class SubjectImportGraphWriter {
 			List<SqliteContributorIdentityBinder.Binding> bindings = new ArrayList<>();
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (inserted.contains(key)) {
 						bindings.add(new SqliteContributorIdentityBinder.Binding(type, localIds.get(key),
 								record.recordId(), record.revisionId()));
@@ -590,10 +588,10 @@ public final class SubjectImportGraphWriter {
 			// Verify each supplied record independently.
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					ExchangeRecord persisted = content.snapshot(connection, type, localIds.get(key)).record();
 					UUID canonicalId = projection.canonicalId(type, record.recordId());
-					if (!expected.get(SubjectReconciliationReview.recordKey(type.name(), canonicalId))
+					if (!expected.get(SubjectImportApprovalPlan.recordKey(type.name(), canonicalId))
 							.equals(persisted)) {
 						throw new SQLException("Installed assignment record differs " + "from issued baseline: " + key);
 					}
@@ -710,7 +708,7 @@ public final class SubjectImportGraphWriter {
 			SqliteContributorIdentityBinder binder = new SqliteContributorIdentityBinder(connection);
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (localIds.containsKey(key)) {
 						continue;
 					}
@@ -726,7 +724,7 @@ public final class SubjectImportGraphWriter {
 					continue;
 				}
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (inserted.contains(key)) {
 						continue;
 					}
@@ -745,7 +743,7 @@ public final class SubjectImportGraphWriter {
 			// records have obtained local identifiers.
 			for (EntityType type : ORDER) {
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					if (inserted.contains(key) || baseUpdated.contains(key)) {
 						repairDeferredReferences(connection, type, localIds.get(key), record.values(), localIds);
 					}
@@ -756,7 +754,7 @@ public final class SubjectImportGraphWriter {
 					continue;
 				}
 				for (ExchangeRecord record : ordered.getOrDefault(type, List.of())) {
-					Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+					Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 					long localId = localIds.get(key);
 					if (inserted.contains(key)) {
 						insertChildren(connection, type, localId, record, decoded, staged, localIds);
@@ -775,7 +773,7 @@ public final class SubjectImportGraphWriter {
 			// Booklet applicability attestations are restored after all
 			// Question and Answer changes, including removals.
 			for (ExchangeRecord record : ordered.getOrDefault(EntityType.EXAM_BOOKLET, List.of())) {
-				Key key = SubjectReconciliationReview.recordKey(EntityType.EXAM_BOOKLET.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(EntityType.EXAM_BOOKLET.name(), record.recordId());
 				long localId = localIds.get(key);
 				if (inserted.contains(key)) {
 					insertChildren(connection, EntityType.EXAM_BOOKLET, localId, record, decoded, staged, localIds);
@@ -787,7 +785,7 @@ public final class SubjectImportGraphWriter {
 			List<SqliteContributorIdentityBinder.Binding> bindings = new ArrayList<>();
 			for (ExchangeRecord record : decoded.records()) {
 				EntityType type = EntityType.valueOf(record.recordType());
-				Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 				if (inserted.contains(key)) {
 					bindings.add(new SqliteContributorIdentityBinder.Binding(type, localIds.get(key), record.recordId(),
 							record.revisionId()));
@@ -796,7 +794,7 @@ public final class SubjectImportGraphWriter {
 			binder.bindNew(bindings);
 			for (ExchangeRecord record : decoded.records()) {
 				EntityType type = EntityType.valueOf(record.recordType());
-				Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 				if (!inserted.contains(key) && type != EntityType.EXAM_PROVIDER) {
 					restoreAssignmentRevision(connection, type, localIds.get(key), record);
 				}
@@ -807,7 +805,7 @@ public final class SubjectImportGraphWriter {
 				var originating = mapping.getKey();
 				EntityType type = EntityType.valueOf(originating.recordType());
 				UUID canonical = mapping.getValue();
-				Key key = SubjectReconciliationReview.recordKey(type.name(), canonical);
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), canonical);
 				Long localId = localIds.get(key);
 				if (localId == null) {
 					throw new SQLException("Missing refresh canonical identity: " + canonical);
@@ -1027,8 +1025,7 @@ public final class SubjectImportGraphWriter {
 			if (!wasCurrent || willBeCurrent) {
 				continue;
 			}
-			Key key = SubjectReconciliationReview.recordKey(EntityType.SYLLABUS_VERSION.name(),
-					change.key().recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(EntityType.SYLLABUS_VERSION.name(), change.key().recordId());
 			Long localId = localIds.get(key);
 			if (localId == null) {
 				throw new SQLException("Missing current syllabus identity");
@@ -1243,7 +1240,7 @@ public final class SubjectImportGraphWriter {
 			if (type == EntityType.SUBJECT || type == EntityType.EXAM_PROVIDER) {
 				throw new SQLException("Refresh cannot delete a Subject or shared examination provider");
 			}
-			Key key = SubjectReconciliationReview.recordKey(type.name(), change.key().recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(type.name(), change.key().recordId());
 			if (!localIds.containsKey(key) || change.current() == null || change.incoming() != null) {
 				throw new SQLException("Invalid approved Subject record removal: " + key);
 			}
@@ -1425,7 +1422,7 @@ public final class SubjectImportGraphWriter {
 		}
 		for (ExchangeRecord record : decoded.records()) {
 			EntityType type = EntityType.valueOf(record.recordType());
-			Key key = SubjectReconciliationReview.recordKey(type.name(), record.recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(type.name(), record.recordId());
 			Long localId = localIds.get(key);
 			if (localId == null || !expected.get(type).add(localId)) {
 				throw new SQLException("Missing or duplicate applied refresh identity: " + key);
@@ -1526,7 +1523,7 @@ public final class SubjectImportGraphWriter {
 		} catch (IllegalArgumentException exception) {
 			throw new SQLException("Invalid imported portable FK", exception);
 		}
-		Long local = ids.get(SubjectReconciliationReview.recordKey(type.name(), uuid));
+		Long local = ids.get(SubjectImportApprovalPlan.recordKey(type.name(), uuid));
 		if (local == null) {
 			throw new SQLException("Imported relationship has no approved local identity: " + type + ":" + uuid);
 		}
@@ -1592,7 +1589,7 @@ public final class SubjectImportGraphWriter {
 		Map<Key, SubjectRefreshChangeClassifier.RecordChange> reviewed = new HashMap<>();
 		Map<Key, Long> localIds = new HashMap<>();
 		for (var change : plan.recordChanges()) {
-			Key key = SubjectReconciliationReview.recordKey(change.key().recordType(), change.key().recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(change.key().recordType(), change.key().recordId());
 			reviewed.put(key, change);
 		}
 
@@ -1600,7 +1597,7 @@ public final class SubjectImportGraphWriter {
 		for (EntityType type : EntityType.values()) {
 			for (long localId : graph.ids(type)) {
 				ExchangeRecord actual = content.snapshot(connection, type, localId).record();
-				Key key = SubjectReconciliationReview.recordKey(type.name(), actual.recordId());
+				Key key = SubjectImportApprovalPlan.recordKey(type.name(), actual.recordId());
 				var change = reviewed.get(key);
 				if (change == null || change.current() == null || !change.current().equals(actual)) {
 					throw new SQLException("Destination graph changed after refresh approval: " + key);
@@ -1612,7 +1609,7 @@ public final class SubjectImportGraphWriter {
 		}
 		for (var change : plan.recordChanges()) {
 			EntityType type = EntityType.valueOf(change.key().recordType());
-			Key key = SubjectReconciliationReview.recordKey(type.name(), change.key().recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(type.name(), change.key().recordId());
 			if (change.current() == null) {
 				if (localIds.containsKey(key)
 						|| identities.findByPortableId(connection, type, change.key().recordId()).isPresent()) {
@@ -1744,7 +1741,7 @@ public final class SubjectImportGraphWriter {
 			if (!EntityType.SOURCE_DOCUMENT.name().equals(change.key().recordType()) || change.current() == null) {
 				continue;
 			}
-			Key key = SubjectReconciliationReview.recordKey(EntityType.SOURCE_DOCUMENT.name(), change.key().recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(EntityType.SOURCE_DOCUMENT.name(), change.key().recordId());
 			Long localId = localIds.get(key);
 			if (localId == null || !sharedDocuments.contains(localId)) {
 				continue;

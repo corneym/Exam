@@ -289,6 +289,21 @@ import javafx.util.StringConverter;
  */
 public class QuestionBankApplication extends Application {
 
+	/**
+	 * Dismisses a non-cancellable publication dialog after its task has reached a
+	 * terminal state.
+	 *
+	 * <p>
+	 * The dialog has no close buttons while publication is active. Once work has
+	 * finished, restore a valid JavaFX close mechanism before requesting closure.
+	 */
+	static void dismissCompletedProgress(Alert progress) {
+		Objects.requireNonNull(progress, "progress");
+		progress.setOnCloseRequest(null);
+		progress.getButtonTypes().setAll(ButtonType.CLOSE);
+		progress.close();
+	}
+
 	private static final int EXPORT_PROGRESS_WIDTH = 360;
 	private static final int EXPORT_PROGRESS_SPACING = 10;
 	private static final int AUTHORING_WINDOW_WIDTH = 1400;
@@ -3281,7 +3296,7 @@ public class QuestionBankApplication extends Application {
 
 	private void finishSubjectSnapshotRefresh(Alert progress, String subjectName,
 			SubjectImportCoordinator.Result result, Throwable refreshFailure) {
-		SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+		QuestionBankApplication.dismissCompletedProgress(progress);
 		packageImportInProgress = false;
 		if (refreshFailure != null) {
 
@@ -8137,7 +8152,7 @@ public class QuestionBankApplication extends Application {
 		task.setOnSucceeded(_ -> {
 			var result = task.getValue();
 			if (!result.applied()) {
-				SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+				QuestionBankApplication.dismissCompletedProgress(progress);
 				packageImportInProgress = false;
 				showAlert(Alert.AlertType.WARNING, "Refresh Subject Snapshot", "The Subject was not refreshed.",
 						"No successful refresh was recorded.");
@@ -8159,14 +8174,14 @@ public class QuestionBankApplication extends Application {
 			}
 		});
 		task.setOnFailed(_ -> {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
 			Throwable failure = task.getException();
 			showAlert(Alert.AlertType.ERROR, "Subject Refresh Failed", subjectName + " could not be refreshed.",
 					failureMessage(failure), failure);
 		});
 		task.setOnCancelled(_ -> {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
 			showAlert(Alert.AlertType.WARNING, "Subject Refresh Snapshot", "The refresh task was cancelled.",
 					"Check the recorded import outcome before retrying.");
@@ -8177,7 +8192,7 @@ public class QuestionBankApplication extends Application {
 		try {
 			worker.start();
 		} catch (RuntimeException failure) {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
 			showAlert(Alert.AlertType.ERROR, "Subject Refresh Failed", "The Subject refresh could not be started.",
 					failureMessage(failure), failure);
@@ -8212,7 +8227,7 @@ public class QuestionBankApplication extends Application {
 		progress.getButtonTypes().clear();
 		progress.setOnCloseRequest(event -> event.consume());
 		task.setOnSucceeded(_ -> {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			try {
 				showSubjectRefreshApproval(primaryStage, config, incomingArchive, task.getValue());
 			} catch (RuntimeException failure) {
@@ -8222,7 +8237,7 @@ public class QuestionBankApplication extends Application {
 			}
 		});
 		task.setOnFailed(_ -> {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
 			Throwable failure = task.getException();
 			if (failure instanceof PackageFormatException) {
@@ -8240,7 +8255,7 @@ public class QuestionBankApplication extends Application {
 			}
 		});
 		task.setOnCancelled(_ -> {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
 		});
 		Thread worker = new Thread(task, "examwork-subject-refresh-preview");
@@ -8249,7 +8264,7 @@ public class QuestionBankApplication extends Application {
 		try {
 			worker.start();
 		} catch (RuntimeException failure) {
-			SubjectImportReviewWorkflow.dismissCompletedProgress(progress);
+			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
 			showAlert(Alert.AlertType.ERROR, "Subject Refresh Preview",
 					"The Subject refresh comparison could not be started.", failureMessage(failure), failure);

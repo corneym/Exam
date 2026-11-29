@@ -19,9 +19,10 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
  *
  * <p>
  * The original assignment baseline is recovered from the same database snapshot
- * as the current records. Comparison uses the original issued baseline even
- * when previous partial returns have been prepared or the contributor has
- * changed active assignments.
+ * as the current records. Comparison for final Contribution publication uses
+ * the original issued baseline, independently of which assignment is selected.
+ * Published Contributions retain detached replay evidence; this reader requires
+ * an installed working graph and does not reconstruct disposed corpus data.
  *
  * <p>
  * This reader does not create database snapshots, read managed binary assets,
@@ -48,8 +49,8 @@ public final class ContributionSnapshotReader {
 	 *
 	 * <p>
 	 * Assignment lookup uses the supplied UUID rather than the currently selected
-	 * assignment. This allows a contributor to inspect an earlier assignment after
-	 * selecting another one.
+	 * assignment. Another installed assignment can therefore be read after changing
+	 * selection, while its working graph remains available.
 	 *
 	 * @param assignmentId installed assignment identity
 	 * @return original and current records with their contribution plan

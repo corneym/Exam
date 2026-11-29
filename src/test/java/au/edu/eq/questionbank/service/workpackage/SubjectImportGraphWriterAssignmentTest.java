@@ -31,7 +31,7 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRe
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger.PackageEntry;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger.PackageOutcome;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentArchiveStager.StagedAssignment;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentAssetExtractor.Extraction;
 
@@ -143,7 +143,7 @@ class SubjectImportGraphWriterAssignmentTest {
 		var sourceIdentities = new SqlitePortableIdentityRepository(fixture.sourceDb());
 		var installedIdentities = new SqlitePortableIdentityRepository(fixture.contributorDb());
 		UUID originalExam = sourceIdentities.requireByLocalId(EntityType.EXAM, 31).portableId();
-		Key examKey = SubjectReconciliationReview.recordKey("EXAM", originalExam);
+		Key examKey = SubjectImportApprovalPlan.recordKey("EXAM", originalExam);
 		long installedExamId = installed.get(examKey);
 		assertEquals(originalExam, installedIdentities.requireByLocalId(EntityType.EXAM, installedExamId).portableId());
 		assertEquals(sourceIdentities.requireByLocalId(EntityType.EXAM, 31).revisionId(),
