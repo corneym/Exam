@@ -1,6 +1,6 @@
 # Offline Work Assignments, Contributions and Subject Snapshots
 
-> Sprint 24 operating contract, verified 26 November 2026. See [#276](https://github.com/corneym/Exam/issues/276) and [Sprint 24 verification](design/sprint-24-offline-exchange.md). This describes the audited release candidate, not a claim that a new installer has already been published.
+> Operating contract reconciled after #301, #303 and the #317 implementation. See [current implementation status](development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) and [historical Sprint 24 verification](design/sprint-24-offline-exchange.md). This is not a claim that #317 is merged or a new installer has been published.
 
 ## One application, independent data roots
 
@@ -33,7 +33,11 @@ Successful publication records the assignment as SUBMITTED. It disappears from t
 
 An unchanged assignment can instead be removed from active use and reimported. Removal of an assignment with saved work is refused; submit the work rather than discard it through that control.
 
-**Current limitation:** submitted working records, original baseline and submission evidence remain stored locally. Some retained records can still appear read-only in Search, and HTML/SCORM output may remain available to the worker. Do not use the worker installation as a continuing revision bank after submission. Physical disposal and complete post-submission scope isolation are deferred (#301, #303).
+The assignment corpus is disposable. Durable final publication releases assignment-exclusive working records and unreferenced managed assets through recoverable cleanup, without waiting for coordinator receipt or acceptance. Detached baseline, submission and replay evidence remains; the original exported archive is retained for resend. Failed or cancelled publication must not discard unsent work. Other assignments, independently owned local/imported content and shared assets remain protected.
+
+Search and inspection in contributor context are limited to the selected active assignment; HTML/SCORM, Exam Builder and examination output are unavailable in that context. Submitted or removed assignment-only content is excluded from ordinary browsing and output. Independent locally authoritative and HoD content retains its ordinary browsing/output permissions when contributor context ends, including after restart or switching assignments.
+
+A replacement assignment is independent: it installs its complete authoritative baseline without requiring acceptance or identity-mapping evidence from the previous return, including after an unreceived/rejected return or coordinator cancellation/reissue. This does not authorise overwriting unsent work or conflicting shared dependencies; unsafe replacements still fail closed.
 
 ## Coordinator: accept a Contribution
 
@@ -42,7 +46,7 @@ An unchanged assignment can instead be removed from active use and reimported. R
 3. Choose **Merge Contribution** to accept the validated return as a whole, or **Cancel** to leave the authoritative corpus unchanged. The valid pending review can be reopened while the assignment remains active.
 4. A successful merge creates the automatic full pre-import backup, applies the return transactionally, records its outcome and unlocks the Exam. Confirm the new Questions, Answers and associated content are available through ordinary inspection.
 
-There is one final return per assignment. No manual import-receipt export, worker receipt acknowledgement or routine two-way rebase is required. Internal identities, revision evidence, import outcomes and recovery information are retained.
+There is one final return per assignment. Operational import-receipt export, worker receipt acknowledgement/rebase and general two-way Subject reconciliation have been removed. Coordinator intake/review/incorporation, canonical identity mappings, revision evidence, import outcomes and recovery information remain active. Subject Snapshot initial import and explicitly approved authoritative refresh remain supported; arbitrary same-Subject merging is not a supported workflow.
 
 **Current limitation:** the Import Contribution command may remain available in installations without an outstanding coordinator assignment (#306). Its availability is not permission to merge; service validation still requires matching active authoritative lineage.
 
@@ -71,7 +75,9 @@ Refresh supports additions, corrections, removals and managed-file replacement w
 
 ## Backup, migration and recovery
 
-The Sprint 24 candidate uses schema v49. The v48 migration adds imported Subject authority and contributor visibility/disposition evidence; v49 adds originating snapshot freshness evidence. Existing locally authoritative Subjects remain local unless authority is deliberately recorded by import. Earlier Subject-first layout migration is a separate prerequisite where applicable.
+Schema v52 and `.examwork` package format v1 remain unchanged by #317; no migration or format bump was introduced. Existing locally authoritative Subjects remain local unless authority is deliberately recorded by import. Earlier Subject-first layout migration is a separate prerequisite where applicable.
+
+Historical compatibility is distinct from operational support: `IMPORT_RECEIPT` archives remain recognisable and validated, but receipt acknowledgement is explicitly unavailable. Historical receipt tables, immutable triggers, migrations and multiple-return lineage remain preserved. Older assignments' optional `reconciliation_evidence` is still validated without applying its mappings; new assignments omit it. Active coordinator arrival receipts are durable intake evidence, not exchanged receipt packages.
 
 Back up production data before upgrading or transferring it to a new installation. Imports that mutate a corpus create automatic full pre-import backups under `backups/pre-import/` in the receiving data root. Publication journals and validated recovery protect database and managed-file consistency across failures; do not delete journal or staging evidence to force an operation through. Backups are not substitutes for retaining original exchange archives.
 
@@ -79,13 +85,11 @@ The application does not currently delete imported package files automatically. 
 
 ## Accepted release limitations and follow-up
 
-The maintainer accepted these limitations for the initial multi-Subject deployment. None should be represented as a resolved defect.
+The maintainer accepted these remaining limitations for the initial multi-Subject deployment. The contributor disposal and scope findings (#301, #303) are implemented and no longer belong in this list.
 
 | Issue | Limitation / improvement |
 | --- | --- |
-| [#301](https://github.com/corneym/Exam/issues/301) | Submitted corpus retained; some subsequent assignments to the same worker fail closed because historical acceptance evidence, authoritative deletions, changed shared curriculum or occupied PDF replacement cannot be reconciled. Simplify by disposing of obsolete working data. |
 | [#302](https://github.com/corneym/Exam/issues/302) | Delay before applicable Dashboard capture controls enable after returning from capture. |
-| [#303](https://github.com/corneym/Exam/issues/303) | Residual contributor Search/revision-output access after submission. |
 | [#304](https://github.com/corneym/Exam/issues/304) | HoD read-only asset/PDF inspection and redundant standalone PDF menu actions. |
 | [#305](https://github.com/corneym/Exam/issues/305) | Subject Snapshot export progress lacks the standard spinner. |
 | [#306](https://github.com/corneym/Exam/issues/306) | Import Contribution availability is not fully gated by outstanding coordinator assignments. |
@@ -93,4 +97,4 @@ The maintainer accepted these limitations for the initial multi-Subject deployme
 | [#308](https://github.com/corneym/Exam/issues/308) | Subject refresh comparison needs meaningful human-readable records. |
 | [#309](https://github.com/corneym/Exam/issues/309) | Safe cleanup of successfully imported package files. |
 
-Where a later assignment is refused by the current retained-corpus reconciliation rules, a separate fresh contributor data root is a practical temporary option. Preserve other outstanding assignments, unsent work and original published Contributions before doing so. Do not bypass integrity validation. Use the issue tracker for any unanticipated failure.
+Do not bypass integrity validation to force a conflicting assignment installation. Preserve unsent work and original published Contributions, and use the issue tracker for any unanticipated failure.

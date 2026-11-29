@@ -1,20 +1,18 @@
 # Exam Question Bank Backlog
 
-> Reference date: 26 November 2026, Sprint 24 audited-candidate checkpoint. GitHub Issues and the development Project are authoritative for live state, sprint assignment and priority. This document preserves deferred design intent; it is not a parallel issue register.
+> Based on the 26 November 2026 Sprint 24 checkpoint, with #301/#303/#317 status reconciled on 30 November 2026. GitHub Issues and the development Project are authoritative for live state, sprint assignment and priority. This document preserves deferred design intent; it is not a parallel issue register.
 
-## Active closeout — not backlog
+## Completed implementation — not backlog
 
-Sprint 24 integration [#276](https://github.com/corneym/Exam/issues/276) is functionally complete and independently audited. The latest audited branch passed all 22 CI checks and strict Javadoc. Documentation, integration, PR/merge and formal release remain pending at this checkpoint. See [Sprint 24 record](sprint-24-offline-exchange.md). Historical Sprint 14 and Sprint 15 scope is preserved in their respective sprint design records; it is not current active scope.
+Contributor disposal/independent replacement assignments (#301) and operational-context browsing/output scope (#303) are implemented and closed. The remaining obsolete exchange infrastructure has been removed under #317, whose implementation is CI-verified but not yet merged or closed. See the [roadmap](../development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) for status and the [Sprint 24 record](sprint-24-offline-exchange.md) for historical evidence; these are not new backlog tasks.
 
 ## Deferred Sprint 24 findings
 
-The maintainer explicitly accepted these limitations for the initial release. They are not release blockers and are not resolved. No priority, sprint or implementation order is assigned here.
+The maintainer explicitly accepted these remaining limitations for the initial release. No priority, sprint or implementation order is assigned here.
 
 | Issue | Deferred work |
 | --- | --- |
-| [#301](https://github.com/corneym/Exam/issues/301) | Disposable submitted contributor corpus; simplify independent subsequent assignment installation and remove redundant worker reconciliation (D21). |
 | [#302](https://github.com/corneym/Exam/issues/302) | Measure and correct delayed Dashboard capture-control activation (D23). |
-| [#303](https://github.com/corneym/Exam/issues/303) | Restrict contributor Search and revision output to active assignment scope (D24). |
 | [#304](https://github.com/corneym/Exam/issues/304) | Read-only Exam asset/PDF inspection, remove redundant standalone PDF menu routes (D25/D28). |
 | [#305](https://github.com/corneym/Exam/issues/305) | Consistent Subject Snapshot export spinner (D26). |
 | [#306](https://github.com/corneym/Exam/issues/306) | Import Contribution menu availability based on active coordinator assignments (D27). |
@@ -22,7 +20,7 @@ The maintainer explicitly accepted these limitations for the initial release. Th
 | [#308](https://github.com/corneym/Exam/issues/308) | Human-readable Subject refresh review (D30). |
 | [#309](https://github.com/corneym/Exam/issues/309) | Safe cleanup of successfully imported package archives (D31). |
 
-#301 is a candidate for Codex-led implementation after an approved dependency audit. The worker is finished when a final Contribution is durably published, regardless of whether the coordinator accepts it. Remove obsolete working data and unnecessary worker reconciliation rather than extend it. Retain durable replay/submission evidence and the original archive for resend; protect unsent work, unrelated Subjects, shared assets and other active assignments. Distinguish cache eviction from authoritative deletion and preserve production upgrade compatibility. Coordinate #303 and #309 with #301, but distinguish archive file cleanup from working-corpus disposal. The existing coordinator merge and HoD refresh mechanisms remain essential.
+Package archive cleanup (#309) remains distinct from implemented working-corpus disposal. It must preserve original Contributions needed for resend and durable replay/submission evidence; it must not weaken coordinator incorporation, HoD refresh or recovery protections.
 
 ## Open shared-faculty and data lifecycle work
 
@@ -99,7 +97,7 @@ The broad #22 concept is covered by #58, #65, #68 and #81. Do not build another 
 
 ### Routine receipt/rebase, multiple partial returns and general same-Subject merge — superseded
 
-The Sprint 24 decision replaces these as ordinary workflows with one final Contribution and explicitly approved authoritative Subject refresh. Internal identity, import, recovery and audit evidence is retained as necessary; obsolete worker-side reconciliation is a future simplification under #301.
+The Sprint 24 decision replaces these as ordinary workflows with one final Contribution and explicitly approved authoritative Subject refresh. #317 removes their obsolete operational services and new assignment reconciliation-evidence generation. Historical receipt/package validation, database evidence and migrations remain compatible, alongside active coordinator identity mapping, import and recovery. Schema v52 and package format v1 are unchanged; retained compatibility is not a supported receipt/rebase workflow.
 
 ## Completed/scheduled elsewhere — not backlog
 
