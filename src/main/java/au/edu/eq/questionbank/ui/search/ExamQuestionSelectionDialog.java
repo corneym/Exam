@@ -291,7 +291,6 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		addButton.setTooltip(
 				new Tooltip("Add all checked eligible Questions. " + "Selecting any constituent part selects "
 						+ "the entire multipart Question. " + "Selections remain checked " + "when filters change."));
-
 		getDialogPane().getButtonTypes().add(1, useCandidateButtonType);
 		Button useCandidateButton = (Button) getDialogPane().lookupButton(useCandidateButtonType);
 		useCandidateButton.setId("random-exam-use-candidate");
@@ -305,14 +304,11 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		useCandidateButton.managedProperty().bind(useCandidateButton.visibleProperty());
 		useCandidateButton.disableProperty()
 				.bind(randomTab.selectedProperty().not().or(randomPane.candidateAvailableProperty().not()));
-
 		searchPane.configureExamSelection(section.responseType(), this::resolveWholeQuestion, this::unavailableReason,
 				checkedQuestions, this::updateSelectionSummary);
-
 		setResultConverter(buttonType -> {
 			if (buttonType == useCandidateButtonType) {
 				RandomExamSelectionPane.Preview preview = randomPane.preview();
-
 				if (randomTab.isSelected() && randomPane.candidateAvailableProperty().get() && preview != null
 						&& isGeneratedCandidateAuthorised(preview)) {
 
@@ -320,14 +316,11 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 					// of the existing single-section return contract.
 					acceptedGenerated = new ExamSelectionOutcome.Generated(preview.request(), preview.result());
 				}
-
 				return null;
 			}
-
 			if (buttonType != addButtonType || randomTab.isSelected() || checkedQuestions.isEmpty()) {
 				return null;
 			}
-
 			try {
 				ContributorCorpusScope scope = requireScope();
 				if (checkedQuestions.values().stream().anyMatch(question -> !scope.includesAnswer(question))) {
@@ -346,10 +339,8 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 					return null;
 				}
 			}
-
 			return List.copyOf(checkedQuestions.values());
 		});
-
 		updateSelectionSummary();
 	}
 
@@ -360,19 +351,15 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		// Every generation obtains current authority and a fresh corpus,
 		// independently of the cached manual-selection corpus.
 		ContributorCorpusScope scope = requireScope();
-
 		List<Question> currentCorpus = scope.selectWholeOutputQuestions(allQuestionsSupplier.get());
 
 		// Generate against a separate empty draft. Questions already
 		// in the current editable draft remain available for a
 		// proposed complete replacement.
 		ExamBuilderDraft generationDraft = new ExamBuilderDraft(draft.getSubject());
-
 		var pool = RandomExamSelectionPool.load(request, generationDraft, currentCorpus, lockedQuestionIds,
 				curriculumRepository, retrievalService, outputApplicabilityRepository);
-
 		var result = RandomExamSelectionEngine.generate(request, pool);
-
 		RandomExamSelectionReport report = RandomExamSelectionReport.evaluate(request, result.selections(), pool);
 
 		// Generation may take time. Do not return a candidate generated
@@ -381,7 +368,6 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 			throw new IllegalStateException(
 					"Examination authority changed during generation. Generate a new candidate.");
 		}
-
 		return new RandomExamSelectionPane.Preview(request, result, report);
 	}
 
@@ -408,17 +394,13 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 					return false;
 				}
 			}
-
 			List<Question> currentCorpus = scope.selectWholeOutputQuestions(allQuestionsSupplier.get());
 
 			// Validate current Question membership, marks and eligibility
 			// using an independent draft. The real examination is unchanged.
 			ExamBuilderDraft validationDraft = new ExamBuilderDraft(draft.getSubject());
-
 			validationDraft.replaceWithGeneratedSelection(preview.result(), currentCorpus, lockedQuestionIds);
-
 			return scope.equals(requireScope());
-
 		} catch (RuntimeException failure) {
 
 			// Missing authority, unavailable Questions or changed multipart
