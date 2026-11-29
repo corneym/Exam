@@ -287,6 +287,9 @@ import javafx.util.StringConverter;
  */
 public class QuestionBankApplication extends Application {
 
+	private volatile long protectedOperationGeneration;
+	private MenuItem examBuilderMenuItem;
+	private MenuItem contributionImportMenuItem;
 	private static final int EXPORT_PROGRESS_WIDTH = 360;
 	private static final int EXPORT_PROGRESS_SPACING = 10;
 	private static final int AUTHORING_WINDOW_WIDTH = 1400;
@@ -1086,6 +1089,9 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private boolean canOpenRevisionExport(Subject subject, ApplicationConfig config, String title) {
+		if (!allowProtectedOutput(subject, config, title)) {
+			return false;
+		}
 		if (subject == null) {
 			showAlert(Alert.AlertType.WARNING, title, "No Working Subject is selected.",
 					"Select a Working Subject on the Corpus Dashboard before exporting revision material.");
@@ -2382,6 +2388,7 @@ public class QuestionBankApplication extends Application {
 
 	private Menu createExportMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu exportMenu = createMenu("E_xport");
+		exportMenu.setOnShowing(_ -> updateProtectedOperationActions());
 		subjectSnapshotExportMenuItem = createMenuItem("Export Working _Subject Snapshot...",
 				() -> showExportWorkingSubjectSnapshot(primaryStage, config));
 		subjectSnapshotExportMenuItem.setId("export-subject-snapshot");
@@ -2393,6 +2400,8 @@ public class QuestionBankApplication extends Application {
 		revisionExportMenuItem.setId("export-revision-html");
 		scormExportMenuItem = createMenuItem("Revision _SCORM...", () -> showScormExportDialog(primaryStage, config));
 		scormExportMenuItem.setId("export-revision-scorm");
+		revisionExportMenuItem.setDisable(true);
+		scormExportMenuItem.setDisable(true);
 		exportMenu.getItems().setAll(subjectSnapshotExportMenuItem, contributionExportMenuItem, new SeparatorMenuItem(),
 				revisionExportMenuItem, scormExportMenuItem);
 		subjectSnapshotExportMenuItem.setDisable(activeAssignmentContext != null);
@@ -2446,6 +2455,7 @@ public class QuestionBankApplication extends Application {
 
 	private Menu createImportMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu importMenu = createMenu("_Import");
+		importMenu.setOnShowing(_ -> updateProtectedOperationActions());
 		MenuItem subjectItem = createMenuItem("Import _Subject Snapshot...",
 				() -> showImportWorkPackage(primaryStage, config, ExamWorkPackageType.SUBJECT_SNAPSHOT));
 		subjectItem.setId("import-subject-snapshot");
@@ -2454,6 +2464,8 @@ public class QuestionBankApplication extends Application {
 		assignmentItem.setId("import-work-assignment");
 		MenuItem contributionItem = createMenuItem("Import _Contribution...",
 				() -> showImportWorkPackage(primaryStage, config, ExamWorkPackageType.CONTRIBUTION));
+		contributionImportMenuItem = contributionItem;
+		contributionItem.setDisable(true);
 		contributionItem.setId("import-contribution");
 		importMenu.getItems().setAll(subjectItem, assignmentItem, contributionItem);
 		return importMenu;
@@ -2532,6 +2544,9 @@ public class QuestionBankApplication extends Application {
 		// home surface.
 		MenuItem searchItem = createMenuItem("_Search...", () -> showQuestionSearch(primaryStage, config));
 		MenuItem examBuilderItem = createMenuItem("_Exam Builder...", () -> showExamBuilder(primaryStage, config));
+		examBuilderMenuItem = examBuilderItem;
+		examBuilderItem.setDisable(true);
+		questionMenu.setOnShowing(_ -> updateProtectedOperationActions());
 		examBuilderItem.setId("questions-exam-builder");
 		questionMenu.getItems().addAll(searchItem, new SeparatorMenuItem(), examBuilderItem);
 		return questionMenu;
@@ -2550,7 +2565,7 @@ public class QuestionBankApplication extends Application {
 		// output-applicability repository then removes only explicit Question-specific
 		// exceptions while constructing the revision corpus.
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				outputApplicabilityRepository);
+				outputApplicabilityRepository, outputScopeLookup(config));
 		PdfStore pdfStore = createExamPdfStore(config);
 		QuestionExtractor extractor = new QuestionExtractor();
 		return new RevisionExportService(corpusBuilder, new RevisionPresentationPlanner(),
@@ -3216,16 +3231,12 @@ public class QuestionBankApplication extends Application {
 
 	private void finishRevisionExport() {
 		revisionExportRunning = false;
-		if (revisionExportMenuItem != null) {
-			revisionExportMenuItem.setDisable(false);
-		}
+		updateProtectedOperationActions();
 	}
 
 	private void finishScormExport() {
 		scormExportRunning = false;
-		if (scormExportMenuItem != null) {
-			scormExportMenuItem.setDisable(false);
-		}
+		updateProtectedOperationActions();
 	}
 
 	private void finishSubjectSnapshotRefresh(Alert progress, String subjectName,
@@ -3401,6 +3412,7 @@ public class QuestionBankApplication extends Application {
 		// rebuilding of Subject-dependent data is deferred to the application worker.
 		workingSubject = newSubject;
 		if (subjectValueChanged) {
+			protectedOperationGeneration++;
 
 			// A Dashboard return belongs to the Subject from which that workflow was
 			// launched. Once Working Subject changes, that old Dashboard is no longer a
@@ -4298,11 +4310,12 @@ public class QuestionBankApplication extends Application {
 
 	private void presentCoordinatorContributionReview(Stage primaryStage, ApplicationConfig config, Path archive,
 			ContributionReviewData data) {
+		long openingGeneration = protectedOperationGeneration;
 		MasterContributionReviewDialog dialog = new MasterContributionReviewDialog(primaryStage, data.plan(),
 				data.baseline(), data.proposals(), data.assignment().examPortableId(),
 				data.assignment().contributorName());
 		ButtonType result = dialog.showAndWait().orElse(ButtonType.CANCEL);
-		if (result != MasterContributionReviewDialog.MERGE) {
+		if (result != MasterContributionReviewDialog.MERGE || openingGeneration != protectedOperationGeneration) {
 			packageImportInProgress = false;
 			return;
 		}
@@ -4464,6 +4477,7 @@ public class QuestionBankApplication extends Application {
 		contributorContextRefreshGeneration = generation;
 		removableContributorAssignmentId = null;
 		activeAssignmentContext = context;
+		protectedOperationGeneration++;
 		Consumer<Throwable> finish = failure -> {
 			if (isCurrentWorkingSubjectRefresh(subject, generation)) {
 				contributorContextRefreshGeneration = 0L;
@@ -6103,6 +6117,9 @@ public class QuestionBankApplication extends Application {
 
 	private void showExamBuilder(Stage primaryStage, ApplicationConfig config) {
 		Subject subject = workingSubject;
+		if (!allowProtectedOutput(subject, config, "Exam Builder")) {
+			return;
+		}
 		if (subject == null) {
 			showAlert(Alert.AlertType.WARNING, "Exam Builder", "No Working Subject is selected.",
 					"Select a Working Subject before building an examination.");
@@ -6118,7 +6135,8 @@ public class QuestionBankApplication extends Application {
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
 		boolean locallyAuthoritative;
 		try {
-			locallyAuthoritative = !new SqliteImportedSubjectAuthorityRepository(database).isImported(subject.getId());
+			locallyAuthoritative = new ContributorCorpusScopeResolver(database).resolve(subject)
+					.permitsContributionIncorporation();
 		} catch (SQLException failure) {
 			showAlert(Alert.AlertType.ERROR, "Exam Builder", "Cannot establish Subject authority.",
 					failure.getMessage());
@@ -6134,16 +6152,31 @@ public class QuestionBankApplication extends Application {
 				database);
 		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
 		SqliteMockExamStore mockExamStore = new SqliteMockExamStore(database);
+		var outputScope = outputScopeLookup(config);
+		Supplier<List<Question>> outputQuestions = () -> outputScope.apply(subject)
+				.selectQuestions(questionRepository.findAll()).stream()
+				.filter(outputScope.apply(subject)::includesAnswer).toList();
 		ExamBuilderDialog.AnnualQuestionSelector annualSelector = (owner, section, cohortYear, lockedQuestionIds) -> {
+			outputScope.apply(subject);
 			ExamQuestionSelectionDialog selection = new ExamQuestionSelectionDialog(owner, draft, section,
-					curriculumRepository, retrievalService, questionRepository::findAll, previewService,
-					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds);
+					curriculumRepository, retrievalService, outputQuestions, previewService,
+					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds,
+					() -> outputScope.apply(subject));
 			return selection.showAndWait();
 		};
 		ExamBuilderDialog dialog = new ExamBuilderDialog(primaryStage, draft,
 				(owner, section) -> annualSelector.select(owner, section, mockExamStore.currentYear(), Set.of()),
-				questionRepository::findAll);
-		PrintableAssessmentWriter assessmentWriter = new PrintableAssessmentWriter(pdfStore);
+				outputQuestions);
+		dialog.configureOutputAuthority(() -> {
+			ContributorCorpusScope scope = outputScope.apply(subject);
+			for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
+				if (draft.getQuestions(section).stream().anyMatch(question -> !scope.includesAnswer(question))) {
+					throw new IllegalStateException("Retained examination selections are outside current authority.");
+				}
+			}
+		});
+		PrintableAssessmentWriter assessmentWriter = new PrintableAssessmentWriter(pdfStore, database,
+				() -> outputScope.apply(subject));
 		dialog.configureGeneration((settings, plan, destination) -> assessmentWriter.generate(settings, plan,
 				PrintableExamFonts.windowsFontDirectory(), destination), config.dataRoot());
 		SqlitePortableIdentityRepository identities = new SqlitePortableIdentityRepository(database);
@@ -6710,6 +6743,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		RevisionExportService eligibilityService = createRevisionExportService(config);
+		long openingGeneration = protectedOperationGeneration;
 		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, subject,
 				eligibilityService::findExportableUnits, eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
@@ -6724,6 +6758,11 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		Path destination = revisionExportDestination(destinationParent, selectedSubject);
+		if (openingGeneration != protectedOperationGeneration) {
+			showAlert(Alert.AlertType.WARNING, "Revision export", "Workspace context changed.",
+					"Reopen the export dialog.");
+			return;
+		}
 		startRevisionExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedUnitIds);
 	}
 
@@ -6755,6 +6794,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		ScormExportService eligibilityService = createScormExportService(config);
+		long openingGeneration = protectedOperationGeneration;
 		ScormExportDialog dialog = new ScormExportDialog(primaryStage, subject, eligibilityService::findExportableUnits,
 				eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
@@ -6769,6 +6809,11 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		Path destination = scormExportDestination(destinationParent, selectedSubject);
+		if (openingGeneration != protectedOperationGeneration) {
+			showAlert(Alert.AlertType.WARNING, "SCORM export", "Workspace context changed.",
+					"Reopen the export dialog.");
+			return;
+		}
 		startScormExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedUnitIds);
 	}
 
@@ -7300,7 +7345,14 @@ public class QuestionBankApplication extends Application {
 
 	private void startCoordinatorContributionApplication(Stage primaryStage, ApplicationConfig config, Path archive,
 			UUID packageId, Path backupDirectory) {
+		long generation = protectedOperationGeneration;
+		Runnable contextCheck = () -> {
+			if (generation != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Review the Contribution again.");
+			}
+		};
 		Task<ContributionApplicationData> task = new ApplicationBackgroundTask<>(() -> {
+			contextCheck.run();
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 			SubjectImportBackupGate backupGate = new SubjectImportBackupGate(config);
 
@@ -7311,6 +7363,7 @@ public class QuestionBankApplication extends Application {
 			// Reassess the complete contribution and record
 			// approval internally. No partial selection
 			// or manual rationale is accepted here.
+			contextCheck.run();
 			var review = new MasterContributionDecisionLedger(database).recordMerge(packageId);
 			backupGate.requireIntact(packageId, certificate);
 
@@ -7318,8 +7371,8 @@ public class QuestionBankApplication extends Application {
 			// archive, current record revisions, dependencies
 			// and assignment eligibility within its
 			// guarded application workflow.
-			var result = new MasterContributionApplicationCoordinator(database).execute(review.reviewId(), archive,
-					new ManagedDataLayout(config.dataRoot()));
+			var result = new MasterContributionApplicationCoordinator(database, contextCheck).execute(review.reviewId(),
+					archive, new ManagedDataLayout(config.dataRoot()));
 			return new ContributionApplicationData(result, certificate.backupPath());
 		});
 		Alert progress = new Alert(Alert.AlertType.INFORMATION);
@@ -7373,7 +7426,11 @@ public class QuestionBankApplication extends Application {
 					"Contribution reconciliation requires the " + "authoritative coordinator installation.");
 			return;
 		}
+		long openingGeneration = protectedOperationGeneration;
 		Task<ContributionReviewData> task = new ApplicationBackgroundTask<>(() -> {
+			if (openingGeneration != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Open the Contribution again.");
+			}
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 			MasterContributionIntake intake = new MasterContributionIntake(database);
 
@@ -7407,6 +7464,9 @@ public class QuestionBankApplication extends Application {
 		task.setOnSucceeded(_ -> {
 			progress.close();
 			try {
+				if (openingGeneration != protectedOperationGeneration) {
+					throw new IllegalStateException("Workspace context changed. Open the Contribution again.");
+				}
 				ContributionReviewData data = task.getValue();
 
 				// Eligibility, rather than duplicate receipt status,
@@ -7883,6 +7943,9 @@ public class QuestionBankApplication extends Application {
 
 	private void startRevisionExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
 			RevisionGroupingMode groupingMode, Set<Long> selectedUnitIds) {
+		if (!allowProtectedOutput(subject, config, "Export Revision HTML")) {
+			return;
+		}
 		if (revisionExportRunning) {
 			return;
 		}
@@ -7918,6 +7981,9 @@ public class QuestionBankApplication extends Application {
 
 	private void startScormExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
 			RevisionGroupingMode groupingMode, Set<Long> selectedUnitIds) {
+		if (!allowProtectedOutput(subject, config, "Export Revision SCORM")) {
+			return;
+		}
 		if (scormExportRunning) {
 			return;
 		}
@@ -8462,7 +8528,62 @@ public class QuestionBankApplication extends Application {
 		return true;
 	}
 
+	private Function<Subject, ContributorCorpusScope> outputScopeLookup(ApplicationConfig config) {
+		long generation = protectedOperationGeneration;
+		ContributorCorpusScopeResolver resolver = new ContributorCorpusScopeResolver(
+				new SqliteDatabase(config.databasePath()));
+		return subject -> {
+			if (generation != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Reopen the output operation.");
+			}
+			return resolver.requireOutput(subject);
+		};
+	}
+
+	private boolean allowProtectedOutput(Subject subject, ApplicationConfig config, String title) {
+		try {
+			if (subject == null || !Objects.equals(subject, workingSubject)) {
+				throw new IllegalStateException("Select the requested Working Subject before starting output.");
+			}
+			outputScopeLookup(config).apply(subject);
+			return true;
+		} catch (RuntimeException failure) {
+			showAlert(Alert.AlertType.WARNING, title, "Output is unavailable in the current context.",
+					failure.getMessage());
+			return false;
+		}
+	}
+
+	private void updateProtectedOperationActions() {
+		boolean output = false;
+		boolean incorporation = false;
+		if (workingSubject != null && applicationConfig != null) {
+			try {
+				var scope = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()))
+						.resolve(workingSubject);
+				output = scope.permitsOutput();
+				incorporation = scope.permitsContributionIncorporation();
+			} catch (SQLException | RuntimeException failure) {
+
+				// Unknown authority never enables protected actions.
+			}
+		}
+		if (revisionExportMenuItem != null) {
+			revisionExportMenuItem.setDisable(!output || revisionExportRunning);
+		}
+		if (scormExportMenuItem != null) {
+			scormExportMenuItem.setDisable(!output || scormExportRunning);
+		}
+		if (examBuilderMenuItem != null) {
+			examBuilderMenuItem.setDisable(!output);
+		}
+		if (contributionImportMenuItem != null) {
+			contributionImportMenuItem.setDisable(!incorporation);
+		}
+	}
+
 	private void updateContributorAssignmentActions() {
+		updateProtectedOperationActions();
 		var selected = assignmentSelector.getValue();
 		boolean busy = contributionExportRunning || contributorRemovalRunning;
 		boolean refreshing = contributorContextRefreshGeneration != 0L

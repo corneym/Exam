@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.scorm;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -204,7 +206,8 @@ class ScormExportServiceIntegrationTest {
 
 			// SCORM shares the revision corpus and this fixture has no output exclusions.
 			RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(repository, retrieval,
-					new InMemoryQuestionOutputApplicabilityRepository());
+					new InMemoryQuestionOutputApplicabilityRepository(),
+					RevisionOutputScopeFixture.forRetrieval(retrieval));
 			PdfStore pdfStore = new PdfStore(pdfRoot);
 			QuestionExtractor extractor = new QuestionExtractor();
 			RevisionExportService revisionExportService = new RevisionExportService(corpusBuilder,

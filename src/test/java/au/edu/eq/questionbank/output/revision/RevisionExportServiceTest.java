@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.revision;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -122,7 +124,8 @@ class RevisionExportServiceTest {
 
 			// The export-service fixture represents the default fully included state.
 			RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(repository, retrieval,
-					new InMemoryQuestionOutputApplicabilityRepository());
+					new InMemoryQuestionOutputApplicabilityRepository(),
+					RevisionOutputScopeFixture.forRetrieval(retrieval));
 			Path pdfRoot = tempDir.resolve("pdf");
 			Files.createDirectories(pdfRoot);
 			PdfStore pdfStore = new PdfStore(pdfRoot);

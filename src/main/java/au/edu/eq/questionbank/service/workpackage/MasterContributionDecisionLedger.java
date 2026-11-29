@@ -301,6 +301,7 @@ public final class MasterContributionDecisionLedger {
 		try (Connection connection = database.openConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				new ContributorCorpusScopeResolver(database).requireContributionPackage(connection, packageId);
 				insertBatch(connection, review);
 				insertDecisions(connection, review);
 				connection.commit();

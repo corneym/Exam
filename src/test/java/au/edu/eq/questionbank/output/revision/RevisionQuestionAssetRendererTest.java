@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.revision;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -294,7 +296,8 @@ class RevisionQuestionAssetRendererTest {
 			// These renderer fixtures intentionally exercise the default state in which
 			// every curriculum-derived placement remains included.
 			RevisionCorpusBuilder builder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-					new InMemoryQuestionOutputApplicabilityRepository());
+					new InMemoryQuestionOutputApplicabilityRepository(),
+					RevisionOutputScopeFixture.forRetrieval(retrievalService));
 			return builder.build(chemistry);
 		}
 	}

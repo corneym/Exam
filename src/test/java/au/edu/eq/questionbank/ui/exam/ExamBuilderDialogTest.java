@@ -187,6 +187,8 @@ class ExamBuilderDialogTest {
 
 			// Configure generation as the production application
 			// does, ensuring the status label is in the scene graph.
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, _, _) -> {
 				throw new AssertionError("PDF generation is not expected in this test.");
 			}, tempDirectory);
@@ -227,6 +229,8 @@ class ExamBuilderDialogTest {
 		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, _, _) -> {
 			}, tempDirectory);
 			holder.set(dialog);
@@ -254,6 +258,8 @@ class ExamBuilderDialogTest {
 		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, _, output) -> {
 				createPreviewPdf(output.resolve("Paper 1.pdf"), "Valid Paper 1 questions.");
 
@@ -362,6 +368,8 @@ class ExamBuilderDialogTest {
 
 			// The metadata fields and generation controls must
 			// actually be attached to the dialog under test.
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, _, _) -> {
 				throw new AssertionError("PDF generation is not expected in this test.");
 			}, tempDirectory);
@@ -412,6 +420,8 @@ class ExamBuilderDialogTest {
 		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, plan, output) -> {
 				generationCalls.incrementAndGet();
 				createGeneratedPreviewDocuments(plan, output);
@@ -532,6 +542,8 @@ class ExamBuilderDialogTest {
 		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((settings, plan, output) -> {
 				generatedOnFxThread.set(Platform.isFxApplicationThread());
 				settingsUsed.set(settings);
@@ -596,6 +608,54 @@ class ExamBuilderDialogTest {
 				assertEquals(2, children.filter(Files::isDirectory).count());
 			}
 			assertFalse(generate.isDisabled());
+		} finally {
+			robot.interact(dialog::close);
+		}
+	}
+
+	@Test
+	void staleDialogCannotGenerateOrPrintAfterAuthorityChanges(FxRobot robot) throws Exception {
+		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
+		assertTrue(draft.add(ExamBuilderDraft.Section.MULTIPLE_CHOICE,
+				createQuestion(1, "7", 1, QuestionResponseType.MULTIPLE_CHOICE)));
+		AtomicBoolean permitted = new AtomicBoolean(true);
+		AtomicInteger generations = new AtomicInteger();
+		AtomicInteger prints = new AtomicInteger();
+		Path dataRoot = Files.createDirectory(tempDirectory.resolve("stale-data"));
+		Path destination = Files.createDirectory(tempDirectory.resolve("stale-output"));
+		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
+		robot.interact(() -> {
+			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+				if (!permitted.get()) {
+					throw new IllegalStateException("Contributor context");
+				}
+			});
+			dialog.configureGeneration((_, plan, output) -> {
+				generations.incrementAndGet();
+				createGeneratedPreviewDocuments(plan, output);
+			}, dataRoot);
+			dialog.setPrintAction(_ -> {
+				prints.incrementAndGet();
+				return true;
+			});
+			holder.set(dialog);
+			dialog.show();
+			dialog.startGeneration(destination);
+		});
+		ExamBuilderDialog dialog = holder.get();
+		try {
+			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			Button print = robot.lookup("#exam-builder-print-pdf").queryButton();
+			assertFalse(print.isDisabled());
+			permitted.set(false);
+			robot.interact(print::fire);
+			assertEquals(0, prints.get());
+			assertTrue(print.isDisabled());
+			robot.interact(() -> dialog.startGeneration(destination));
+			assertEquals(1, generations.get());
+			assertTrue(robot.lookup("#exam-builder-status").queryAs(Label.class).getText()
+					.contains("Contributor context"));
 		} finally {
 			robot.interact(dialog::close);
 		}
@@ -1065,6 +1125,8 @@ class ExamBuilderDialogTest {
 		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((settings, plan, output) -> {
 				settingsUsed.set(settings);
 				planUsed.set(plan);
@@ -1176,6 +1238,8 @@ class ExamBuilderDialogTest {
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty(),
 					questions::findAll);
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, plan, output) -> createGeneratedPreviewDocuments(plan, output), dataRoot);
 			TextField year = (TextField) dialog.getDialogPane().getContent().lookup("#exam-builder-year");
 			year.setText(Integer.toString(fixture.store().currentYear()));
@@ -1256,6 +1320,8 @@ class ExamBuilderDialogTest {
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty(),
 					questions::findAll);
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, plan, output) -> {
 				generationCalls.incrementAndGet();
 				createGeneratedPreviewDocuments(plan, output);
@@ -1475,6 +1541,8 @@ class ExamBuilderDialogTest {
 		robot.interact(() -> {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty(),
 					questions::findAll);
+			dialog.configureOutputAuthority(() -> {
+			});
 			dialog.configureGeneration((_, _, _) -> {
 				throw new AssertionError("PDF generation is not expected.");
 			}, tempDirectory);

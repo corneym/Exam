@@ -55,6 +55,11 @@ final class WorkAssignmentArchiveFixture {
 	}
 
 	static Path write(Path destination) throws Exception {
+		return write(destination, "Biology");
+	}
+
+	static Path write(Path destination, String subjectName) throws Exception {
+		String providerName = subjectName.equals("Biology") ? "QCAA" : subjectName + " Provider";
 		Instant issued = Instant.parse("2026-11-16T00:00:00Z");
 		ObjectNode current = fields("subject_id", id(1).toString(), "syllabus_name", "Biology 2025");
 		current.put("is_current", 1);
@@ -85,10 +90,10 @@ final class WorkAssignmentArchiveFixture {
 		question.putNull("source_question_id");
 		question.putNull("shared_context_id");
 		question.put("source_capture_required", 0);
-		List<ExchangeRecord> records = List.of(record("SUBJECT", 1, fields("subject_name", "Biology")),
+		List<ExchangeRecord> records = List.of(record("SUBJECT", 1, fields("subject_name", subjectName)),
 				record("SYLLABUS_VERSION", 2, current), record("CURRICULUM_NODE", 13, unit),
 				record("CURRICULUM_NODE", 14, topic), record("CURRICULUM_NODE", 15, subtopic),
-				record("EXAM_PROVIDER", 4, fields("provider_name", "QCAA")), record("EXAM", 3, exam),
+				record("EXAM_PROVIDER", 4, fields("provider_name", providerName)), record("EXAM", 3, exam),
 				record("EXAM_BOOKLET", 5, paper1), record("EXAM_BOOKLET", 6, paper2), record("ANSWER_FILE", 7, answers),
 				record("QUESTION", 10, question),
 				record("SOURCE_DOCUMENT", 8, fields("content_sha256", hash(QUESTION_BYTES))),
@@ -100,8 +105,13 @@ final class WorkAssignmentArchiveFixture {
 		contextValues.put("legacy_capture_enabled", false);
 		ExchangeRecord context = new ExchangeRecord(1, "WORK_ASSIGNMENT_CONTEXT", id(102), id(103), null,
 				contextValues);
-		ExamWorkAssetIndex index = new ExamWorkAssetIndex(
-				List.of(reference(8, QUESTION_PATH, QUESTION_BYTES), reference(9, ANSWER_PATH, ANSWER_BYTES)));
+		ExamWorkAssetIndex index = new ExamWorkAssetIndex(List.of(
+				reference(8,
+						QUESTION_PATH.replace("/Biology/", "/" + subjectName + "/").replace("/QCAA/",
+								"/" + providerName + "/"),
+						QUESTION_BYTES),
+				reference(9, ANSWER_PATH.replace("/Biology/", "/" + subjectName + "/").replace("/QCAA/",
+						"/" + providerName + "/"), ANSWER_BYTES)));
 		ExamWorkJsonlCodec codec = new ExamWorkJsonlCodec();
 		Map<String, byte[]> contents = new LinkedHashMap<>();
 		ByteArrayOutputStream recordBytes = new ByteArrayOutputStream();
@@ -137,7 +147,7 @@ final class WorkAssignmentArchiveFixture {
 		int schema = SqliteDatabase.latestSchemaVersion();
 		String version = ApplicationVersion.current();
 		ExamWorkManifest manifest = new ExamWorkManifest(1, id(100), ExamWorkPackageType.WORK_ASSIGNMENT, issued,
-				id(101), id(101), id(1), "Biology", id(102), id(103), version, version, schema, schema,
+				id(101), id(101), id(1), subjectName, id(102), id(103), version, version, schema, schema,
 				new Scope(ScopeLevel.EXAMS, List.of(id(3)), List.of()), entries);
 		try (OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW,
 				StandardOpenOption.WRITE)) {

@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.scorm;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -115,7 +117,8 @@ class ScormMultipartExportIntegrationTest {
 						new QuestionApplicabilityMatch(mixedQuestion, currentDescriptor)),
 				new CurriculumSearchNodeExpansionService(curriculumRepository));
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrieval,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrieval));
 		PdfStore pdfStore = new PdfStore(pdfRoot);
 		QuestionExtractor extractor = new QuestionExtractor();
 		RevisionExportService revisionService = new RevisionExportService(corpusBuilder,
@@ -215,7 +218,8 @@ class ScormMultipartExportIntegrationTest {
 
 		// The multipart SCORM fixture exercises normal fully included applicability.
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrievalService));
 		PdfStore pdfStore = new PdfStore(pdfRoot);
 		QuestionExtractor extractor = new QuestionExtractor();
 		RevisionExportService revisionExportService = new RevisionExportService(corpusBuilder,

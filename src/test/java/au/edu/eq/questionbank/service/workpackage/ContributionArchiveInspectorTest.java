@@ -32,6 +32,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,8 @@ import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityReposito
 import au.edu.eq.questionbank.repository.sqlite.HistoricalSchemaFixture;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
+import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkArchiveWriter.EntrySource;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkAssetIndex.Reference;
@@ -4322,6 +4325,100 @@ class ContributionArchiveInspectorTest {
 
 	private Fixture fixture() throws Exception {
 		return fixture(false);
+	}
+
+	@Test
+	void incorporationRejectsHodAuthorityAtIntakeReviewApprovalAndApplication() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Permission test", "permission-return.examwork");
+		var intake = new MasterContributionIntake(fixture.master());
+		UUID packageId = intake.receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		markImportedForPermissionTest(fixture.master(), 1);
+		assertThrows(SQLException.class, () -> intake.receive(archive));
+		assertThrows(SQLException.class, () -> new MasterContributionReviewPlanner(fixture.master()).plan(packageId));
+		assertThrows(SQLException.class,
+				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
+		var coordinator = new MasterContributionApplicationCoordinator(fixture.master());
+		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId()));
+		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId(), archive,
+				new ManagedDataLayout(directory.resolve("coordinator"))));
+		assertTrue(coordinator.find(review.reviewId()).isEmpty());
+		assertEquals("Biology question", masterQuestionText(fixture.master()));
+		assertEquals(WorkAssignmentLedger.State.ACTIVE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+	}
+
+	@Test
+	void selectedUnrelatedContributorAssignmentBlocksStaleCoordinatorReview() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Permission test", "permission-return.examwork");
+		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		ApplicationConfig masterConfig = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
+		new WorkAssignmentInstallationCoordinator(masterConfig)
+				.install(WorkAssignmentArchiveFixture.write(directory.resolve("other-assignment.examwork"), "Physics"));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.master()).active().isPresent());
+		assertThrows(SQLException.class, () -> new MasterContributionIntake(fixture.master()).receive(archive));
+		assertThrows(SQLException.class, () -> new MasterContributionReviewPlanner(fixture.master()).plan(packageId));
+		assertThrows(SQLException.class,
+				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
+		var coordinator = new MasterContributionApplicationCoordinator(fixture.master());
+		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId()));
+		assertTrue(coordinator.find(review.reviewId()).isEmpty());
+		new SqliteContributorAssignmentSessionRepository(fixture.master()).clearActive();
+		assertFalse(coordinator.execute(review.reviewId()).duplicate());
+	}
+
+	@Test
+	void importedHodCanPublishAndReturnActiveContribution() throws Exception {
+		Fixture fixture = fixture();
+		var session = new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().orElseThrow();
+		markImportedForPermissionTest(fixture.contributor(), session.subjectLocalId());
+		Path archive = publish(fixture, "HoD contributor returned work", "hod-return.examwork");
+		assertTrue(Files.isRegularFile(archive));
+		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		assertFalse(
+				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId()).duplicate());
+		assertEquals("HoD contributor returned work", questionTextForCode(fixture.master(), "2"));
+	}
+
+	@Test
+	void incorporationRollsBackWhenWorkspaceChangesBeforeCommit() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Must roll back", "stale-workspace.examwork");
+		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		var checks = new AtomicInteger();
+		var coordinator = new MasterContributionApplicationCoordinator(fixture.master(), () -> {
+			if (checks.incrementAndGet() == 2) {
+				throw new IllegalStateException("Workspace changed before commit");
+			}
+		});
+		assertThrows(IllegalStateException.class, () -> coordinator.execute(review.reviewId()));
+		assertEquals(2, checks.get());
+		assertTrue(coordinator.find(review.reviewId()).isEmpty());
+		assertEquals(WorkAssignmentLedger.State.ACTIVE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+		assertFalse(
+				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId()).duplicate());
+	}
+
+	private void markImportedForPermissionTest(SqliteDatabase database, long subjectId) throws SQLException {
+		UUID packageId = UUID.randomUUID();
+		UUID subjectIdentity = new SqlitePortableIdentityRepository(database)
+				.findByLocalId(EntityType.SUBJECT, subjectId).orElseThrow().portableId();
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			new SqliteSubjectImportLedger(database).recordPackage(connection,
+					new SqliteSubjectImportLedger.PackageEntry(packageId, "a".repeat(64), UUID.randomUUID(),
+							subjectIdentity, "b".repeat(64), "c".repeat(64),
+							SqliteSubjectImportLedger.PackageOutcome.APPLIED, "fixture-backup.zip",
+							"Permission fixture"));
+			new SqliteImportedSubjectAuthorityRepository(database).recordImported(connection, subjectId, packageId);
+			connection.commit();
+		}
 	}
 
 	private Fixture fixture(boolean includeOriginalImage) throws Exception {

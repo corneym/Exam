@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
@@ -322,7 +323,16 @@ public final class ContributorCorpusScopeResolver {
 		}
 	}
 
-	private ContributorCorpusScope resolve(Connection connection, long subjectId) throws SQLException {
+	/**
+	 * Resolves authority in the caller's transaction without committing or closing
+	 * it.
+	 *
+	 * @param connection consistent caller-owned connection
+	 * @param subjectId  persisted Subject identity
+	 * @return current immutable operational scope
+	 * @throws SQLException if authority is missing or inconsistent
+	 */
+	public ContributorCorpusScope resolve(Connection connection, long subjectId) throws SQLException {
 		if (!exists(connection, "SELECT 1 FROM subjects WHERE id = ?", subjectId)) {
 			throw new SQLException("Working Subject no longer exists");
 		}
@@ -370,6 +380,59 @@ public final class ContributorCorpusScopeResolver {
 		Set<Long> hiddenQuestions = hiddenRecords(connection, visible, EntityType.QUESTION);
 		Set<Long> hiddenAnswers = hiddenRecords(connection, visible, EntityType.ANSWER);
 		return new ContributorCorpusScope(subjectId, context, null, visible, hiddenQuestions, hiddenAnswers);
+	}
+
+	/**
+	 * Resolves fresh output authority, translating persistence failures for output
+	 * APIs.
+	 *
+	 * @param subject requested Subject
+	 * @return current Coordinator or HoD scope
+	 * @throws IllegalStateException if authority is unavailable or output is
+	 *                               prohibited
+	 */
+	public ContributorCorpusScope requireOutput(Subject subject) {
+		try {
+			ContributorCorpusScope scope = resolve(subject);
+			if (!scope.permitsOutput()) {
+				throw new IllegalStateException("Output is unavailable in " + scope.context() + " context.");
+			}
+			return scope;
+		} catch (SQLException failure) {
+			throw new IllegalStateException("Cannot establish output authority.", failure);
+		}
+	}
+
+	void requireContributionIncorporation(Connection connection, UUID assignmentId) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT identity.local_id
+				FROM exam_work_assignments assignment
+				JOIN portable_entity_identities identity
+				  ON identity.entity_type = 'SUBJECT'
+				 AND identity.portable_id = assignment.subject_portable_id AND identity.retired = 0
+				JOIN installation_identity local ON local.installation_id = assignment.master_installation_id
+				WHERE assignment.assignment_id = ? AND local.singleton_id = 1
+				""")) {
+			statement.setString(1, assignmentId.toString());
+			try (ResultSet row = statement.executeQuery()) {
+				if (!row.next() || !resolve(connection, row.getLong(1)).permitsContributionIncorporation()) {
+					throw new SQLException("Contribution incorporation requires ordinary Coordinator authority.");
+				}
+			}
+		}
+	}
+
+	void requireContributionPackage(Connection connection, UUID packageId) throws SQLException {
+		try (PreparedStatement statement = connection
+				.prepareStatement("SELECT assignment_id FROM contribution_intake_packages WHERE package_id = ?")) {
+			statement.setString(1, packageId.toString());
+			try (ResultSet row = statement.executeQuery()) {
+				if (!row.next()) {
+					throw new SQLException("Contribution has not been received.");
+				}
+				requireContributionIncorporation(connection, UUID.fromString(row.getString(1)));
+			}
+		}
 	}
 
 	private Set<Long> ordinaryExamIds(Connection connection, long subjectId, Set<Long> assignedExams)

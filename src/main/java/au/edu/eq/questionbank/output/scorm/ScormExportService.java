@@ -98,6 +98,7 @@ public final class ScormExportService {
 		if (progress == null) {
 			throw new NullPointerException("progress");
 		}
+		var authority = revisionExportService.requireOutputScope(request.getSubject());
 		Path destination = request.getDestination().toAbsolutePath().normalize();
 		validateDestination(destination);
 		Path parent = destination.getParent();
@@ -145,7 +146,12 @@ public final class ScormExportService {
 			// the archive.
 			packageValidator.validate(revisionRoot);
 			progress.update("Creating SCORM ZIP...", 0, 0);
-			zipWriter.write(revisionRoot, destination);
+			zipWriter.write(revisionRoot, destination, () -> {
+				if (!authority.equals(revisionExportService.requireOutputScope(request.getSubject()))) {
+					throw new IllegalStateException(
+							"Corpus authority changed during SCORM generation. Retry the export.");
+				}
+			});
 			progress.update("SCORM export complete.", 1, 1);
 			return new ScormExportResult(destination, revisionResult.getStatistics());
 		} catch (IOException | RuntimeException exception) {

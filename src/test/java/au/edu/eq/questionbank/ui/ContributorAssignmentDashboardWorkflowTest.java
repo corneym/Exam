@@ -308,6 +308,12 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertFalse(remove.isDisabled());
 		assertFalse(contribution.isDisable());
 		assertTrue(snapshot.isDisable());
+		for (String id : List.of("export-revision-html", "export-revision-scorm", "questions-exam-builder",
+				"import-contribution")) {
+			MenuItem protectedItem = menuBar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
+					.filter(item -> id.equals(item.getId())).findFirst().orElseThrow();
+			assertTrue(protectedItem.isDisable(), id);
+		}
 
 		// There is no separate assignment mode to exit or Switch button.
 		robot.interact(() -> {

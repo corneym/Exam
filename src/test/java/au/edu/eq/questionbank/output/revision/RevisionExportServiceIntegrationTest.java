@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.revision;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -145,7 +147,8 @@ class RevisionExportServiceIntegrationTest {
 			// Existing integration output remains fully included unless a fixture
 			// explicitly supplies a Question-specific exclusion.
 			RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(repository, retrieval,
-					new InMemoryQuestionOutputApplicabilityRepository());
+					new InMemoryQuestionOutputApplicabilityRepository(),
+					RevisionOutputScopeFixture.forRetrieval(retrieval));
 			PdfStore pdfStore = new PdfStore(pdfRoot);
 			QuestionExtractor extractor = new QuestionExtractor();
 			service = new RevisionExportService(corpusBuilder, new RevisionPresentationPlanner(),

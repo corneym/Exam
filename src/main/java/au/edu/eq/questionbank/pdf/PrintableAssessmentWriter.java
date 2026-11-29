@@ -11,9 +11,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 import javax.imageio.ImageIO;
 
@@ -28,6 +31,11 @@ import au.edu.eq.questionbank.model.ImageQuestionContentPart;
 import au.edu.eq.questionbank.model.ImageSharedContextContentPart;
 import au.edu.eq.questionbank.model.PdfQuestionContentPart;
 import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
+import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.model.QuestionContentPart;
 import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.SharedContextContentPart;
@@ -46,15 +54,89 @@ import au.edu.eq.questionbank.service.audit.QuestionCorpusAudit;
 public final class PrintableAssessmentWriter {
 
 	private final PdfStore pdfStore;
+	private final Function<Subject, ContributorCorpusScope> scopeResolver;
+	private SqliteQuestionRepository persistedQuestions;
 
 	/**
-	 * Creates an examination writer using the existing managed PDF resolver.
+	 * Creates a compatibility writer without application authority. Rendering and
+	 * generation fail closed; application callers must supply the database through
+	 * an authority-aware constructor.
 	 *
 	 * @param pdfStore managed PDF resolver
 	 * @throws NullPointerException if the resolver is null
 	 */
 	public PrintableAssessmentWriter(PdfStore pdfStore) {
+		this(pdfStore, _ -> {
+			throw new IllegalStateException("Examination output requires an authority resolver.");
+		});
+	}
+
+	/**
+	 * Creates an examination writer with fresh operational authority resolution.
+	 *
+	 * @param pdfStore managed PDF resolver
+	 * @param database authoritative Question Bank database
+	 * @throws NullPointerException if an argument is null
+	 */
+	public PrintableAssessmentWriter(PdfStore pdfStore, SqliteDatabase database) {
+		this(pdfStore, database, () -> {
+		});
+	}
+
+	/**
+	 * Creates a persistence-backed writer with additional application lifecycle
+	 * checks.
+	 *
+	 * @param pdfStore     managed PDF resolver
+	 * @param database     authoritative Question Bank database
+	 * @param contextCheck additional lifecycle check; cannot replace persisted
+	 *                     authority
+	 * @throws NullPointerException if an argument is null
+	 */
+	public PrintableAssessmentWriter(PdfStore pdfStore, SqliteDatabase database, Runnable contextCheck) {
+		this(pdfStore, subject -> {
+			contextCheck.run();
+			return new ContributorCorpusScopeResolver(database).requireOutput(subject);
+		});
+		Objects.requireNonNull(contextCheck, "contextCheck");
+		persistedQuestions = new SqliteQuestionRepository(Objects.requireNonNull(database, "database"));
+	}
+
+	PrintableAssessmentWriter(PdfStore pdfStore, Function<Subject, ContributorCorpusScope> scopeResolver) {
 		this.pdfStore = Objects.requireNonNull(pdfStore, "pdfStore");
+		this.scopeResolver = Objects.requireNonNull(scopeResolver, "scopeResolver");
+	}
+
+	private ContributorCorpusScope requireOutput(PrintableAssessmentPlan plan) {
+		List<Question> questions = new ArrayList<>();
+		plan.getMultipleChoice().forEach(item -> questions.add(item.question()));
+		plan.getPaperOne().forEach(item -> questions.add(item.question()));
+		plan.getPaperTwo().forEach(item -> questions.add(item.question()));
+		if (questions.isEmpty()) {
+			throw new IllegalStateException("Examination output requires a non-empty authorised selection.");
+		}
+		Subject subject = questions.getFirst().getExam().getSubject();
+		ContributorCorpusScope scope = Objects.requireNonNull(scopeResolver.apply(subject), "output scope");
+		if (scope.subjectId() != subject.getId() || !scope.permitsOutput()
+				|| questions.stream().anyMatch(question -> !scope.includesAnswer(question))) {
+			throw new IllegalStateException("Examination selection is outside current output authority.");
+		}
+		if (persistedQuestions != null) {
+			for (Question selected : questions) {
+				Question current = persistedQuestions.findById(selected.getId()).orElseThrow(
+						() -> new IllegalStateException("A selected examination Question no longer exists."));
+				if (!scope.includesAnswer(current) || current.getBooklet().getId() != selected.getBooklet().getId()
+						|| current.getExam().getId() != selected.getExam().getId()
+						|| current.getMarks() != selected.getMarks()
+						|| current.getResponseType() != selected.getResponseType()
+						|| !current.getQuestionCode().equals(selected.getQuestionCode())
+						|| current.hasAnswer() != selected.hasAnswer()
+						|| (current.hasAnswer() && current.getAnswer().getId() != selected.getAnswer().getId())) {
+					throw new IllegalStateException("Selected examination content changed. Reopen the examination.");
+				}
+			}
+		}
+		return scope;
 	}
 
 	/**
@@ -76,10 +158,13 @@ public final class PrintableAssessmentWriter {
 	 * @param subject  assessment subject
 	 * @param year     mock assessment year
 	 * @param plan     numbered assessment selections
-	 * @throws IOException if Answer content cannot be reproduced
+	 * @throws IOException           if Answer content cannot be reproduced
+	 * @throws IllegalStateException if current output or selection authority is
+	 *                               unavailable
 	 */
 	public void appendMarkingGuide(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			PrintableAssessmentPlan plan) throws IOException {
+		requireOutput(plan);
 		new PrintableMarkingGuide(pdfStore).append(document, fonts, subject, year, plan);
 	}
 
@@ -95,10 +180,13 @@ public final class PrintableAssessmentWriter {
 	 * @param subject  examination Subject name
 	 * @param year     assessment year
 	 * @param plan     ordered examination selections
-	 * @throws IOException if content cannot be reproduced
+	 * @throws IOException           if content cannot be reproduced
+	 * @throws IllegalStateException if current output or selection authority is
+	 *                               unavailable
 	 */
 	public void appendMultipleChoiceBooklet(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			PrintableAssessmentPlan plan) throws IOException {
+		requireOutput(plan);
 		if (plan.getMultipleChoiceCount() == 0) {
 			return;
 		}
@@ -161,7 +249,9 @@ public final class PrintableAssessmentWriter {
 	 * @param perusalMinutes perusal time in minutes
 	 * @param workingMinutes working time in minutes
 	 * @param plan           numbered assessment selections
-	 * @throws IOException if PDF processing fails
+	 * @throws IOException           if PDF processing fails
+	 * @throws IllegalStateException if current output or selection authority is
+	 *                               unavailable
 	 */
 	public void appendPaperOne(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			int perusalMinutes, int workingMinutes, PrintableAssessmentPlan plan) throws IOException {
@@ -184,10 +274,13 @@ public final class PrintableAssessmentWriter {
 	 * @param perusalMinutes permitted perusal time
 	 * @param workingMinutes permitted working time
 	 * @param plan           numbered assessment selections
-	 * @throws IOException if page content cannot be written
+	 * @throws IOException           if page content cannot be written
+	 * @throws IllegalStateException if current output or selection authority is
+	 *                               unavailable
 	 */
 	public void appendPaperOneOpening(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			int perusalMinutes, int workingMinutes, PrintableAssessmentPlan plan) throws IOException {
+		requireOutput(plan);
 		PrintableExamCover.appendResponseCover(document, fonts, subject, year, 1, perusalMinutes, workingMinutes,
 				plan.getMultipleChoiceCount(), plan.getPaperOneQuestionCount(), plan.getPaperOneShortResponseMarks());
 		PrintableExamCover.appendHatchedPage(document, fonts);
@@ -204,10 +297,13 @@ public final class PrintableAssessmentWriter {
 	 * @param perusalMinutes perusal time in minutes
 	 * @param workingMinutes working time in minutes
 	 * @param plan           numbered assessment selections
-	 * @throws IOException if PDF processing fails
+	 * @throws IOException           if PDF processing fails
+	 * @throws IllegalStateException if current output or selection authority is
+	 *                               unavailable
 	 */
 	public void appendPaperTwo(PDDocument document, PrintableExamFonts fonts, String subject, int year,
 			int perusalMinutes, int workingMinutes, PrintableAssessmentPlan plan) throws IOException {
+		requireOutput(plan);
 		PrintableExamCover.appendResponseCover(document, fonts, subject, year, 2, perusalMinutes, workingMinutes, 0,
 				plan.getPaperTwoQuestionCount(), plan.getPaperTwoTotalMarks());
 		PrintableExamCover.appendHatchedPage(document, fonts);
@@ -227,7 +323,10 @@ public final class PrintableAssessmentWriter {
 	 * @param plan            numbered assessment selections
 	 * @param fontDirectory   directory containing installed font files
 	 * @param outputDirectory destination directory
-	 * @throws IOException if fonts, source PDFs or output files cannot be processed
+	 * @throws IOException           if fonts, source PDFs or output files cannot be
+	 *                               processed
+	 * @throws IllegalStateException if current output or selection authority is
+	 *                               unavailable
 	 */
 	public void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path fontDirectory,
 			Path outputDirectory) throws IOException {
@@ -242,6 +341,7 @@ public final class PrintableAssessmentWriter {
 		Objects.requireNonNull(plan, "plan");
 		Objects.requireNonNull(outputDirectory, "outputDirectory");
 		Objects.requireNonNull(fontLoader, "fontLoader");
+		ContributorCorpusScope authority = requireOutput(plan);
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
 		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
 		boolean hasPaperTwo = !plan.getPaperTwo().isEmpty();
@@ -295,20 +395,47 @@ public final class PrintableAssessmentWriter {
 			allQuestions.addAll(plan.getPaperOne());
 			allQuestions.addAll(plan.getPaperTwo());
 			appendSourceCredit(guide, guideFonts, allQuestions);
-
-			// Finish constructing every document before
-			// publishing the examination files.
-			Files.createDirectories(outputDirectory);
+			Map<Path, PDDocument> documents = new LinkedHashMap<>();
 			if (hasMcq) {
-				saveNewDocument(mcq, mcqPath);
+				documents.put(mcqPath, mcq);
 			}
 			if (hasPaperOne) {
-				saveNewDocument(paperOne, paperOnePath);
+				documents.put(paperOnePath, paperOne);
 			}
 			if (hasPaperTwo) {
-				saveNewDocument(paperTwo, paperTwoPath);
+				documents.put(paperTwoPath, paperTwo);
 			}
-			saveNewDocument(guide, guidePath);
+			documents.put(guidePath, guide);
+			publishDocuments(documents, outputDirectory, plan, authority);
+		}
+	}
+
+	private void publishDocuments(Map<Path, PDDocument> documents, Path outputDirectory, PrintableAssessmentPlan plan,
+			ContributorCorpusScope authority) throws IOException {
+		Path parent = outputDirectory.toAbsolutePath().normalize().getParent();
+		Files.createDirectories(parent);
+		Path staging = Files.createTempDirectory(parent, ".examination-staging-");
+		try {
+
+			// Serialisation can be slow. Finish it privately before the final authority
+			// check, leaving only same-filesystem moves at the publication boundary.
+			for (var document : documents.entrySet()) {
+				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()));
+			}
+			if (!authority.equals(requireOutput(plan))) {
+				throw new IOException("Corpus authority changed during examination generation. Retry generation.");
+			}
+			Files.createDirectories(outputDirectory);
+			for (Path destination : documents.keySet()) {
+
+				// Never overwrite a file created by another operation while rendering.
+				Files.move(staging.resolve(destination.getFileName()), destination);
+			}
+		} finally {
+			for (Path destination : documents.keySet()) {
+				Files.deleteIfExists(staging.resolve(destination.getFileName()));
+			}
+			Files.delete(staging);
 		}
 	}
 

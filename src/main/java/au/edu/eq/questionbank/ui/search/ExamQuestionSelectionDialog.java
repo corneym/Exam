@@ -13,6 +13,8 @@ import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.SourceQuestion;
 import au.edu.eq.questionbank.repository.assessment.QuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.repository.curriculum.CurriculumRepository;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
@@ -60,6 +62,7 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 	private final CheckBox availableOnlyCheckBox = new CheckBox("Show available questions only");
 	private final int cohortYear;
 	private final Set<Long> lockedQuestionIds;
+	private final Supplier<ContributorCorpusScope> scopeSupplier;
 
 	/**
 	 * Creates a read-only examination Question selector without an external annual
@@ -113,10 +116,45 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 			Supplier<List<Question>> allQuestionsSupplier, QuestionPreviewService previewService,
 			QuestionOutputApplicabilityRepository outputApplicabilityRepository,
 			PerformanceRecorder performanceRecorder, int cohortYear, Set<Long> lockedQuestionIds) {
+		this(owner, draft, section, curriculumRepository, retrievalService, allQuestionsSupplier, previewService,
+				outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds, () -> {
+					if (outputApplicabilityRepository instanceof SqliteQuestionOutputApplicabilityRepository sqlite) {
+						return sqlite.resolveCorpusScope(draft.getSubject());
+					}
+					throw new IllegalStateException("Examination selection requires an authority resolver.");
+				});
+	}
+
+	/**
+	 * Creates an examination selector with fresh authority for search and
+	 * acceptance.
+	 *
+	 * @param owner                         owning window
+	 * @param draft                         destination draft
+	 * @param section                       destination section
+	 * @param curriculumRepository          curriculum lookup
+	 * @param retrievalService              Question retrieval
+	 * @param allQuestionsSupplier          complete persisted corpus
+	 * @param previewService                preview renderer
+	 * @param outputApplicabilityRepository output exclusions
+	 * @param performanceRecorder           diagnostics
+	 * @param cohortYear                    examination year
+	 * @param lockedQuestionIds             annual reservation snapshot
+	 * @param scopeSupplier                 fresh authoritative output scope
+	 * @throws NullPointerException     if a required argument is null
+	 * @throws IllegalArgumentException if cohortYear is not positive
+	 */
+	public ExamQuestionSelectionDialog(Window owner, ExamBuilderDraft draft, ExamBuilderDraft.Section section,
+			CurriculumRepository curriculumRepository, QuestionRetrievalService retrievalService,
+			Supplier<List<Question>> allQuestionsSupplier, QuestionPreviewService previewService,
+			QuestionOutputApplicabilityRepository outputApplicabilityRepository,
+			PerformanceRecorder performanceRecorder, int cohortYear, Set<Long> lockedQuestionIds,
+			Supplier<ContributorCorpusScope> scopeSupplier) {
 		if (cohortYear < 1) {
 			throw new IllegalArgumentException("Cohort year must be positive.");
 		}
 		this.draft = Objects.requireNonNull(draft, "draft");
+		this.scopeSupplier = Objects.requireNonNull(scopeSupplier, "scopeSupplier");
 		this.section = Objects.requireNonNull(section, "section");
 		this.allQuestionsSupplier = Objects.requireNonNull(allQuestionsSupplier, "allQuestionsSupplier");
 		this.cohortYear = cohortYear;
@@ -124,7 +162,8 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		initOwner(Objects.requireNonNull(owner, "owner"));
 		searchPane = new QuestionSearchPane(draft.getSubject(), curriculumRepository, retrievalService, this::getCorpus,
 				previewService, outputApplicabilityRepository,
-				QuestionSearchNarrowing.forResponseType(section.responseType()), performanceRecorder);
+				QuestionSearchNarrowing.forResponseType(section.responseType()), performanceRecorder,
+				this::requireScope);
 		searchPane.setId("exam-question-search-pane");
 
 		// Exam Builder must not modify the source Question Bank.
@@ -140,6 +179,14 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 		checkedQuestions.clear();
 		searchPane.refreshExamSelection();
 		updateSelectionSummary();
+	}
+
+	private ContributorCorpusScope requireScope() {
+		ContributorCorpusScope scope = Objects.requireNonNull(scopeSupplier.get(), "output scope");
+		if (!scope.permitsOutput() || scope.subjectId() != draft.getSubject().getId()) {
+			throw new IllegalStateException("Examination selection is unavailable in the current context.");
+		}
+		return scope;
 	}
 
 	private void configureDialog() {
@@ -186,6 +233,14 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 			if (buttonType != addButtonType || checkedQuestions.isEmpty()) {
 				return null;
 			}
+			try {
+				ContributorCorpusScope scope = requireScope();
+				if (checkedQuestions.values().stream().anyMatch(question -> !scope.includesAnswer(question))) {
+					return null;
+				}
+			} catch (RuntimeException failure) {
+				return null;
+			}
 
 			// Validate complete pending groups before returning them
 			// to the owning examination.
@@ -213,17 +268,24 @@ public final class ExamQuestionSelectionDialog extends Dialog<List<Question>> {
 	}
 
 	private List<Question> resolveWholeQuestion(Question question) {
+		ContributorCorpusScope scope;
+		try {
+			scope = requireScope();
+		} catch (RuntimeException failure) {
+			return List.of();
+		}
 		List<Question> cached = eligibleGroups.get(question.getId());
 		if (cached != null) {
-			return cached;
+			return cached.stream().allMatch(scope::includesAnswer) ? cached : List.of();
 		}
 		List<Question> group = draft.eligibleWholeQuestion(section, question, getCorpus());
 
 		// Reject the entire group if any constituent is already
 		// reserved, including constituents hidden by Search filters.
-		List<Question> resolved = group.stream().anyMatch(candidate -> lockedQuestionIds.contains(candidate.getId()))
-				? List.of()
-				: group;
+		List<Question> resolved = group.stream().anyMatch(
+				candidate -> lockedQuestionIds.contains(candidate.getId()) || !scope.includesAnswer(candidate))
+						? List.of()
+						: group;
 		eligibleGroups.put(question.getId(), resolved);
 		for (Question constituent : group) {
 			eligibleGroups.put(constituent.getId(), resolved);

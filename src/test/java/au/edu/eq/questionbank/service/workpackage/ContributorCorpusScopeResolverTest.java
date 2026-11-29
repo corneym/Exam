@@ -24,6 +24,41 @@ import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
+import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
+import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
+import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
+import au.edu.eq.questionbank.output.revision.RevisionExportService;
+import au.edu.eq.questionbank.output.revision.RevisionExportRequest;
+import au.edu.eq.questionbank.output.revision.RevisionQuestionAssetRenderer;
+import au.edu.eq.questionbank.output.revision.RevisionSharedContextAssetRenderer;
+import au.edu.eq.questionbank.output.revision.RevisionAnswerAssetRenderer;
+import au.edu.eq.questionbank.output.revision.RevisionExportValidator;
+import au.edu.eq.questionbank.output.scorm.ScormExportService;
+import au.edu.eq.questionbank.output.scorm.ScormExportRequest;
+import au.edu.eq.questionbank.output.scorm.ScormManifestWriter;
+import au.edu.eq.questionbank.output.scorm.ScormSchemaSupport;
+import au.edu.eq.questionbank.output.scorm.ScormPackageValidator;
+import au.edu.eq.questionbank.output.scorm.ScormZipWriter;
+import au.edu.eq.questionbank.pdf.PdfStore;
+import au.edu.eq.questionbank.pdf.QuestionExtractor;
+import au.edu.eq.questionbank.pdf.PrintableAssessmentWriter;
+import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
+import au.edu.eq.questionbank.pdf.PrintableExamFonts;
+import au.edu.eq.questionbank.pdf.PrintableExamSettings;
+import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.QuestionRegion;
+import au.edu.eq.questionbank.model.QuestionResponseType;
+import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
+import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
+import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
+import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteContributorBaselineWriteGuard;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
@@ -47,6 +82,226 @@ class ContributorCorpusScopeResolverTest {
 	private ContributorCorpusScopeResolver resolver;
 	private Session assignment;
 	private Subject subject;
+
+	@Test
+	void persistedCoordinatorAndHodOutputWorksButContributorAndDeletedAnswerFailClosed() throws Exception {
+		sessions.clearActive();
+		Question question = createLocalOutputQuestion();
+		Subject local = question.getExam().getSubject();
+		var plan = new PrintableAssessmentPlan(List.of(question), List.of(), List.of());
+		var writer = new PrintableAssessmentWriter(new PdfStore(new ManagedDataLayout(config.dataRoot())), database);
+		var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+		var fonts = new PrintableExamFonts(font, font, font, font);
+		try (PDDocument coordinatorPdf = new PDDocument()) {
+			writer.appendMultipleChoiceBooklet(coordinatorPdf, fonts, local.getName(), 2027, plan);
+			assertTrue(coordinatorPdf.getNumberOfPages() > 0);
+		}
+		var html = revisionService();
+		assertEquals(1, html.findExportableUnits(local).size());
+		assertEquals(1, html.export(new RevisionExportRequest(local, directory.resolve("coordinator-html")))
+				.getStatistics().getRenderableQuestions());
+		assertEquals(1, scormService(html).export(new ScormExportRequest(local, directory.resolve("coordinator.zip")))
+				.getStatistics().getRenderableQuestions());
+		importAuthority(local, question.getExam().getId());
+		try (PDDocument hodPdf = new PDDocument()) {
+			writer.appendMarkingGuide(hodPdf, fonts, local.getName(), 2027, plan);
+			assertTrue(hodPdf.getNumberOfPages() > 0);
+		}
+		assertEquals(1, html.export(new RevisionExportRequest(local, directory.resolve("hod-rendered-html")))
+				.getStatistics().getRenderableQuestions());
+		assertEquals(1, scormService(html).export(new ScormExportRequest(local, directory.resolve("hod-rendered.zip")))
+				.getStatistics().getRenderableQuestions());
+		sessions.select(assignment.assignmentId());
+		try (PDDocument blocked = new PDDocument()) {
+			assertThrows(IllegalStateException.class,
+					() -> writer.appendMarkingGuide(blocked, fonts, local.getName(), 2027, plan));
+		}
+		sessions.clearActive();
+	}
+
+	@Test
+	void persistedWriterRejectsRetainedQuestionAfterItsAnswerIsRemoved() throws Exception {
+		sessions.clearActive();
+		Question question = createLocalOutputQuestion();
+		var plan = new PrintableAssessmentPlan(List.of(question), List.of(), List.of());
+		execute("DELETE FROM answers WHERE question_id = ?", question.getId());
+		var writer = new PrintableAssessmentWriter(new PdfStore(new ManagedDataLayout(config.dataRoot())), database);
+		try (PDDocument output = new PDDocument()) {
+			assertThrows(IllegalStateException.class,
+					() -> writer.appendMarkingGuide(output, null, "Physics", 2027, plan));
+		}
+	}
+
+	@Test
+	void savedExaminationAndAnnualReservationsSurviveAssignmentSelectionAndRemoval() throws Exception {
+		sessions.clearActive();
+		Question question = createLocalOutputQuestion();
+		Subject local = question.getExam().getSubject();
+		var store = new SqliteMockExamStore(database);
+		var settings = new PrintableExamSettings(local.getName(), store.currentYear(), 5, 60, 5, 60);
+		var draft = new ExamBuilderDraft(local);
+		assertTrue(draft.add(ExamBuilderDraft.Section.MULTIPLE_CHOICE, question));
+		store.finalise(draft, settings, false);
+		Set<Long> reserved = store.lockedQuestionIds(local, store.currentYear());
+		assertEquals(Set.of(question.getId()), reserved);
+		sessions.select(assignment.assignmentId());
+		assertThrows(SQLException.class, () -> store.findFinalised(draft.getExaminationId(), local));
+		assertThrows(SQLException.class, () -> store.resetCurrentYear(local));
+		new ContributorAssignmentRemovalService(database).removeUnchanged(assignment.assignmentId());
+		assertTrue(store.findFinalised(draft.getExaminationId(), local).orElseThrow().draft().isFinalised());
+		assertEquals(reserved, store.lockedQuestionIds(local, store.currentYear()));
+	}
+
+	private Question createLocalOutputQuestion() throws Exception {
+		var curriculum = new SqliteCurriculumWriter(database);
+		Subject local = curriculum.insertSubject("Physics");
+		var version = curriculum.insertSyllabusVersion(local, "2025", true);
+		var unit = curriculum.insertUnit(version, "1", "Unit", 1);
+		var topic = curriculum.insertTopic(unit, "1.1", "Topic", 1);
+		var classification = curriculum.insertSubtopic(topic, "1.1.1", "Subtopic", 1);
+		var exams = new SqliteExamWriter(database);
+		var booklet = new SqliteExamImporter(database, exams).importExam(local, "QCAA", 2026, "Independent", "Paper 1",
+				WorkAssignmentArchiveFixture.QUESTION_PATH);
+		var questions = new SqliteQuestionRepository(database);
+		Question question = questions.save(booklet, "1", "Independent question", 1,
+				List.of(new QuestionRegion(booklet, 1, 0, 0, 1, 1)), classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		new SqliteAnswerWriter(database, exams).insertAnswer(question, "A", List.of());
+		return questions.findById(question.getId()).orElseThrow();
+	}
+
+	@Test
+	void productionRevisionServicesDenyContributorIncludingImportedHodAndAssignmentOnly() throws Exception {
+		RevisionExportService html = revisionService();
+		ScormExportService scorm = scormService(html);
+		assertOutputDenied(html, scorm);
+		importAuthority(subject, assignment.examLocalId());
+		assertOutputDenied(html, scorm);
+		sessions.clearActive();
+		assertDoesNotThrow(() -> html.export(new RevisionExportRequest(subject, directory.resolve("hod-html"))));
+		assertDoesNotThrow(() -> scorm.export(new ScormExportRequest(subject, directory.resolve("hod.zip"))));
+		assertTrue(Files.exists(directory.resolve("hod-html/index.html")));
+		assertTrue(Files.exists(directory.resolve("hod.zip")));
+	}
+
+	@Test
+	void assignmentOnlyAndUnresolvedAuthorityCannotUseCompatibilityServiceEntryPoints() throws Exception {
+		RevisionExportService html = revisionService();
+		ScormExportService scorm = scormService(html);
+		sessions.clearActive();
+		assertOutputDenied(html, scorm);
+
+		// Corrupt the selection singleton only in this disposable database.
+		execute("DROP TRIGGER trg_contributor_assignment_selection_no_delete");
+		execute("DELETE FROM contributor_assignment_selection");
+		assertOutputDenied(html, scorm);
+	}
+
+	@Test
+	void permittedRevisionCorpusOmitsContributorQuestionsAndAnswersBeforeStatisticsAndExport() throws Exception {
+		execute("""
+				INSERT INTO questions (booklet_id, classification_node_id, question_code, question_text,
+				marks, shared_context_capture_required, response_type)
+				SELECT booklet_id, classification_node_id, '2', 'SECRET CONTRIBUTOR QUESTION', 1, 0, response_type
+				FROM questions LIMIT 1
+				""");
+		execute("INSERT INTO answers (question_id, answer_text) SELECT id, 'SECRET CONTRIBUTOR ANSWER' FROM questions WHERE question_code = '1'");
+		sessions.clearActive();
+		importAuthority(subject, assignment.examLocalId());
+		var corpus = revisionBuilder().build(subject);
+		assertEquals(1, corpus.getStatistics().getUniqueApplicableQuestions());
+		assertEquals(1, corpus.getStatistics().getQuestionsWithoutAnswers());
+		assertTrue(
+				new SqliteQuestionRepository(database).findAll().stream().anyMatch(question -> question.hasAnswer()));
+		var html = revisionService();
+		assertTrue(html.findExportableUnits(subject).isEmpty()); // baseline awaits capture
+		var result = html.export(new RevisionExportRequest(subject, directory.resolve("scoped-html")));
+		assertEquals(corpus.getStatistics().getUniqueApplicableQuestions(),
+				result.getStatistics().getUniqueApplicableQuestions());
+		try (var files = Files.walk(result.getDestination())) {
+			for (Path file : files.filter(path -> path.toString().endsWith(".html")).toList()) {
+				String content = Files.readString(file);
+				assertFalse(content.contains("SECRET CONTRIBUTOR"));
+			}
+		}
+	}
+
+	@Test
+	void htmlPublicationRejectsAuthorityChangedDuringGenerationAndCleansStaging() throws Exception {
+		sessions.clearActive();
+		importAuthority(subject, assignment.examLocalId());
+		Path destination = directory.resolve("stale-html");
+		assertThrows(IllegalStateException.class, () -> revisionService()
+				.export(new RevisionExportRequest(subject, destination), (message, completed, total) -> {
+					if (message.equals("Publishing export...")) {
+						selectAssignment();
+					}
+				}));
+		assertFalse(Files.exists(destination));
+		try (var files = Files.list(directory)) {
+			assertFalse(files.anyMatch(path -> path.getFileName().toString().startsWith("stale-html.staging-")));
+		}
+	}
+
+	@Test
+	void scormPublicationRejectsAuthorityChangedAfterRevisionGeneration() throws Exception {
+		sessions.clearActive();
+		importAuthority(subject, assignment.examLocalId());
+		Path destination = directory.resolve("stale.zip");
+		assertThrows(IllegalStateException.class, () -> scormService(revisionService())
+				.export(new ScormExportRequest(subject, destination), (message, completed, total) -> {
+					if (message.equals("Creating SCORM ZIP...")) {
+						selectAssignment();
+					}
+				}));
+		assertFalse(Files.exists(destination));
+		try (var files = Files.list(directory)) {
+			assertFalse(files.anyMatch(path -> path.getFileName().toString().startsWith(".scorm-work-")));
+		}
+	}
+
+	private void selectAssignment() {
+		try {
+			sessions.select(assignment.assignmentId());
+		} catch (SQLException failure) {
+			throw new IllegalStateException(failure);
+		}
+	}
+
+	private void assertOutputDenied(RevisionExportService html, ScormExportService scorm) {
+		assertThrows(IllegalStateException.class, () -> revisionBuilder().build(subject));
+		assertThrows(IllegalStateException.class, () -> html.findExportableUnits(subject));
+		assertThrows(IllegalStateException.class, () -> html.isDescriptorGroupingAvailable(subject));
+		assertThrows(IllegalStateException.class, () -> scorm.findExportableUnits(subject));
+		assertThrows(IllegalStateException.class,
+				() -> html.export(new RevisionExportRequest(subject, directory.resolve("denied-html"))));
+		assertThrows(IllegalStateException.class,
+				() -> scorm.export(new ScormExportRequest(subject, directory.resolve("denied.zip"))));
+		assertFalse(Files.exists(directory.resolve("denied-html")));
+		assertFalse(Files.exists(directory.resolve("denied.zip")));
+	}
+
+	private RevisionCorpusBuilder revisionBuilder() {
+		var curriculum = new SqliteCurriculumRepository(database);
+		var retrieval = new QuestionRetrievalService(new SqliteQuestionRepository(database),
+				new CurriculumSearchNodeExpansionService(curriculum));
+		return new RevisionCorpusBuilder(curriculum, retrieval,
+				new SqliteQuestionOutputApplicabilityRepository(database));
+	}
+
+	private RevisionExportService revisionService() {
+		PdfStore store = new PdfStore(new ManagedDataLayout(config.dataRoot()));
+		QuestionExtractor extractor = new QuestionExtractor();
+		return new RevisionExportService(revisionBuilder(), new RevisionPresentationPlanner(),
+				new RevisionQuestionAssetRenderer(store, extractor),
+				new RevisionSharedContextAssetRenderer(store, extractor),
+				new RevisionAnswerAssetRenderer(store, extractor), new RevisionExportValidator());
+	}
+
+	private ScormExportService scormService(RevisionExportService html) {
+		return new ScormExportService(html, new ScormManifestWriter(), new ScormSchemaSupport(),
+				new ScormPackageValidator(), new ScormZipWriter());
+	}
 
 	@BeforeEach
 	void installDisposableAssignment() throws Exception {
