@@ -11,7 +11,7 @@ import au.edu.eq.questionbank.repository.identity.SqliteExamAssignmentGraphReade
 import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Key;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 
 /**
  * Verifies that an installed Exam graph exactly matches its issued baseline.
@@ -38,7 +38,7 @@ final class AssignmentBaselineVerifier {
 	private static Map<Key, ExchangeRecord> index(List<ExchangeRecord> records) throws SQLException {
 		Map<Key, ExchangeRecord> result = new LinkedHashMap<>();
 		for (ExchangeRecord record : records) {
-			Key key = SubjectReconciliationReview.recordKey(record.recordType(), record.recordId());
+			Key key = SubjectImportApprovalPlan.recordKey(record.recordType(), record.recordId());
 			if (result.putIfAbsent(key, record) != null) {
 				throw new SQLException("Duplicate portable record: " + key);
 			}

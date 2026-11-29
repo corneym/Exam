@@ -33,7 +33,6 @@ import au.edu.eq.questionbank.model.ExamProvider;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
-import au.edu.eq.questionbank.service.workpackage.SubjectReconciliationReview.Decision;
 
 class PortableSemanticImportIntegrationTest {
 
@@ -67,10 +66,10 @@ class PortableSemanticImportIntegrationTest {
 		// import.
 		new ExamWorkArchiveValidator().validate(crafted, ApplicationVersion.current(),
 				SqliteDatabase.latestSchemaVersion());
-		SubjectImportApprovalPlan plan = assignment ? null : approve(fixture, crafted);
+		SubjectSnapshotIntakePreview.Inspection inspection = assignment ? null : approve(fixture, crafted);
 		List<String> before = databaseContents(fixture.database());
 		PackageFormatException failure = assertThrows(PackageFormatException.class,
-				() -> install(fixture, crafted, plan, assignment));
+				() -> install(fixture, crafted, inspection, assignment));
 		assertTrue(failure.getMessage().toLowerCase(Locale.ROOT)
 				.contains(expectedMessage(defect).toLowerCase(Locale.ROOT)), failure.getMessage());
 		assertEquals(before, databaseContents(fixture.database()),
@@ -99,8 +98,8 @@ class PortableSemanticImportIntegrationTest {
 						replaceValues(records, question, values);
 					}
 				});
-		SubjectImportApprovalPlan plan = assignment ? null : approve(fixture, crafted);
-		assertFalse(install(fixture, crafted, plan, assignment));
+		SubjectSnapshotIntakePreview.Inspection inspection = assignment ? null : approve(fixture, crafted);
+		assertFalse(install(fixture, crafted, inspection, assignment));
 
 		// Normal repository loading must reconstruct the imported domain object.
 		long id;
@@ -119,7 +118,7 @@ class PortableSemanticImportIntegrationTest {
 			assertEquals(2, question.getRegions().size());
 		}
 		List<String> beforeReplay = databaseContents(fixture.database(), true);
-		assertTrue(install(fixture, crafted, plan, assignment));
+		assertTrue(install(fixture, crafted, inspection, assignment));
 		assertEquals(beforeReplay, databaseContents(fixture.database(), true));
 		assertEquals("unrelated", Files.readString(fixture.config().dataRoot().resolve("subjects/Chemistry/keep.txt")));
 	}
@@ -249,30 +248,23 @@ class PortableSemanticImportIntegrationTest {
 		return records.stream().filter(r -> r.recordType().equals(type)).findFirst().orElseThrow();
 	}
 
-	private boolean install(Fixture fixture, Path archive, SubjectImportApprovalPlan plan, boolean assignment)
-			throws Exception {
+	private boolean install(Fixture fixture, Path archive, SubjectSnapshotIntakePreview.Inspection inspection,
+			boolean assignment) throws Exception {
 		if (assignment) {
 			return new WorkAssignmentInstallationCoordinator(fixture.config()).install(archive).replay();
 		}
-		return new SubjectImportCoordinator(fixture.config())
-				.execute(1, plan, archive, directory.resolve("backups"), "Approve semantic import regression fixture")
-				.replay();
+		return new SubjectImportCoordinator(fixture.config()).executeNewSubject(inspection, archive).replay();
 	}
 
-	private SubjectImportApprovalPlan approve(Fixture fixture, Path archive) throws Exception {
+	private SubjectSnapshotIntakePreview.Inspection approve(Fixture fixture, Path archive) throws Exception {
 
-		// Exercise the coordinator even when a caller supplies decisions from an
-		// earlier
-		// graph. Fingerprints below bind the actual crafted bytes; semantic validity
-		// must not be inferred from approval coverage or a previous preview.
-		var preview = new SubjectReconciliationPreviewService().preview(fixture.masterArchive(), fixture.archive());
-		var review = new SubjectReconciliationReview(preview);
-		for (var key : review.reviewKeys()) {
-			review.decide(key, Decision.ACCEPT, "Approved test addition");
-		}
-		var fingerprints = new SubjectImportSnapshotFingerprint();
-		return SubjectImportApprovalPlan.prepare(review, fingerprints.inspect(fixture.masterArchive()),
-				fingerprints.inspect(archive));
+		// Deliberately supply approval based on the original graph but bound to
+		// crafted archive bytes. Publication must independently validate semantics,
+		// not trust an earlier preview or the approval's record coverage.
+		var original = new SubjectSnapshotIntakePreview(fixture.database()).inspect(fixture.archive());
+		return new SubjectSnapshotIntakePreview.Inspection(new SubjectImportSnapshotFingerprint().inspect(archive),
+				SubjectSnapshotIntakePreview.State.NEW_SUBJECT, null, original.recordCounts(), original.records(),
+				original.assets());
 	}
 
 	private List<String> databaseContents(SqliteDatabase database) throws Exception {
@@ -318,9 +310,6 @@ class PortableSemanticImportIntegrationTest {
 		sourceDb.initialiseSchema();
 		targetDb.initialiseSchema();
 		execute(targetDb, "INSERT INTO subjects(id, subject_name) VALUES (2, 'Chemistry')");
-		if (!assignment) {
-			execute(targetDb, "INSERT INTO subjects(id, subject_name) VALUES (1, 'Biology')");
-		}
 		Path unrelated = target.dataRoot().resolve("subjects/Chemistry/keep.txt");
 		Files.createDirectories(unrelated.getParent());
 		Files.writeString(unrelated, "unrelated");
@@ -359,11 +348,7 @@ class PortableSemanticImportIntegrationTest {
 		} else {
 			new SubjectSnapshotExporter(sourceDb, new ManagedDataLayout(source.dataRoot())).export(1, archive);
 		}
-		Path master = directory.resolve("master.examwork");
-		if (!assignment) {
-			new SubjectSnapshotExporter(targetDb, new ManagedDataLayout(target.dataRoot())).export(1, master);
-		}
-		return new Fixture(target, targetDb, archive, master);
+		return new Fixture(target, targetDb, archive);
 	}
 
 	private void execute(SqliteDatabase database, String... statements) throws Exception {
@@ -374,6 +359,6 @@ class PortableSemanticImportIntegrationTest {
 		}
 	}
 
-	private record Fixture(ApplicationConfig config, SqliteDatabase database, Path archive, Path masterArchive) {
+	private record Fixture(ApplicationConfig config, SqliteDatabase database, Path archive) {
 	}
 }

@@ -24,11 +24,10 @@ class SubjectImportSnapshotFingerprintTest {
 	Path directory;
 
 	/**
-	 * Confirms a material change to the Subject invalidates the previously reviewed
-	 * master snapshot.
+	 * Confirms a material Subject change changes its semantic fingerprint.
 	 */
 	@Test
-	void changedMasterSubjectInvalidatesReview() throws Exception {
+	void changedSubjectChangesContentFingerprint() throws Exception {
 		SubjectSnapshotExporter exporter = exporter();
 		Path beforeArchive = directory.resolve("before.examwork");
 		exporter.export(1, beforeArchive);
@@ -46,7 +45,6 @@ class SubjectImportSnapshotFingerprintTest {
 		exporter.export(1, afterArchive);
 		var changed = service.inspect(afterArchive);
 		assertNotEquals(reviewed.contentSha256(), changed.contentSha256());
-		assertThrows(IllegalStateException.class, () -> service.requireSameContent(reviewed, afterArchive));
 	}
 
 	/**
@@ -66,7 +64,6 @@ class SubjectImportSnapshotFingerprintTest {
 		assertNotEquals(first.packageId(), second.packageId());
 		assertNotEquals(first.archiveSha256(), second.archiveSha256());
 		assertEquals(first.contentSha256(), second.contentSha256());
-		service.requireSameContent(first, secondArchive);
 		assertThrows(IllegalStateException.class, () -> service.requireSamePackage(first, secondArchive));
 	}
 
@@ -85,7 +82,7 @@ class SubjectImportSnapshotFingerprintTest {
 	}
 
 	/**
-	 * Creates a real schema-v27 Biology database and exporter.
+	 * Creates a current-schema Biology database and exporter.
 	 */
 	private SubjectSnapshotExporter exporter() throws Exception {
 		Path dataRoot = directory.resolve("data");

@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.service.workpackage;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -153,6 +154,25 @@ class SqliteContributionReturnLedgerTest {
 		assertTrue(foreignKeyTargets(database, "contributor_receipt_acknowledgements")
 				.contains("contributor_return_packages"));
 		assertEquals(1, rowCount(database, "contributor_receipt_acknowledgements"));
+
+		// Historical acknowledgements remain immutable after migration, even
+		// though the operational acknowledgement service has been retired.
+		assertThrows(SQLException.class, () -> execute(database, """
+				UPDATE contributor_receipt_acknowledgements
+				SET archive_sha256 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+				"""));
+		assertThrows(SQLException.class, () -> execute(database, "DELETE FROM contributor_receipt_acknowledgements"));
+		try (Connection connection = new SqliteDatabase(directory.resolve("returns.db")).openConnection();
+				Statement statement = connection.createStatement();
+				ResultSet rows = statement.executeQuery("SELECT * FROM contributor_receipt_acknowledgements")) {
+			assertTrue(rows.next());
+			assertEquals(receiptId.toString(), rows.getString("receipt_package_id"));
+			assertEquals(secondId.toString(), rows.getString("return_package_id"));
+			assertEquals(hash("receipt"), rows.getString("archive_sha256"));
+			assertArrayEquals(new byte[] { 1 }, rows.getBytes("outcomes_jsonl"));
+			assertArrayEquals(new byte[] { 2 }, rows.getBytes("master_records_jsonl"));
+			assertFalse(rows.next());
+		}
 		database.verifySchema();
 		database.verifyIntegrity();
 	}

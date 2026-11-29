@@ -125,31 +125,6 @@ public final class SubjectImportSnapshotFingerprint {
 	}
 
 	/**
-	 * Requires a newly exported master snapshot to contain exactly the same
-	 * relevant Subject state as the snapshot originally reviewed.
-	 *
-	 * <p>
-	 * This comparison ignores regenerated package UUIDs and ZIP metadata. It does
-	 * not replace the final transactional alias and dependency checks required
-	 * during import publication.
-	 *
-	 * @param expected reviewed master fingerprint
-	 * @param archive  fresh master Subject snapshot
-	 * @throws IOException           if archive validation fails
-	 * @throws IllegalStateException if the Subject state has changed
-	 */
-	public void requireSameContent(Fingerprint expected, Path archive) throws IOException {
-		Objects.requireNonNull(expected, "expected");
-		Fingerprint actual = inspect(archive);
-		if (!expected.originInstallationId().equals(actual.originInstallationId())
-				|| !expected.subjectId().equals(actual.subjectId())
-				|| !expected.subjectName().equals(actual.subjectName())
-				|| !expected.contentSha256().equals(actual.contentSha256())) {
-			throw new IllegalStateException("Master Subject has changed since coordinator review");
-		}
-	}
-
-	/**
 	 * Requires the exact approved incoming archive to remain unchanged.
 	 *
 	 * @param expected originally inspected incoming archive

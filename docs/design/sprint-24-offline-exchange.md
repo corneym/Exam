@@ -2,6 +2,8 @@
 
 > Closeout checkpoint: 26 November 2026. Functional development is complete and verification is green on the audited branch. Final branch integration, documentation, PR/merge and release publication remain pending at this checkpoint.
 
+> Later supersession (Sprint 26): #301 and #303 are implemented and closed, replacing the retained contributor corpus/scope limitations below with recoverable disposal, independent replacement assignments and operational-context restrictions. #317 removes obsolete operational receipt/rebase and general Subject-review machinery while retaining historical package/database compatibility; schema v52 and package format v1 are unchanged by #317. Its implementation is CI-verified, not yet merged or closed. The original design, deferred-work brief and verification evidence below remain historical; see the [current roadmap](../development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) and [operational guide](../offline-exchange.md).
+
 ## Scope and decision record
 
 Parent: [#36](https://github.com/corneym/Exam/issues/36). Integration: [#276](https://github.com/corneym/Exam/issues/276), following the package infrastructure issues #268–#275.

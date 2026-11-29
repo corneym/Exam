@@ -23,7 +23,7 @@ import javafx.stage.Stage;
  */
 @Tag("ui")
 @ExtendWith(ApplicationExtension.class)
-class SubjectImportReviewWorkflowTest {
+class QuestionBankApplicationProgressTest {
 
 	private Stage owner;
 
@@ -45,7 +45,7 @@ class SubjectImportReviewWorkflowTest {
 		});
 		Alert progress = reference.get();
 		assertTrue(progress.isShowing());
-		robot.interact(() -> SubjectImportReviewWorkflow.dismissCompletedProgress(progress));
+		robot.interact(() -> QuestionBankApplication.dismissCompletedProgress(progress));
 		assertFalse(progress.isShowing());
 	}
 
