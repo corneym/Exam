@@ -304,6 +304,60 @@ class SqlitePortableAliasRepositoryTest {
 		}
 	}
 
+	@Test
+	void assignmentResolutionPreservesDirectAndApprovedIdentitiesAndRejectsWrongOriginOrType() throws Exception {
+		SqliteDatabase database = createDatabase("assignment-resolution.db");
+		Subject subject = new SqliteCurriculumWriter(database).insertSubject("Biology");
+		var identities = new SqlitePortableIdentityRepository(database);
+		var original = identities.requireByLocalId(EntityType.SUBJECT, subject.getId());
+		UUID origin = UUID.randomUUID();
+		UUID issued = UUID.randomUUID();
+		var aliases = new SqlitePortableAliasRepository(database);
+		aliases.approveAlias(origin, EntityType.SUBJECT, issued, original.portableId(), "Reviewed import");
+		try (Connection connection = database.openConnection()) {
+			assertEquals(original.portableId(),
+					SqlitePortableAliasRepository.resolveCanonicalId(connection, origin, EntityType.SUBJECT, issued));
+			assertEquals(original.portableId(), SqlitePortableAliasRepository.resolveCanonicalId(connection,
+					identities.installationId(), EntityType.SUBJECT, original.portableId()));
+			UUID unmapped = UUID.randomUUID();
+			assertEquals(unmapped, SqlitePortableAliasRepository.resolveCanonicalId(connection, origin,
+					EntityType.QUESTION, unmapped));
+			assertThrows(SQLException.class, () -> SqlitePortableAliasRepository.resolveCanonicalId(connection,
+					UUID.randomUUID(), EntityType.SUBJECT, issued));
+			assertThrows(SQLException.class, () -> SqlitePortableAliasRepository.resolveCanonicalId(connection, origin,
+					EntityType.EXAM, issued));
+		}
+		assertEquals(original, identities.requireByLocalId(EntityType.SUBJECT, subject.getId()));
+		assertEquals(1, countAliases(database));
+	}
+
+	@Test
+	void assignmentResolutionRejectsConflictingDirectIdentityAndInactiveAliasTarget() throws Exception {
+		SqliteDatabase database = createDatabase("assignment-conflicts.db");
+		var writer = new SqliteCurriculumWriter(database);
+		Subject biology = writer.insertSubject("Biology");
+		Subject physics = writer.insertSubject("Physics");
+		var identities = new SqlitePortableIdentityRepository(database);
+		UUID biologyId = identities.requireByLocalId(EntityType.SUBJECT, biology.getId()).portableId();
+		UUID physicsId = identities.requireByLocalId(EntityType.SUBJECT, physics.getId()).portableId();
+		UUID origin = UUID.randomUUID();
+		var aliases = new SqlitePortableAliasRepository(database);
+		aliases.approveAlias(origin, EntityType.SUBJECT, biologyId, physicsId, "Conflicting external claim");
+		UUID issued = UUID.randomUUID();
+		aliases.approveAlias(origin, EntityType.SUBJECT, issued, physicsId, "Reviewed import");
+		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
+			assertThrows(SQLException.class, () -> SqlitePortableAliasRepository.resolveCanonicalId(connection, origin,
+					EntityType.SUBJECT, biologyId));
+			statement.execute("DELETE FROM subjects WHERE id = " + physics.getId());
+			assertThrows(SQLException.class, () -> SqlitePortableAliasRepository.resolveCanonicalId(connection, origin,
+					EntityType.SUBJECT, issued));
+			assertEquals(physicsId, SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
+					EntityType.SUBJECT, issued));
+		}
+		assertEquals(physicsId, aliases.findAlias(origin, EntityType.SUBJECT, issued).orElseThrow());
+		assertEquals(biologyId, identities.requireByLocalId(EntityType.SUBJECT, biology.getId()).portableId());
+	}
+
 	private SqliteDatabase createDatabase(String filename) throws SQLException {
 		SqliteDatabase database = new SqliteDatabase(tempDirectory.resolve(filename));
 		database.initialiseSchema();

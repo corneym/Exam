@@ -241,7 +241,7 @@ public final class SqliteContributorIdentityBinder {
 				FROM portable_entity_cache_evictions eviction
 				JOIN corpus_disposal_operations operation
 				  ON operation.operation_id = eviction.operation_id
-				JOIN corpus_disposal_entities operation_exam
+				LEFT JOIN corpus_disposal_entities operation_exam
 				  ON operation_exam.operation_id = operation.operation_id
 				 AND operation_exam.entity_type = 'EXAM'
 				LEFT JOIN contributor_return_packages terminal

@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.revision;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -141,7 +143,8 @@ class RevisionMultipartExportIntegrationTest {
 						new QuestionApplicabilityMatch(reloadedC, currentDescriptor)),
 				new CurriculumSearchNodeExpansionService(curriculumRepository));
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrieval,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrieval));
 		RevisionExportService exportService = new RevisionExportService(corpusBuilder,
 				new RevisionPresentationPlanner(), new RevisionQuestionAssetRenderer(pdfStore, extractor),
 				new RevisionSharedContextAssetRenderer(pdfStore, extractor),
@@ -235,7 +238,8 @@ class RevisionMultipartExportIntegrationTest {
 
 		// Both source parts remain included in this multipart export fixture.
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrievalService));
 		PdfStore pdfStore = new PdfStore(pdfRoot);
 		QuestionExtractor extractor = new QuestionExtractor();
 		RevisionExportService service = new RevisionExportService(corpusBuilder, new RevisionPresentationPlanner(),
@@ -324,7 +328,8 @@ class RevisionMultipartExportIntegrationTest {
 						new QuestionApplicabilityMatch(partB, currentDescriptor)),
 				new CurriculumSearchNodeExpansionService(curriculum));
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculum, retrieval,
-				new InMemoryQuestionOutputApplicabilityRepository());
+				new InMemoryQuestionOutputApplicabilityRepository(),
+				RevisionOutputScopeFixture.forRetrieval(retrieval));
 		PdfStore pdfStore = new PdfStore(pdfRoot);
 		QuestionExtractor extractor = new QuestionExtractor();
 		RevisionExportService service = new RevisionExportService(corpusBuilder, new RevisionPresentationPlanner(),

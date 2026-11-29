@@ -57,6 +57,8 @@ import au.edu.eq.questionbank.repository.curriculum.InMemoryCurriculumRepository
 import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import java.util.stream.Collectors;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -987,9 +989,12 @@ class QuestionSearchDialogTest {
 				new QuestionExtractor());
 		PerformanceRecorder recorder = new PerformanceRecorder(false, tempDirectory.resolve("performance.csv"));
 		AtomicReference<ExamQuestionSelectionDialog> holder = new AtomicReference<>();
-		robot.interact(() -> holder.set(
-				new ExamQuestionSelectionDialog(stage, draft, section, curriculum, retrieval, () -> questions, preview,
-						new InMemoryQuestionOutputApplicabilityRepository(), recorder, cohortYear, lockedQuestionIds)));
+		robot.interact(() -> holder.set(new ExamQuestionSelectionDialog(stage, draft, section, curriculum, retrieval,
+				() -> questions, preview, new InMemoryQuestionOutputApplicabilityRepository(), recorder, cohortYear,
+				lockedQuestionIds,
+				() -> new ContributorCorpusScope(draft.getSubject().getId(), ContributorCorpusScope.Context.COORDINATOR,
+						null,
+						questions.stream().map(question -> question.getExam().getId()).collect(Collectors.toSet())))));
 		return holder.get();
 	}
 

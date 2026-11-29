@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.revision;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
@@ -182,9 +184,11 @@ class RevisionExportValidatorTest {
 
 			// Validator fixtures contain no explicit per-Question output exclusions.
 			corpus = new RevisionCorpusBuilder(repository, withQuestion,
-					new InMemoryQuestionOutputApplicabilityRepository()).build(chemistry);
+					new InMemoryQuestionOutputApplicabilityRepository(),
+					RevisionOutputScopeFixture.forRetrieval(withQuestion)).build(chemistry);
 			emptyCorpus = new RevisionCorpusBuilder(repository, empty,
-					new InMemoryQuestionOutputApplicabilityRepository()).build(chemistry);
+					new InMemoryQuestionOutputApplicabilityRepository(), RevisionOutputScopeFixture.forRetrieval(empty))
+					.build(chemistry);
 		}
 	}
 }

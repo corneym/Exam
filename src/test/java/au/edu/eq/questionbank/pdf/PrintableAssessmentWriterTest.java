@@ -16,6 +16,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import java.util.stream.IntStream;
 
 import org.apache.pdfbox.Loader;
@@ -55,8 +59,81 @@ import au.edu.eq.questionbank.model.Unit;
 
 class PrintableAssessmentWriterTest {
 
+	private PrintableAssessmentWriter createWriter(Path root) {
+
+		// Rendering fixtures contain two independently authoritative source Exams.
+		return new PrintableAssessmentWriter(new PdfStore(root), subject -> new ContributorCorpusScope(subject.getId(),
+				ContributorCorpusScope.Context.COORDINATOR, null, Set.of(1L, 2L)));
+	}
+
 	@TempDir
 	Path tempDir;
+
+	@Test
+	void examinationOutputRequiresFreshPermittedAuthorityForEveryEntryPoint() throws Exception {
+		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
+		for (ContributorCorpusScope.Context context : List.of(ContributorCorpusScope.Context.CONTRIBUTOR,
+				ContributorCorpusScope.Context.ASSIGNMENT_ONLY)) {
+			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir),
+					subject -> new ContributorCorpusScope(subject.getId(), context,
+							context == ContributorCorpusScope.Context.CONTRIBUTOR ? UUID.randomUUID() : null,
+							context == ContributorCorpusScope.Context.CONTRIBUTOR ? Set.of(1L) : Set.of()));
+			try (PDDocument document = new PDDocument()) {
+				assertThrows(IllegalStateException.class, () -> writer.appendPaperOne(document,
+						createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
+				assertThrows(IllegalStateException.class, () -> writer.appendPaperTwo(document,
+						createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
+				assertThrows(IllegalStateException.class, () -> writer.appendMultipleChoiceBooklet(document,
+						createStudentTestFonts(), "Chemistry", 2027, plan));
+				assertThrows(IllegalStateException.class,
+						() -> writer.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan));
+			}
+			assertThrows(IllegalStateException.class,
+					() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan,
+							tempDir.resolve("denied"),
+							(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts()));
+		}
+		assertFalse(Files.exists(tempDir.resolve("denied")));
+		try (PDDocument document = new PDDocument()) {
+			assertThrows(IllegalStateException.class, () -> new PrintableAssessmentWriter(new PdfStore(tempDir))
+					.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan));
+		}
+	}
+
+	@Test
+	void hodExaminationOutputRemainsFunctionalWithoutManagedFinalisation() throws Exception {
+		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
+		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir),
+				subject -> new ContributorCorpusScope(subject.getId(), ContributorCorpusScope.Context.HOD, null,
+						Set.of(1L)));
+		Path output = tempDir.resolve("hod-output");
+		writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
+				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
+		assertTrue(extractText(output.resolve("Marking Guide.pdf")).contains("Equilibrium constant = 25"));
+		assertTrue(Files.exists(output.resolve("Paper 2.pdf")));
+	}
+
+	@Test
+	void examinationPublicationRechecksAuthorityAfterAllRendering() throws Exception {
+		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
+		AtomicInteger checks = new AtomicInteger();
+		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir), subject -> {
+
+			// Initial check, MCQ, Paper 1, Paper 2 and marking guide succeed;
+			// the final publication boundary must independently reject stale authority.
+			if (checks.incrementAndGet() == 6) {
+				throw new IllegalStateException("Authority changed before publication");
+			}
+			return new ContributorCorpusScope(subject.getId(), ContributorCorpusScope.Context.COORDINATOR, null,
+					Set.of(1L));
+		});
+		Path output = tempDir.resolve("stale-examination");
+		assertThrows(IllegalStateException.class,
+				() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
+						(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts()));
+		assertEquals(6, checks.get());
+		assertFalse(Files.exists(output));
+	}
 
 	@Test
 	void allowsOversizedQuestionToContinueAcrossPages() throws Exception {
@@ -74,7 +151,7 @@ class PrintableAssessmentWriterTest {
 				new SourceDocument(2, "answers.pdf"));
 		question.setAnswer(new Answer(1, null, List.of(new AnswerRegion(answerFile, 1, 0.05, 0.05, 0.9, 0.25))));
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(), List.of(), List.of(question));
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("oversized-question.pdf");
 		try (PDDocument document = new PDDocument()) {
 			writer.appendPaperTwo(document, createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan);
@@ -138,7 +215,7 @@ class PrintableAssessmentWriterTest {
 	void createsMultipleChoiceBookletAndMatchingAnswerGrid() throws Exception {
 		PrintableAssessmentPlan plan = createMultipleChoicePlan();
 		byte[] sourceBefore = Files.readAllBytes(tempDir.resolve("questions.pdf"));
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path mcqPath = tempDir.resolve("MCQ.pdf");
 		Path paperOnePath = tempDir.resolve("Paper 1.pdf");
 		try (PDDocument mcq = new PDDocument(); PDDocument paperOne = new PDDocument()) {
@@ -201,7 +278,7 @@ class PrintableAssessmentWriterTest {
 		Path sourceAnswers = tempDir.resolve("answers.pdf");
 		byte[] originalQuestions = Files.readAllBytes(sourceQuestions);
 		byte[] originalAnswers = Files.readAllBytes(sourceAnswers);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("generated");
 		writer.generate(settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
@@ -242,7 +319,7 @@ class PrintableAssessmentWriterTest {
 	@Test
 	void generatesCompleteShortResponsePapers() throws Exception {
 		PrintableAssessmentPlan plan = createWrittenAssessmentPlan();
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path paperOnePath = tempDir.resolve("Paper 1.pdf");
 		Path paperTwoPath = tempDir.resolve("Paper 2.pdf");
 		try (PDDocument paperOne = new PDDocument(); PDDocument paperTwo = new PDDocument()) {
@@ -322,7 +399,7 @@ class PrintableAssessmentWriterTest {
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(mcqTwo, mcqOne),
 				List.of(question24b, question24a), List.of(question1b));
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 30, 5, 20);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(sourceDirectory));
+		PrintableAssessmentWriter writer = createWriter(sourceDirectory);
 		Path output = tempDir.resolve("authentic-generated");
 		writer.generate(settings, plan, PrintableExamFonts.windowsFontDirectory(), output);
 		String mcq = extractText(output.resolve("MCQ.pdf"));
@@ -354,7 +431,7 @@ class PrintableAssessmentWriterTest {
 	@Test
 	void generatesLandscapeMarkingGuideWithMixedProviders() throws Exception {
 		PrintableAssessmentPlan plan = createMixedAssessmentPlan();
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("Marking Guide.pdf");
 		try (PDDocument document = new PDDocument()) {
 			writer.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan);
@@ -442,7 +519,7 @@ class PrintableAssessmentWriterTest {
 			assertEquals(108, responseColumn, 0.5f);
 		}
 		Path output = tempDir.resolve("guide-with-reconstructed-column.pdf");
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		try (PDDocument document = new PDDocument()) {
 			writer.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan);
 			document.save(output.toFile());
@@ -497,7 +574,7 @@ class PrintableAssessmentWriterTest {
 				full.getPaperOne().stream().map(PrintableQuestionNumbering.NumberedQuestion::question).toList(),
 				List.of());
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 10, 75);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("paper-one-only");
 		writer.generate(settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
@@ -528,7 +605,7 @@ class PrintableAssessmentWriterTest {
 				full.getPaperOne().stream().map(PrintableQuestionNumbering.NumberedQuestion::question).toList(),
 				List.of());
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 10, 75);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("written-paper-one-only");
 		writer.generate(settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
@@ -558,7 +635,7 @@ class PrintableAssessmentWriterTest {
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(original.get(2).question(),
 				original.get(3).question(), original.get(0).question(), original.get(1).question()), List.of(),
 				List.of());
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("grouped-multiple-choice.pdf");
 		try (PDDocument document = new PDDocument()) {
 			writer.appendMultipleChoiceBooklet(document, createStudentTestFonts(), "Chemistry", 2027, plan);
@@ -603,7 +680,7 @@ class PrintableAssessmentWriterTest {
 				List.of(base.getPaperTwo().getFirst().question(), base.getPaperOne().get(0).question(),
 						base.getPaperOne().get(1).question()),
 				List.of());
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("grouped-short-response.pdf");
 		try (PDDocument document = new PDDocument()) {
 			writer.appendPaperOne(document, createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan);
@@ -640,7 +717,7 @@ class PrintableAssessmentWriterTest {
 				QuestionResponseType.WRITTEN_RESPONSE);
 		question.setAnswer(original.getAnswer());
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(), List.of(), List.of(question));
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("later-part-label.pdf");
 		try (PDDocument document = new PDDocument()) {
 			writer.appendPaperTwo(document, createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan);
@@ -662,7 +739,7 @@ class PrintableAssessmentWriterTest {
 		createPdf(tempDir.resolve("questions.pdf"),
 				List.of("Stimulus.", "c) Describe the reaction.", "Other content.", "Other content."));
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(), List.of(), List.of(original));
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		try (PDDocument document = new PDDocument()) {
 			IOException failure = assertThrows(IOException.class,
 					() -> writer.appendPaperTwo(document, createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan));
@@ -702,7 +779,7 @@ class PrintableAssessmentWriterTest {
 	void rejectsStalePaperTwoInPaperOneOnlyOutputDirectory() throws Exception {
 		PrintableAssessmentPlan plan = createMultipleChoicePlan();
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 10, 75);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = Files.createDirectory(tempDir.resolve("stale-paper-two"));
 		Path stalePaper = output.resolve("Paper 2.pdf");
 		createPdf(stalePaper, List.of("Previous examination Paper 2."));
@@ -755,7 +832,7 @@ class PrintableAssessmentWriterTest {
 			questions.add(question);
 		}
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(), List.of(), questions);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path output = tempDir.resolve("oxford-renumbered.pdf");
 		try (PDDocument document = new PDDocument()) {
 			writer.appendPaperTwo(document, createStudentTestFonts(), "Chemistry", 2027, 5, 60, plan);
@@ -774,7 +851,7 @@ class PrintableAssessmentWriterTest {
 	void writesCompleteAssessmentInspectionSamples() throws Exception {
 		PrintableAssessmentPlan plan = createMixedAssessmentPlan();
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 10, 75);
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path generated = tempDir.resolve("complete-examination");
 		writer.generate(settings, plan, PrintableExamFonts.windowsFontDirectory(), generated);
 		Path inspection = Path.of("target", "pdf-feasibility", "complete-examination").toAbsolutePath();
@@ -789,7 +866,7 @@ class PrintableAssessmentWriterTest {
 	@EnabledOnOs(OS.WINDOWS)
 	void writesMultipleChoiceInspectionSamples() throws Exception {
 		PrintableAssessmentPlan plan = createMultipleChoicePlan();
-		PrintableAssessmentWriter writer = new PrintableAssessmentWriter(new PdfStore(tempDir));
+		PrintableAssessmentWriter writer = createWriter(tempDir);
 		Path directory = Path.of("target", "pdf-feasibility", "mcq-examination").toAbsolutePath();
 		Files.createDirectories(directory);
 		Path fontDirectory = PrintableExamFonts.windowsFontDirectory();

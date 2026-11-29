@@ -126,6 +126,7 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumSourcePdfRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
+import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.IncompatibleDatabaseException;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
@@ -181,6 +182,8 @@ import au.edu.eq.questionbank.service.workpackage.ContributionExportOutcomeInspe
 import au.edu.eq.questionbank.service.workpackage.ContributionExporter;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentDashboardContextResolver;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkManifest;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkPackageType;
@@ -286,6 +289,9 @@ import javafx.util.StringConverter;
  */
 public class QuestionBankApplication extends Application {
 
+	private volatile long protectedOperationGeneration;
+	private MenuItem examBuilderMenuItem;
+	private MenuItem contributionImportMenuItem;
 	private static final int EXPORT_PROGRESS_WIDTH = 360;
 	private static final int EXPORT_PROGRESS_SPACING = 10;
 	private static final int AUTHORING_WINDOW_WIDTH = 1400;
@@ -1085,6 +1091,9 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private boolean canOpenRevisionExport(Subject subject, ApplicationConfig config, String title) {
+		if (!allowProtectedOutput(subject, config, title)) {
+			return false;
+		}
 		if (subject == null) {
 			showAlert(Alert.AlertType.WARNING, title, "No Working Subject is selected.",
 					"Select a Working Subject on the Corpus Dashboard before exporting revision material.");
@@ -1637,21 +1646,17 @@ public class QuestionBankApplication extends Application {
 			// queues over the currently selected assignment.
 			return;
 		}
-		List<Question> captureQuestions = snapshot.questions();
-		if (activeAssignmentContext != null) {
-			long assignedExamId = activeAssignmentContext.session().examLocalId();
-			captureQuestions = captureQuestions.stream()
-					.filter(question -> question.getExam().getId() == assignedExamId).toList();
-		} else if (subject != null && contributorAssignments != null) {
+		List<Question> captureQuestions = List.of();
+		if (subject != null) {
 			try {
-				Set<Long> contributorExamIds = contributorAssignments.findAll().stream()
-						.filter(session -> session.subjectLocalId() == subject.getId())
-						.map(session -> session.examLocalId()).collect(Collectors.toUnmodifiableSet());
-
-				// Retained assignment history is not locally authoritative
-				// capture work when no assignment is active.
-				captureQuestions = captureQuestions.stream()
-						.filter(question -> !contributorExamIds.contains(question.getExam().getId())).toList();
+				var scope = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()))
+						.resolve(subject);
+				UUID expectedAssignmentId = activeAssignmentContext == null ? null
+						: activeAssignmentContext.session().assignmentId();
+				if (!Objects.equals(expectedAssignmentId, scope.assignmentId())) {
+					throw new IllegalStateException("Capture authority does not match the selected assignment.");
+				}
+				captureQuestions = scope.selectQuestions(snapshot.questions());
 			} catch (SQLException failure) {
 				throw new IllegalStateException("Contributor capture authority could not be loaded.", failure);
 			}
@@ -1714,16 +1719,20 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void configureExamAssetsAuthority() throws SQLException {
-		boolean subjectReadOnly = isWorkingSubjectSnapshotExportRestricted();
 		SqliteDatabase database = new SqliteDatabase(applicationConfig.databasePath());
+		ContributorCorpusScope scope = new ContributorCorpusScopeResolver(database).resolve(workingSubject);
+		boolean subjectReadOnly = scope.context() != ContributorCorpusScope.Context.COORDINATOR;
 		Set<Long> lockedExamIds = new SqliteCoordinatorExamLockRepository(database)
 				.findForSubject(workingSubject.getId()).keySet();
-		Long assignedExamId = activeAssignmentContext == null ? null
-				: Long.valueOf(activeAssignmentContext.session().examLocalId());
+		Long assignedExamId = scope.context() == ContributorCorpusScope.Context.CONTRIBUTOR
+				? scope.visibleExamIds().iterator().next()
+				: null;
 
 		// Structural authority is established before the workspace
 		// is populated from persistence.
-		examAssetsPane.setStructureAuthority(subjectReadOnly, lockedExamIds, assignedExamId);
+		examAssetsPane.setStructureAuthority(subjectReadOnly, lockedExamIds, assignedExamId, scope.visibleExamIds());
+		examAssetsPane.setVisibleExamResolver(
+				subject -> new ContributorCorpusScopeResolver(database).resolve(subject).visibleExamIds());
 	}
 
 	private void configurePdfWorkspace() {
@@ -2381,6 +2390,7 @@ public class QuestionBankApplication extends Application {
 
 	private Menu createExportMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu exportMenu = createMenu("E_xport");
+		exportMenu.setOnShowing(_ -> updateProtectedOperationActions());
 		subjectSnapshotExportMenuItem = createMenuItem("Export Working _Subject Snapshot...",
 				() -> showExportWorkingSubjectSnapshot(primaryStage, config));
 		subjectSnapshotExportMenuItem.setId("export-subject-snapshot");
@@ -2392,6 +2402,8 @@ public class QuestionBankApplication extends Application {
 		revisionExportMenuItem.setId("export-revision-html");
 		scormExportMenuItem = createMenuItem("Revision _SCORM...", () -> showScormExportDialog(primaryStage, config));
 		scormExportMenuItem.setId("export-revision-scorm");
+		revisionExportMenuItem.setDisable(true);
+		scormExportMenuItem.setDisable(true);
 		exportMenu.getItems().setAll(subjectSnapshotExportMenuItem, contributionExportMenuItem, new SeparatorMenuItem(),
 				revisionExportMenuItem, scormExportMenuItem);
 		subjectSnapshotExportMenuItem.setDisable(activeAssignmentContext != null);
@@ -2445,6 +2457,7 @@ public class QuestionBankApplication extends Application {
 
 	private Menu createImportMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu importMenu = createMenu("_Import");
+		importMenu.setOnShowing(_ -> updateProtectedOperationActions());
 		MenuItem subjectItem = createMenuItem("Import _Subject Snapshot...",
 				() -> showImportWorkPackage(primaryStage, config, ExamWorkPackageType.SUBJECT_SNAPSHOT));
 		subjectItem.setId("import-subject-snapshot");
@@ -2453,6 +2466,8 @@ public class QuestionBankApplication extends Application {
 		assignmentItem.setId("import-work-assignment");
 		MenuItem contributionItem = createMenuItem("Import _Contribution...",
 				() -> showImportWorkPackage(primaryStage, config, ExamWorkPackageType.CONTRIBUTION));
+		contributionImportMenuItem = contributionItem;
+		contributionItem.setDisable(true);
 		contributionItem.setId("import-contribution");
 		importMenu.getItems().setAll(subjectItem, assignmentItem, contributionItem);
 		return importMenu;
@@ -2531,6 +2546,9 @@ public class QuestionBankApplication extends Application {
 		// home surface.
 		MenuItem searchItem = createMenuItem("_Search...", () -> showQuestionSearch(primaryStage, config));
 		MenuItem examBuilderItem = createMenuItem("_Exam Builder...", () -> showExamBuilder(primaryStage, config));
+		examBuilderMenuItem = examBuilderItem;
+		examBuilderItem.setDisable(true);
+		questionMenu.setOnShowing(_ -> updateProtectedOperationActions());
 		examBuilderItem.setId("questions-exam-builder");
 		questionMenu.getItems().addAll(searchItem, new SeparatorMenuItem(), examBuilderItem);
 		return questionMenu;
@@ -2549,7 +2567,7 @@ public class QuestionBankApplication extends Application {
 		// output-applicability repository then removes only explicit Question-specific
 		// exceptions while constructing the revision corpus.
 		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				outputApplicabilityRepository);
+				outputApplicabilityRepository, outputScopeLookup(config));
 		PdfStore pdfStore = createExamPdfStore(config);
 		QuestionExtractor extractor = new QuestionExtractor();
 		return new RevisionExportService(corpusBuilder, new RevisionPresentationPlanner(),
@@ -3215,16 +3233,12 @@ public class QuestionBankApplication extends Application {
 
 	private void finishRevisionExport() {
 		revisionExportRunning = false;
-		if (revisionExportMenuItem != null) {
-			revisionExportMenuItem.setDisable(false);
-		}
+		updateProtectedOperationActions();
 	}
 
 	private void finishScormExport() {
 		scormExportRunning = false;
-		if (scormExportMenuItem != null) {
-			scormExportMenuItem.setDisable(false);
-		}
+		updateProtectedOperationActions();
 	}
 
 	private void finishSubjectSnapshotRefresh(Alert progress, String subjectName,
@@ -3400,6 +3414,7 @@ public class QuestionBankApplication extends Application {
 		// rebuilding of Subject-dependent data is deferred to the application worker.
 		workingSubject = newSubject;
 		if (subjectValueChanged) {
+			protectedOperationGeneration++;
 
 			// A Dashboard return belongs to the Subject from which that workflow was
 			// launched. Once Working Subject changes, that old Dashboard is no longer a
@@ -3865,11 +3880,17 @@ public class QuestionBankApplication extends Application {
 		Objects.requireNonNull(type, "type");
 		byte[] baseline = contributorAssignments.readBaseline(assignmentId).records();
 		List<ExchangeRecord> records = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(baseline));
-		Set<UUID> issuedIds = records.stream().filter(record -> type.name().equals(record.recordType()))
-				.map(ExchangeRecord::recordId).collect(Collectors.toUnmodifiableSet());
 		SqliteDatabase database = new SqliteDatabase(applicationConfig.databasePath());
+		var session = contributorAssignments.find(assignmentId)
+				.orElseThrow(() -> new SQLException("Assignment session is missing"));
+		try (var connection = database.openConnection()) {
+			records = new AssignmentIdentityProjection(connection, session.masterInstallationId(), records)
+					.canonicalRecords(records);
+		}
+		Set<UUID> canonicalIds = records.stream().filter(record -> type.name().equals(record.recordType()))
+				.map(ExchangeRecord::recordId).collect(Collectors.toUnmodifiableSet());
 		return new SqlitePortableIdentityRepository(database).findAllByLocalId(type).entrySet().stream()
-				.filter(entry -> issuedIds.contains(entry.getValue().portableId())).map(Map.Entry::getKey)
+				.filter(entry -> canonicalIds.contains(entry.getValue().portableId())).map(Map.Entry::getKey)
 				.collect(Collectors.toUnmodifiableSet());
 	}
 
@@ -4044,25 +4065,10 @@ public class QuestionBankApplication extends Application {
 		var installed = sessions.findAll().stream()
 				.filter(session -> session.subjectLocalId() == dashboardSubject.getId()).toList();
 		boolean installedContributorSubject = !installed.isEmpty();
-		var selected = sessions.active().filter(session -> session.subjectLocalId() == dashboardSubject.getId())
-				.orElse(null);
-		if (installedContributorSubject) {
-			Set<UUID> activeIds = Set
-					.copyOf(new SqliteContributorAssignmentVisibilityRepository(database).findActiveAssignmentIds());
-			Set<Long> activeExamIds = installed.stream().filter(session -> activeIds.contains(session.assignmentId()))
-					.map(session -> session.examLocalId()).collect(Collectors.toUnmodifiableSet());
-			Set<Long> historicalExamIds = installed.stream().map(session -> session.examLocalId())
-					.filter(examId -> !activeExamIds.contains(examId)).collect(Collectors.toUnmodifiableSet());
-
-			// Exclude historical Exams from operational presentation only.
-			// A later active assignment for the same Exam takes precedence
-			// over its earlier submitted or removed assignment records.
-			examStatuses = examStatuses.stream().filter(status -> !historicalExamIds.contains(status.exam().getId()))
-					.toList();
-			questions = questions.stream().filter(question -> !historicalExamIds.contains(question.getExam().getId()))
-					.toList();
-		}
-		UUID assignmentId = selected == null ? null : selected.assignmentId();
+		var scope = new ContributorCorpusScopeResolver(database).resolve(dashboardSubject);
+		examStatuses = examStatuses.stream().filter(status -> scope.includes(status.exam())).toList();
+		questions = scope.selectQuestions(questions);
+		UUID assignmentId = scope.assignmentId();
 		Set<Long> baselineQuestionIds = Set.of();
 		Set<Long> baselineAnswerIds = Set.of();
 		UUID removableAssignmentId = null;
@@ -4312,11 +4318,12 @@ public class QuestionBankApplication extends Application {
 
 	private void presentCoordinatorContributionReview(Stage primaryStage, ApplicationConfig config, Path archive,
 			ContributionReviewData data) {
+		long openingGeneration = protectedOperationGeneration;
 		MasterContributionReviewDialog dialog = new MasterContributionReviewDialog(primaryStage, data.plan(),
 				data.baseline(), data.proposals(), data.assignment().examPortableId(),
 				data.assignment().contributorName());
 		ButtonType result = dialog.showAndWait().orElse(ButtonType.CANCEL);
-		if (result != MasterContributionReviewDialog.MERGE) {
+		if (result != MasterContributionReviewDialog.MERGE || openingGeneration != protectedOperationGeneration) {
 			packageImportInProgress = false;
 			return;
 		}
@@ -4513,6 +4520,7 @@ public class QuestionBankApplication extends Application {
 		contributorContextRefreshGeneration = generation;
 		removableContributorAssignmentId = null;
 		activeAssignmentContext = context;
+		protectedOperationGeneration++;
 		Consumer<Throwable> finish = failure -> {
 			if (isCurrentWorkingSubjectRefresh(subject, generation)) {
 				contributorContextRefreshGeneration = 0L;
@@ -6197,6 +6205,9 @@ public class QuestionBankApplication extends Application {
 
 	private void showExamBuilder(Stage primaryStage, ApplicationConfig config) {
 		Subject subject = workingSubject;
+		if (!allowProtectedOutput(subject, config, "Exam Builder")) {
+			return;
+		}
 		if (subject == null) {
 			showAlert(Alert.AlertType.WARNING, "Exam Builder", "No Working Subject is selected.",
 					"Select a Working Subject before building an examination.");
@@ -6212,7 +6223,8 @@ public class QuestionBankApplication extends Application {
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
 		boolean locallyAuthoritative;
 		try {
-			locallyAuthoritative = !new SqliteImportedSubjectAuthorityRepository(database).isImported(subject.getId());
+			locallyAuthoritative = new ContributorCorpusScopeResolver(database).resolve(subject)
+					.permitsContributionIncorporation();
 		} catch (SQLException failure) {
 			showAlert(Alert.AlertType.ERROR, "Exam Builder", "Cannot establish Subject authority.",
 					failure.getMessage());
@@ -6234,6 +6246,17 @@ public class QuestionBankApplication extends Application {
 					curriculumRepository, retrievalService, questionRepository::findAll, previewService,
 					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds);
 			return selection.showSelection();
+		var outputScope = outputScopeLookup(config);
+		Supplier<List<Question>> outputQuestions = () -> outputScope.apply(subject)
+				.selectQuestions(questionRepository.findAll()).stream()
+				.filter(outputScope.apply(subject)::includesAnswer).toList();
+		ExamBuilderDialog.AnnualQuestionSelector annualSelector = (owner, section, cohortYear, lockedQuestionIds) -> {
+			outputScope.apply(subject);
+			ExamQuestionSelectionDialog selection = new ExamQuestionSelectionDialog(owner, draft, section,
+					curriculumRepository, retrievalService, outputQuestions, previewService,
+					outputApplicabilityRepository, performanceRecorder, cohortYear, lockedQuestionIds,
+					() -> outputScope.apply(subject));
+			return selection.showAndWait();
 		};
 
 		// Retain the section-only adapter for the existing Exam Builder
@@ -6244,8 +6267,17 @@ public class QuestionBankApplication extends Application {
 						.map(ExamSelectionOutcome.Manual.class::cast).map(ExamSelectionOutcome.Manual::questions);
 		ExamBuilderDialog dialog = new ExamBuilderDialog(primaryStage, draft,
 				(owner, section) -> annualSelector.select(owner, section, mockExamStore.currentYear(), Set.of()),
-				questionRepository::findAll);
-		PrintableAssessmentWriter assessmentWriter = new PrintableAssessmentWriter(pdfStore);
+				outputQuestions);
+		dialog.configureOutputAuthority(() -> {
+			ContributorCorpusScope scope = outputScope.apply(subject);
+			for (ExamBuilderDraft.Section section : ExamBuilderDraft.Section.values()) {
+				if (draft.getQuestions(section).stream().anyMatch(question -> !scope.includesAnswer(question))) {
+					throw new IllegalStateException("Retained examination selections are outside current authority.");
+				}
+			}
+		});
+		PrintableAssessmentWriter assessmentWriter = new PrintableAssessmentWriter(pdfStore, database,
+				() -> outputScope.apply(subject));
 		dialog.configureGeneration((settings, plan, destination) -> assessmentWriter.generate(settings, plan,
 				PrintableExamFonts.windowsFontDirectory(), destination), config.dataRoot());
 		SqlitePortableIdentityRepository identities = new SqlitePortableIdentityRepository(database);
@@ -6601,8 +6633,8 @@ public class QuestionBankApplication extends Application {
 
 	private void showQuestionSearch(Stage primaryStage, ApplicationConfig config) {
 
-		// The ordinary Search menu entry retains its existing Working-Subject-wide
-		// behaviour.
+		// Ordinary Search uses the same fresh operational corpus policy as Dashboard
+		// inspection.
 		showQuestionSearch(primaryStage, config, QuestionSearchNarrowing.unrestricted());
 	}
 
@@ -6627,25 +6659,35 @@ public class QuestionBankApplication extends Application {
 		LegacyQuestionMetadataService metadataService = new LegacyQuestionMetadataService(database);
 		SqliteQuestionOutputApplicabilityRepository outputApplicabilityRepository = new SqliteQuestionOutputApplicabilityRepository(
 				database);
+		ContributorCorpusScopeResolver scopeResolver = new ContributorCorpusScopeResolver(database);
+		Supplier<ContributorCorpusScope> scopeSupplier = () -> {
+			try {
+				return scopeResolver.resolve(workingSubject);
+			} catch (SQLException failure) {
+				throw new IllegalStateException("Question Search authority could not be resolved.", failure);
+			}
+		};
+		ContributorCorpusScope scope;
+		try {
+			scope = scopeResolver.resolve(workingSubject);
+		} catch (SQLException failure) {
+			showAlert(Alert.AlertType.ERROR, "Search Questions", "Question Search authority could not be established.",
+					failureMessage(failure));
+			return;
+		}
 
 		// Search inherits the authoritative workspace Working Subject. Dashboard launch
 		// may additionally constrain that same Search to one Exam or booklet.
 		QuestionSearchDialog dialog = new QuestionSearchDialog(primaryStage, workingSubject, curriculumRepository,
 				retrievalService, questionRepository::findAll, previewService, outputApplicabilityRepository,
-				questionRepository::updateClassification, searchNarrowing, performanceRecorder);
+				questionRepository::updateClassification, searchNarrowing, performanceRecorder, scopeSupplier);
 		try {
-			SqliteDatabase authorityDatabase = new SqliteDatabase(config.databasePath());
-			Set<Long> assignedExamIds = new SqliteCoordinatorExamLockRepository(authorityDatabase)
+			Set<Long> assignedExamIds = new SqliteCoordinatorExamLockRepository(database)
 					.findForSubject(workingSubject.getId()).keySet();
-			boolean imported = new SqliteImportedSubjectAuthorityRepository(authorityDatabase)
-					.isImported(workingSubject.getId());
-			boolean contributorSubject = contributorAssignments != null && contributorAssignments.findAll().stream()
-					.anyMatch(session -> session.subjectLocalId() == workingSubject.getId());
-			if (activeAssignmentContext != null && !imported) {
-				var session = activeAssignmentContext.session();
-				long assignedExamId = session.examLocalId();
-				Set<Long> baselineQuestionIds = loadContributorBaselineQuestionIds(session.assignmentId());
-				Set<Long> baselineAnswerIds = loadContributorBaselineIds(session.assignmentId(), EntityType.ANSWER);
+			if (scope.context() == ContributorCorpusScope.Context.CONTRIBUTOR) {
+				long assignedExamId = scope.visibleExamIds().iterator().next();
+				Set<Long> baselineQuestionIds = loadContributorBaselineQuestionIds(scope.assignmentId());
+				Set<Long> baselineAnswerIds = loadContributorBaselineIds(scope.assignmentId(), EntityType.ANSWER);
 
 				// Each predicate protects its own entity type.
 				// Records belonging to other Exams remain read-only.
@@ -6654,8 +6696,9 @@ public class QuestionBankApplication extends Application {
 				dialog.setReadOnlyAnswerPredicate(question -> question.getExam().getId() != assignedExamId
 						|| !question.hasAnswer() || baselineAnswerIds.contains(question.getAnswer().getId()));
 			} else {
-				dialog.setReadOnlyQuestionPredicate(question -> imported || contributorSubject
-						|| assignedExamIds.contains(question.getExam().getId()));
+				dialog.setReadOnlyQuestionPredicate(
+						question -> scope.context() != ContributorCorpusScope.Context.COORDINATOR
+								|| assignedExamIds.contains(question.getExam().getId()));
 			}
 		} catch (SQLException | IOException failure) {
 			dialog.dispose();
@@ -6802,6 +6845,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		RevisionExportService eligibilityService = createRevisionExportService(config);
+		long openingGeneration = protectedOperationGeneration;
 		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, subject,
 				eligibilityService::findExportableUnits, eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
@@ -6816,6 +6860,11 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		Path destination = revisionExportDestination(destinationParent, selectedSubject);
+		if (openingGeneration != protectedOperationGeneration) {
+			showAlert(Alert.AlertType.WARNING, "Revision export", "Workspace context changed.",
+					"Reopen the export dialog.");
+			return;
+		}
 		startRevisionExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedUnitIds);
 	}
 
@@ -6847,6 +6896,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		ScormExportService eligibilityService = createScormExportService(config);
+		long openingGeneration = protectedOperationGeneration;
 		ScormExportDialog dialog = new ScormExportDialog(primaryStage, subject, eligibilityService::findExportableUnits,
 				eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
@@ -6861,6 +6911,11 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		Path destination = scormExportDestination(destinationParent, selectedSubject);
+		if (openingGeneration != protectedOperationGeneration) {
+			showAlert(Alert.AlertType.WARNING, "SCORM export", "Workspace context changed.",
+					"Reopen the export dialog.");
+			return;
+		}
 		startScormExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedUnitIds);
 	}
 
@@ -7312,7 +7367,14 @@ public class QuestionBankApplication extends Application {
 
 	private void startCoordinatorContributionApplication(Stage primaryStage, ApplicationConfig config, Path archive,
 			UUID packageId, Path backupDirectory) {
+		long generation = protectedOperationGeneration;
+		Runnable contextCheck = () -> {
+			if (generation != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Review the Contribution again.");
+			}
+		};
 		Task<ContributionApplicationData> task = new ApplicationBackgroundTask<>(() -> {
+			contextCheck.run();
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 			SubjectImportBackupGate backupGate = new SubjectImportBackupGate(config);
 
@@ -7323,6 +7385,7 @@ public class QuestionBankApplication extends Application {
 			// Reassess the complete contribution and record
 			// approval internally. No partial selection
 			// or manual rationale is accepted here.
+			contextCheck.run();
 			var review = new MasterContributionDecisionLedger(database).recordMerge(packageId);
 			backupGate.requireIntact(packageId, certificate);
 
@@ -7330,8 +7393,8 @@ public class QuestionBankApplication extends Application {
 			// archive, current record revisions, dependencies
 			// and assignment eligibility within its
 			// guarded application workflow.
-			var result = new MasterContributionApplicationCoordinator(database).execute(review.reviewId(), archive,
-					new ManagedDataLayout(config.dataRoot()));
+			var result = new MasterContributionApplicationCoordinator(database, contextCheck).execute(review.reviewId(),
+					archive, new ManagedDataLayout(config.dataRoot()));
 			return new ContributionApplicationData(result, certificate.backupPath());
 		});
 		Alert progress = new Alert(Alert.AlertType.INFORMATION);
@@ -7385,7 +7448,11 @@ public class QuestionBankApplication extends Application {
 					"Contribution reconciliation requires the " + "authoritative coordinator installation.");
 			return;
 		}
+		long openingGeneration = protectedOperationGeneration;
 		Task<ContributionReviewData> task = new ApplicationBackgroundTask<>(() -> {
+			if (openingGeneration != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Open the Contribution again.");
+			}
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 			MasterContributionIntake intake = new MasterContributionIntake(database);
 
@@ -7419,6 +7486,9 @@ public class QuestionBankApplication extends Application {
 		task.setOnSucceeded(_ -> {
 			progress.close();
 			try {
+				if (openingGeneration != protectedOperationGeneration) {
+					throw new IllegalStateException("Workspace context changed. Open the Contribution again.");
+				}
 				ContributionReviewData data = task.getValue();
 
 				// Eligibility, rather than duplicate receipt status,
@@ -7895,6 +7965,9 @@ public class QuestionBankApplication extends Application {
 
 	private void startRevisionExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
 			RevisionGroupingMode groupingMode, Set<Long> selectedUnitIds) {
+		if (!allowProtectedOutput(subject, config, "Export Revision HTML")) {
+			return;
+		}
 		if (revisionExportRunning) {
 			return;
 		}
@@ -7930,6 +8003,9 @@ public class QuestionBankApplication extends Application {
 
 	private void startScormExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
 			RevisionGroupingMode groupingMode, Set<Long> selectedUnitIds) {
+		if (!allowProtectedOutput(subject, config, "Export Revision SCORM")) {
+			return;
+		}
 		if (scormExportRunning) {
 			return;
 		}
@@ -8270,6 +8346,14 @@ public class QuestionBankApplication extends Application {
 			// The ordinary entry path loads the current Working Subject.
 			return;
 		}
+		try {
+			configureExamAssetsAuthority();
+		} catch (SQLException | RuntimeException failure) {
+			examAssetsPane.beginSubjectRefresh(subject);
+			showAlert(Alert.AlertType.ERROR, "Exam / Assets", "Exam asset authority could not be refreshed.",
+					failureMessage(failure));
+			return;
+		}
 		PerformanceOperation refresh = performanceRecorder.start("examAssets.refresh");
 		try {
 
@@ -8466,7 +8550,62 @@ public class QuestionBankApplication extends Application {
 		return true;
 	}
 
+	private Function<Subject, ContributorCorpusScope> outputScopeLookup(ApplicationConfig config) {
+		long generation = protectedOperationGeneration;
+		ContributorCorpusScopeResolver resolver = new ContributorCorpusScopeResolver(
+				new SqliteDatabase(config.databasePath()));
+		return subject -> {
+			if (generation != protectedOperationGeneration) {
+				throw new IllegalStateException("Workspace context changed. Reopen the output operation.");
+			}
+			return resolver.requireOutput(subject);
+		};
+	}
+
+	private boolean allowProtectedOutput(Subject subject, ApplicationConfig config, String title) {
+		try {
+			if (subject == null || !Objects.equals(subject, workingSubject)) {
+				throw new IllegalStateException("Select the requested Working Subject before starting output.");
+			}
+			outputScopeLookup(config).apply(subject);
+			return true;
+		} catch (RuntimeException failure) {
+			showAlert(Alert.AlertType.WARNING, title, "Output is unavailable in the current context.",
+					failure.getMessage());
+			return false;
+		}
+	}
+
+	private void updateProtectedOperationActions() {
+		boolean output = false;
+		boolean incorporation = false;
+		if (workingSubject != null && applicationConfig != null) {
+			try {
+				var scope = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()))
+						.resolve(workingSubject);
+				output = scope.permitsOutput();
+				incorporation = scope.permitsContributionIncorporation();
+			} catch (SQLException | RuntimeException failure) {
+
+				// Unknown authority never enables protected actions.
+			}
+		}
+		if (revisionExportMenuItem != null) {
+			revisionExportMenuItem.setDisable(!output || revisionExportRunning);
+		}
+		if (scormExportMenuItem != null) {
+			scormExportMenuItem.setDisable(!output || scormExportRunning);
+		}
+		if (examBuilderMenuItem != null) {
+			examBuilderMenuItem.setDisable(!output);
+		}
+		if (contributionImportMenuItem != null) {
+			contributionImportMenuItem.setDisable(!incorporation);
+		}
+	}
+
 	private void updateContributorAssignmentActions() {
+		updateProtectedOperationActions();
 		var selected = assignmentSelector.getValue();
 		boolean busy = contributionExportRunning || contributorRemovalRunning;
 		boolean refreshing = contributorContextRefreshGeneration != 0L
@@ -8499,6 +8638,9 @@ public class QuestionBankApplication extends Application {
 		}
 		if (config == null) {
 			throw new NullPointerException("config");
+		}
+		if (!allowExamAssetInspection(booklet.getExam())) {
+			return;
 		}
 		if (!allowExamImportConfirmation()) {
 			return;
@@ -8540,6 +8682,9 @@ public class QuestionBankApplication extends Application {
 	private void viewAnswerFileFromExamAssets(AnswerFile answerFile, ApplicationConfig config) {
 		if (answerFile == null) {
 			throw new NullPointerException("answerFile");
+		}
+		if (!allowExamAssetInspection(answerFile.getExam())) {
+			return;
 		}
 
 		// Answer-booklet View is also inspection only. It must not enter Answer capture
@@ -8613,10 +8758,37 @@ public class QuestionBankApplication extends Application {
 		if (booklet == null) {
 			throw new NullPointerException("booklet");
 		}
+		if (!allowExamAssetInspection(booklet.getExam())) {
+			return;
+		}
 
 		// Question-booklet View is inspection only. It must not activate this booklet
 		// for capture or change ExamMetadataPane capture state.
 		viewExamAssetPdf(booklet.getSourceDocument().getRelativePath(), "Question booklet", config);
+	}
+
+	private boolean allowExamAssetInspection(Exam exam) {
+		Objects.requireNonNull(exam, "exam");
+		if (workingSubject == null || exam.getSubject().getId() != workingSubject.getId()) {
+			showAlert(Alert.AlertType.WARNING, "Exam / Assets", "The selected Exam is outside the Working Subject.",
+					"Return to the current Corpus Dashboard and try again.");
+			return false;
+		}
+		try {
+			ContributorCorpusScope scope = new ContributorCorpusScopeResolver(
+					new SqliteDatabase(applicationConfig.databasePath())).resolve(workingSubject);
+			if (scope.includes(exam)) {
+				return true;
+			}
+			showAlert(Alert.AlertType.WARNING, "Exam / Assets",
+					"The selected Exam is outside the current corpus authority.",
+					"Select the appropriate active Work Assignment or Working Subject first.");
+			return false;
+		} catch (SQLException failure) {
+			showAlert(Alert.AlertType.ERROR, "Exam / Assets", "Exam asset authority could not be established.",
+					failureMessage(failure));
+			return false;
+		}
 	}
 
 	private enum BackupFailureDecision {

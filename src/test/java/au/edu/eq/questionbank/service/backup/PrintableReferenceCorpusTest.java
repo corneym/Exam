@@ -59,7 +59,7 @@ class PrintableReferenceCorpusTest {
 			SqliteDatabase database = new SqliteDatabase(preparation.databasePath());
 			SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
 			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(
-					new PdfStore(new ManagedDataLayout(preparation.stagingRoot())));
+					new PdfStore(new ManagedDataLayout(preparation.stagingRoot())), database);
 			List<Question> questions = repository.findAll().stream()
 					.filter(question -> question.getResponseType() == QuestionResponseType.MULTIPLE_CHOICE
 							|| question.getResponseType() == QuestionResponseType.WRITTEN_RESPONSE)
@@ -121,7 +121,7 @@ class PrintableReferenceCorpusTest {
 			assertEquals(28, plan.getTotalMarks());
 			PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60);
 			PdfStore pdfStore = new PdfStore(new ManagedDataLayout(preparation.stagingRoot()));
-			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(pdfStore);
+			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(pdfStore, database);
 			writer.generate(settings, plan, PrintableExamFonts.windowsFontDirectory(), output);
 			for (String filename : List.of("MCQ.pdf", "Paper 1.pdf", "Paper 2.pdf", "Marking Guide.pdf")) {
 				Path generated = output.resolve(filename);

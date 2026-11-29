@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.output.revision;
 
+import au.edu.eq.questionbank.service.revision.RevisionOutputScopeFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -529,7 +531,8 @@ class RevisionHtmlRendererTest {
 
 			// HTML rendering is tested independently of persisted exclusion choices.
 			RevisionCorpusBuilder builder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-					new InMemoryQuestionOutputApplicabilityRepository());
+					new InMemoryQuestionOutputApplicabilityRepository(),
+					RevisionOutputScopeFixture.forRetrieval(retrievalService));
 			return builder.build(chemistry);
 		}
 

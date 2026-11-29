@@ -160,6 +160,9 @@ public final class MasterContributionReviewPlanner {
 		try {
 			database.createConsistentSnapshot(snapshotPath);
 			SqliteDatabase snapshot = SqliteDatabase.readOnly(snapshotPath);
+			try (Connection connection = snapshot.openConnection()) {
+				new ContributorCorpusScopeResolver(snapshot).requireContributionPackage(connection, packageId);
+			}
 
 			// Evaluate eligibility against the same immutable snapshot
 			// used to assess the proposed records.

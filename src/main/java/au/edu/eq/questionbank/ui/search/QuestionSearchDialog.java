@@ -15,6 +15,7 @@ import au.edu.eq.questionbank.repository.assessment.QuestionOutputApplicabilityR
 import au.edu.eq.questionbank.repository.curriculum.CurriculumRepository;
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.ui.ScreenAwareWindows;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
@@ -106,7 +107,8 @@ public final class QuestionSearchDialog extends Dialog<QuestionSearchDialog.Edit
 			BiFunction<Long, CurriculumNode, Question> classificationUpdater, QuestionSearchNarrowing searchNarrowing) {
 		this(owner, workingSubject, curriculumRepository, retrievalService, allQuestionsSupplier, previewService,
 				outputApplicabilityRepository, classificationUpdater, searchNarrowing,
-				new PerformanceRecorder(false, ApplicationPaths.diagnosticsDirectory().resolve("performance.csv")));
+				new PerformanceRecorder(false, ApplicationPaths.diagnosticsDirectory().resolve("performance.csv")),
+				null);
 	}
 
 	/**
@@ -128,6 +130,31 @@ public final class QuestionSearchDialog extends Dialog<QuestionSearchDialog.Edit
 			QuestionPreviewService previewService, QuestionOutputApplicabilityRepository outputApplicabilityRepository,
 			BiFunction<Long, CurriculumNode, Question> classificationUpdater, QuestionSearchNarrowing searchNarrowing,
 			PerformanceRecorder performanceRecorder) {
+		this(owner, workingSubject, curriculumRepository, retrievalService, allQuestionsSupplier, previewService,
+				outputApplicabilityRepository, classificationUpdater, searchNarrowing, performanceRecorder, null);
+	}
+
+	/**
+	 * Creates a narrowed Search dialog with fresh contributor corpus authority.
+	 *
+	 * @param owner                         dialog owner
+	 * @param workingSubject                authoritative Working Subject
+	 * @param curriculumRepository          curriculum lookup
+	 * @param retrievalService              Question retrieval
+	 * @param allQuestionsSupplier          all-Question retrieval
+	 * @param previewService                Question preview service
+	 * @param outputApplicabilityRepository applicability persistence
+	 * @param classificationUpdater         classification persistence callback
+	 * @param searchNarrowing               immutable Search constraint
+	 * @param performanceRecorder           shared application recorder
+	 * @param corpusScopeSupplier           fresh operation-local corpus authority,
+	 *                                      or null for unrestricted compatibility
+	 */
+	public QuestionSearchDialog(Window owner, Subject workingSubject, CurriculumRepository curriculumRepository,
+			QuestionRetrievalService retrievalService, Supplier<List<Question>> allQuestionsSupplier,
+			QuestionPreviewService previewService, QuestionOutputApplicabilityRepository outputApplicabilityRepository,
+			BiFunction<Long, CurriculumNode, Question> classificationUpdater, QuestionSearchNarrowing searchNarrowing,
+			PerformanceRecorder performanceRecorder, Supplier<ContributorCorpusScope> corpusScopeSupplier) {
 		this.classificationUpdater = Objects.requireNonNull(classificationUpdater, "classificationUpdater");
 		initOwner(Objects.requireNonNull(owner, "owner"));
 		searchPane = new QuestionSearchPane(Objects.requireNonNull(workingSubject, "workingSubject"),
@@ -137,7 +164,7 @@ public final class QuestionSearchDialog extends Dialog<QuestionSearchDialog.Edit
 				Objects.requireNonNull(previewService, "previewService"),
 				Objects.requireNonNull(outputApplicabilityRepository, "outputApplicabilityRepository"),
 				Objects.requireNonNull(searchNarrowing, "searchNarrowing"),
-				Objects.requireNonNull(performanceRecorder, "performanceRecorder"));
+				Objects.requireNonNull(performanceRecorder, "performanceRecorder"), corpusScopeSupplier);
 		configureDialogShell();
 		configureSearchPaneCallbacks();
 		configureActionButtons();
@@ -531,7 +558,7 @@ public final class QuestionSearchDialog extends Dialog<QuestionSearchDialog.Edit
 
 	private boolean isAnswerReadOnly(Question question) {
 		Predicate<Question> predicate = readOnlyAnswerPredicate.get();
-		if (question == null || question.getExam().isComplete()) {
+		if (question == null || question.getExam().isComplete() || !searchPane.isAnswerVisible(question)) {
 			return true;
 		}
 
@@ -545,7 +572,8 @@ public final class QuestionSearchDialog extends Dialog<QuestionSearchDialog.Edit
 		// Read the actual observable property used by the Dialog's
 		// bindings so subsequent permission changes invalidate them.
 		Predicate<Question> predicate = readOnlyQuestionPredicate.get();
-		return question == null || question.getExam().isComplete() || predicate.test(question);
+		return question == null || question.getExam().isComplete() || !searchPane.isQuestionVisible(question)
+				|| predicate.test(question);
 	}
 
 	private boolean isRememberedPositionVisible() {

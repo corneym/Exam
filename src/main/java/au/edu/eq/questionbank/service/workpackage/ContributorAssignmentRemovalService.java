@@ -98,7 +98,8 @@ public final class ContributorAssignmentRemovalService {
 		var previous = sessions.find(assignmentId)
 				.orElseThrow(() -> new SQLException("Removed assignment session is missing"));
 		boolean superseded = sessions.findAll().stream()
-				.anyMatch(session -> session.examPortableId().equals(previous.examPortableId())
+				.anyMatch(session -> session.masterInstallationId().equals(previous.masterInstallationId())
+						&& session.examPortableId().equals(previous.examPortableId())
 						&& session.issuedAt().isAfter(previous.issuedAt()));
 		if (superseded) {
 			throw new IllegalStateException(

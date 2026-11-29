@@ -32,6 +32,7 @@ import au.edu.eq.questionbank.ui.model.RandomExamSelectionRequest;
 import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.concurrent.Task;
+import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
@@ -121,6 +122,39 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private boolean printing;
 	private final Label printStatus = new Label();
 	private CompleteQuestionSelector completeQuestionSelector;
+	private Runnable outputAuthority = () -> {
+		throw new IllegalStateException("Examination output authority has not been configured.");
+	};
+
+	/**
+	 * Configures fresh authority checks for actions and asynchronous output
+	 * completion.
+	 *
+	 * @param authority operation that throws when the opening context or current
+	 *                  corpus is invalid
+	 * @throws NullPointerException if authority is null
+	 */
+	public void configureOutputAuthority(Runnable authority) {
+		outputAuthority = Objects.requireNonNull(authority, "authority");
+		printAction = path -> GeneratedExamPdfPrinter.print(path, outputAuthority);
+		getDialogPane().addEventFilter(ActionEvent.ACTION, event -> {
+			if (event.getTarget() != getDialogPane().lookupButton(ButtonType.CLOSE) && !allowOutput()) {
+				event.consume();
+			}
+		});
+	}
+
+	private boolean allowOutput() {
+		try {
+			outputAuthority.run();
+			return true;
+		} catch (RuntimeException failure) {
+			invalidateGeneratedPreview();
+			workspace.setDisable(true);
+			statusLabel.setText("Examination unavailable: " + failure.getMessage());
+			return false;
+		}
+	}
 
 	/**
 	 * Creates an examination builder supporting standalone Question selection.
@@ -370,6 +404,9 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	}
 
 	void startGeneration(Path destination) {
+		if (!allowOutput()) {
+			return;
+		}
 		if (generating || printing || generationAction == null || draft.isEmpty()) {
 			return;
 		}
@@ -404,6 +441,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 			@Override
 			protected GeneratedOutput call() throws IOException {
+				outputAuthority.run();
 				Path outputDirectory = createGenerationDirectory(parentDirectory, settings);
 				try {
 					requireOutsideManagedData(outputDirectory);
@@ -423,7 +461,9 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		task.setOnSucceeded(_ -> {
 			GeneratedOutput output = task.getValue();
 			finishGeneration("Examination generated: " + output.directory());
-			publishGeneratedPreview(output.documents());
+			if (allowOutput()) {
+				publishGeneratedPreview(output.documents());
+			}
 		});
 		task.setOnFailed(_ -> {
 			Throwable failure = task.getException();
@@ -1109,6 +1149,9 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	}
 
 	private void printGeneratedPreview() {
+		if (!allowOutput()) {
+			return;
+		}
 		if (generating || printing || previewedPdf == null || !previewWorkspace.isVisible()
 				|| !previewFiles.getItems().contains(previewedPdf) || !previewedPdf.equals(previewFiles.getValue())) {
 			return;
@@ -1140,6 +1183,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 				// Use only the captured file path. Never read
 				// JavaFX controls from the print worker.
+				outputAuthority.run();
 				return action.print(document);
 			}
 		};
@@ -1403,6 +1447,9 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	}
 
 	private void showGeneratedPreview(Path path) {
+		if (path != null && !allowOutput()) {
+			return;
+		}
 		long request = ++previewRequest;
 
 		// Printing is unavailable until the new selected PDF
@@ -1430,7 +1477,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 			// A newer selection, examination edit or closure
 			// supersedes this asynchronous completion.
-			if (request != previewRequest || !Objects.equals(previewFiles.getValue(), path)) {
+			if (request != previewRequest || !Objects.equals(previewFiles.getValue(), path) || !allowOutput()) {
 				return;
 			}
 			if (failure != null) {

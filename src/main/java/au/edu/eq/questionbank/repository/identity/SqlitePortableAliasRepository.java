@@ -160,6 +160,102 @@ public final class SqlitePortableAliasRepository {
 	 */
 	public Optional<UUID> findAlias(Connection connection, UUID originInstallationId, EntityType entityType,
 			UUID originPortableId) throws SQLException {
+		return readAlias(connection, originInstallationId, entityType, originPortableId);
+	}
+
+	/**
+	 * Resolves an issued identity without changing canonical identities or aliases.
+	 * An approved alias must identify an active entity of the requested type and
+	 * must not conflict with a direct identity. Unmapped identities retain their
+	 * issued UUID; creation and cache reattachment remain the caller's
+	 * responsibility.
+	 *
+	 * @param connection           open database connection
+	 * @param originInstallationId issuing installation
+	 * @param entityType           entity type
+	 * @param originPortableId     issued UUID
+	 * @return canonical UUID, or the unmapped issued UUID
+	 * @throws SQLException if resolution is conflicting, malformed or fails
+	 */
+	public static UUID resolveCanonicalId(Connection connection, UUID originInstallationId, EntityType entityType,
+			UUID originPortableId) throws SQLException {
+		return resolveCanonicalId(connection, originInstallationId, entityType, originPortableId, true);
+	}
+
+	/**
+	 * Resolves historical assignment evidence, including a canonical target
+	 * recorded in the existing retirement or cache-eviction ledger. This grants no
+	 * access to a live entity: callers must separately look up an active local
+	 * identity. Origin, type and conflicting direct-identity checks are identical
+	 * to active resolution. A dangling alias without identity history still fails
+	 * closed.
+	 *
+	 * @param connection           open database connection
+	 * @param originInstallationId issuing installation
+	 * @param entityType           entity type
+	 * @param originPortableId     issued UUID
+	 * @return recorded canonical UUID, or the unmapped issued UUID
+	 * @throws SQLException if resolution is conflicting, malformed or fails
+	 */
+	public static UUID resolveRecordedCanonicalId(Connection connection, UUID originInstallationId,
+			EntityType entityType, UUID originPortableId) throws SQLException {
+		return resolveCanonicalId(connection, originInstallationId, entityType, originPortableId, false);
+	}
+
+	private static UUID resolveCanonicalId(Connection connection, UUID originInstallationId, EntityType entityType,
+			UUID originPortableId, boolean requireActiveAlias) throws SQLException {
+		Optional<UUID> alias = readAlias(connection, originInstallationId, entityType, originPortableId);
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT origin_installation_id, entity_type
+				FROM portable_identity_aliases WHERE origin_portable_id = ?
+				""")) {
+			statement.setString(1, originPortableId.toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					if (!entityType.name().equals(rows.getString("entity_type")) || (alias.isEmpty()
+							&& !originInstallationId.toString().equals(rows.getString("origin_installation_id")))) {
+						throw new SQLException("Issued identity has a conflicting type or origin alias");
+					}
+				}
+			}
+		}
+		UUID canonical = alias.orElse(originPortableId);
+		boolean targetPresent = false;
+		boolean targetRecorded = false;
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT portable_id, entity_type, retired FROM portable_entity_identities
+				WHERE portable_id IN (?, ?)
+				UNION ALL
+				SELECT portable_id, entity_type, 1 FROM portable_entity_retirements
+				WHERE portable_id = ?
+				UNION ALL
+				SELECT portable_id, entity_type, 1 FROM portable_entity_cache_evictions
+				WHERE portable_id = ?
+				""")) {
+			statement.setString(1, originPortableId.toString());
+			for (int index = 2; index <= 4; index++) {
+				statement.setString(index, canonical.toString());
+			}
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					UUID found = UUID.fromString(rows.getString("portable_id"));
+					if (!entityType.name().equals(rows.getString("entity_type")) || !found.equals(canonical)) {
+						throw new SQLException("Issued identity conflicts with its canonical identity");
+					}
+					targetRecorded = true;
+					targetPresent |= rows.getInt("retired") == 0;
+				}
+			}
+		}
+		if (alias.isPresent() && !(requireActiveAlias ? targetPresent : targetRecorded)) {
+			throw new SQLException("Approved alias does not identify a " + (requireActiveAlias ? "live" : "recorded")
+					+ " canonical entity");
+		}
+		return canonical;
+	}
+
+	private static Optional<UUID> readAlias(Connection connection, UUID originInstallationId, EntityType entityType,
+			UUID originPortableId) throws SQLException {
 		Objects.requireNonNull(connection, "connection");
 		Objects.requireNonNull(originInstallationId, "originInstallationId");
 		Objects.requireNonNull(entityType, "entityType");

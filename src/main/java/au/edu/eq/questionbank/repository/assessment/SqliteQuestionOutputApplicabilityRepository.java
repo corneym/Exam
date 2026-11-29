@@ -16,6 +16,9 @@ import java.util.TreeSet;
 import au.edu.eq.questionbank.model.CurriculumLevel;
 import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 
@@ -38,6 +41,18 @@ public final class SqliteQuestionOutputApplicabilityRepository implements Questi
 			throw new NullPointerException("database");
 		}
 		this.database = database;
+	}
+
+	/**
+	 * Resolves operational output scope from the same database as applicability.
+	 *
+	 * @param subject requested Subject
+	 * @return fresh permitted output scope
+	 * @throws IllegalStateException if authority is unavailable or output is
+	 *                               prohibited
+	 */
+	public ContributorCorpusScope resolveCorpusScope(Subject subject) {
+		return new ContributorCorpusScopeResolver(database).requireOutput(subject);
 	}
 
 	@Override
