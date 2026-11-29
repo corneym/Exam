@@ -16,6 +16,7 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.UUID;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -138,6 +139,69 @@ public class ContributionSnapshotReaderTest {
 		assertEquals("VERIFIED", scalar(database, "SELECT state FROM corpus_disposal_operations"));
 		assertThrows(IllegalStateException.class,
 				() -> exporter.export(fixture.assignmentId(), directory.resolve("another-contribution.examwork")));
+	}
+
+	@Test
+	void exportsThroughDirectoryAliasWithoutWeakeningManagedSubjectsProtection() throws Exception {
+		Fixture fixture = fixture();
+		SqliteDatabase database = fixture.contributorDatabase();
+		ManagedDataLayout layout = new ManagedDataLayout(directory.resolve("contributor"));
+		ContributionExporter exporter = new ContributionExporter(database, layout);
+		SqliteContributionReturnLedger ledger = new SqliteContributionReturnLedger(database);
+		Path publicationDirectory = Files.createDirectories(directory.resolve("publication").resolve("outgoing"));
+		Path publicationAlias = directory.resolve("publication-alias");
+		Path contributorAlias = directory.resolve("contributor-alias");
+
+		// Exercise alternative filesystem representations through an
+		// ancestor directory rather than a symbolic-link destination file.
+		try {
+			Files.createSymbolicLink(publicationAlias, publicationDirectory.getParent().toRealPath());
+			Files.createSymbolicLink(contributorAlias, layout.dataRoot().toRealPath());
+		} catch (IOException | UnsupportedOperationException | SecurityException failure) {
+			Assumptions.assumeTrue(false, "Symbolic links unavailable: " + failure.getMessage());
+		}
+		var original = snapshot(fixture, "alias-export-snapshot.db");
+		ExchangeRecord issuedQuestion = findRecord(original.baselineRecords(), "QUESTION");
+		long bookletId = localId(database, "EXAM_BOOKLET",
+				UUID.fromString(issuedQuestion.values().path("booklet_id").asText()));
+		long classificationId = localId(database, "CURRICULUM_NODE",
+				UUID.fromString(issuedQuestion.values().path("classification_node_id").asText()));
+		executeOne(database, """
+				INSERT INTO questions (
+				    booklet_id, classification_node_id,
+				    question_code, question_text, marks,
+				    shared_context_capture_required
+				)
+				VALUES (?, ?, '2', 'New worker Question', 3, 0)
+				""", bookletId, classificationId);
+
+		// Neither the direct managed path nor an alias into that
+		// directory may be used to publish a Contribution.
+		Path directManagedDestination = layout.subjectsRoot().resolve("forbidden.examwork");
+		Path aliasedManagedDestination = contributorAlias.resolve("subjects").resolve("forbidden.examwork");
+		assertThrows(IOException.class, () -> exporter.export(fixture.assignmentId(), directManagedDestination));
+		assertThrows(IOException.class, () -> exporter.export(fixture.assignmentId(), aliasedManagedDestination));
+		assertFalse(Files.exists(directManagedDestination));
+		assertFalse(Files.exists(aliasedManagedDestination));
+		assertTrue(ledger.findLatest(fixture.assignmentId()).isEmpty());
+		assertTrue(new SqliteContributorAssignmentSessionRepository(database).find(fixture.assignmentId()).isPresent());
+
+		// An alias into an ordinary external directory must remain
+		// a valid publication destination.
+		Path destination = publicationAlias.resolve("outgoing").resolve("final-contribution.examwork");
+		Path physicalDestination = publicationDirectory.resolve("final-contribution.examwork");
+		ExamWorkManifest manifest = exporter.export(fixture.assignmentId(), destination);
+		assertEquals(ExamWorkPackageType.CONTRIBUTION, manifest.packageType());
+		assertEquals(fixture.assignmentId(), manifest.assignmentId());
+		assertTrue(Files.isRegularFile(physicalDestination));
+		assertTrue(Files.isSameFile(destination, physicalDestination));
+		new ExamWorkArchiveValidator().validate(physicalDestination, manifest.producerApplicationVersion(),
+				manifest.producerSchemaVersion());
+		assertTrue(ledger.findLatest(fixture.assignmentId()).isPresent());
+		assertTrue(new SqliteContributorAssignmentSessionRepository(database).find(fixture.assignmentId()).isEmpty());
+		assertTrue(new SqliteQuestionRepository(database).findAll().isEmpty());
+		assertEquals("VERIFIED", scalar(database, "SELECT state FROM corpus_disposal_operations"));
+		database.verifyIntegrity();
 	}
 
 	@Test

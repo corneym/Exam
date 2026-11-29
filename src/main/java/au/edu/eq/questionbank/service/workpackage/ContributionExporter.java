@@ -390,12 +390,20 @@ public final class ContributionExporter {
 			throw new IOException("Contribution destination directory does not exist");
 		}
 		Path physicalParent = parent.toRealPath();
-		Path subjectsRoot = layout.subjectsRoot().toAbsolutePath().normalize();
+		Path subjectsRoot = ContributionPublicationJournal.physicalSubjectsRoot(layout);
 		if (physicalParent.startsWith(subjectsRoot)) {
 			throw new IOException(
 					"Contribution packages cannot be exported " + "inside the managed Subjects directory");
 		}
-		return target;
+
+		// Use the physical directory for staging, durable publication
+		// evidence and final publication. Equivalent filesystem aliases
+		// must not produce inconsistent journal paths.
+		Path physicalTarget = physicalParent.resolve(target.getFileName());
+		if (Files.exists(physicalTarget, LinkOption.NOFOLLOW_LINKS)) {
+			throw new IOException("Contribution destination already exists: " + physicalTarget);
+		}
+		return physicalTarget;
 	}
 
 	private String sha256(byte[] contents) {

@@ -45,6 +45,17 @@ final class ContributionPublicationJournal {
 		this.layout = Objects.requireNonNull(layout, "layout");
 	}
 
+	static Path physicalSubjectsRoot(ManagedDataLayout layout) throws IOException {
+		Path subjectsRoot = layout.subjectsRoot().toAbsolutePath().normalize();
+
+		// Resolve the managed boundary using the same physical path
+		// representation used for Contribution destinations.
+		if (Files.notExists(subjectsRoot, LinkOption.NOFOLLOW_LINKS)) {
+			return layout.dataRoot().toRealPath().resolve(subjectsRoot.getFileName());
+		}
+		return subjectsRoot.toRealPath();
+	}
+
 	void cancelPrepared(Attempt attempt, ManagedAssetPublicationLock lock) throws IOException, SQLException {
 		Objects.requireNonNull(attempt, "attempt");
 		lock.requireHeld(layout.dataRoot());
@@ -87,13 +98,6 @@ final class ContributionPublicationJournal {
 			}
 		}
 		deleteStaging(paths.staging());
-	}
-
-	Optional<Attempt> find(UUID assignmentId) throws SQLException {
-		Objects.requireNonNull(assignmentId, "assignmentId");
-		try (Connection connection = database.openConnection()) {
-			return find(connection, assignmentId);
-		}
 	}
 
 	SqliteContributionReturnLedger.PublishedReturn finalisePublished(Attempt attempt, ExamWorkManifest manifest,
@@ -145,6 +149,13 @@ final class ContributionPublicationJournal {
 				}
 				throw failure;
 			}
+		}
+	}
+
+	Optional<Attempt> find(UUID assignmentId) throws SQLException {
+		Objects.requireNonNull(assignmentId, "assignmentId");
+		try (Connection connection = database.openConnection()) {
+			return find(connection, assignmentId);
 		}
 	}
 
@@ -360,14 +371,22 @@ final class ContributionPublicationJournal {
 				throw unresolved(attempt, "stored publication paths are unsafe");
 			}
 			Path physicalParent;
+			Path subjectsRoot;
 			try {
 				physicalParent = destination.getParent().toRealPath();
+				subjectsRoot = physicalSubjectsRoot(layout);
 			} catch (IOException failure) {
 				throw unresolved(attempt, "stored publication directory is missing or inaccessible", failure);
 			}
-			if (!physicalParent.equals(destination.getParent())
-					|| physicalParent.startsWith(layout.subjectsRoot().toAbsolutePath().normalize())) {
-				throw unresolved(attempt, "stored publication directory is unsafe");
+
+			// Retain the recovery safety boundary. A previously recorded
+			// physical directory must not be redirected after preparation.
+			if (!physicalParent.equals(destination.getParent())) {
+				throw unresolved(attempt, "stored publication directory is unsafe: stored parent "
+						+ destination.getParent() + " resolves to " + physicalParent);
+			}
+			if (physicalParent.startsWith(subjectsRoot)) {
+				throw unresolved(attempt, "stored publication directory is inside the managed Subjects directory");
 			}
 			return new StoredPaths(destination, staging);
 		} catch (InvalidPathException failure) {
