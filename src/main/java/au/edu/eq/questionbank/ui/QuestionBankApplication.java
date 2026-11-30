@@ -47,7 +47,6 @@ import au.edu.eq.questionbank.diagnostics.PerformanceRuntimeSampler;
 import au.edu.eq.questionbank.diagnostics.PerformanceSqlScope;
 import au.edu.eq.questionbank.importer.curriculum.CurriculumExcelImporter;
 import au.edu.eq.questionbank.importer.curriculum.CurriculumImportRow;
-import au.edu.eq.questionbank.importer.legacy.LegacyBookletRequirement;
 import au.edu.eq.questionbank.importer.legacy.LegacyExamIdentity;
 import au.edu.eq.questionbank.importer.legacy.LegacyExamKey;
 import au.edu.eq.questionbank.importer.legacy.LegacyMappedBookletRequirement;
@@ -606,51 +605,6 @@ public class QuestionBankApplication extends Application {
 					removePrimaryStageFocusListener();
 				}
 			}
-		}
-	}
-
-	@SuppressWarnings("unused")
-	private boolean activateBookletForCapture(ExamBooklet booklet, ApplicationConfig config) {
-		if (booklet == null) {
-			throw new NullPointerException("booklet");
-		}
-		if (config == null) {
-			throw new NullPointerException("config");
-		}
-		if (!allowExamImportConfirmation()) {
-			return false;
-		}
-		Path storedPath = resolveQuestionBookletCapturePath(booklet, config);
-		if (storedPath == null) {
-			return false;
-		}
-
-		// A read-only Exam/Assets preview may own the PDF pane. Remove only that
-		// temporary viewer before activating the authoritative capture document.
-		if (pdfWorkspace.getDisplayedDocument() == PdfWorkspacePane.DocumentMode.VIEWER) {
-			pdfWorkspace.closeViewerPdf();
-		}
-		try {
-			SelectedPdf selectedPdf = new SelectedPdf(storedPath.toFile(), storedPath, config.pdfDataRoot());
-
-			// QuestionBankApplicationUiTestBase invokes this capture boundary reflectively
-			// so UI fixtures exercise the same persisted-booklet activation behaviour.
-			// Keep this method and its signature stable unless the test harness is
-			// migrated.
-			openExamPdf(selectedPdf);
-			examMetadataPane.activateExistingBooklet(booklet, storedPath);
-			questionCapturePane.refreshImportedQuestions();
-			answerCapturePane.refreshQuestions();
-
-			// Selecting a persisted booklet is already the explicit request to start
-			// ordinary new-Question capture; no second Start button is required.
-			showCaptureWorkspaceMode();
-			questionCapturePane.startNewQuestionCapture();
-			return true;
-		} catch (RuntimeException exception) {
-			showAlert(Alert.AlertType.ERROR, "Open Exam for Capture",
-					"The selected Question booklet could not be opened.", failureMessage(exception));
-			return false;
 		}
 	}
 
@@ -6513,39 +6467,6 @@ public class QuestionBankApplication extends Application {
 		// Exam and booklet structure is now managed exclusively by Exam/Assets and is
 		// therefore deliberately absent from the legacy-import result count.
 		showAlert(Alert.AlertType.INFORMATION, "Legacy Question Import", "Legacy Question metadata imported.", message);
-	}
-
-	@SuppressWarnings("unused")
-	private void showLegacyQuestionImportStillIncomplete(List<LegacyBookletRequirement> requirements) {
-		if (requirements == null) {
-			throw new NullPointerException("requirements");
-		}
-		if (requirements.isEmpty()) {
-			throw new IllegalArgumentException("requirements must not be empty");
-		}
-		StringBuilder remaining = new StringBuilder();
-		for (LegacyBookletRequirement requirement : requirements) {
-			if (!remaining.isEmpty()) {
-				remaining.append(System.lineSeparator());
-			}
-
-			// Show the exact persisted identity that preflight is attempting to resolve.
-			remaining.append("• %s %d — %s".formatted(requirement.providerName(), requirement.year(),
-					requirement.bookletName()));
-		}
-		showAlert(Alert.AlertType.WARNING, "Legacy Question Import", "Import not ready — booklet requirements remain.",
-				"""
-						Recheck found %d required Question booklet(s) that still do not match saved Exam/Assets:
-
-						%s
-
-						Provider, Year and Question booklet Name must match each requirement exactly.
-
-						If the PDF is already present under a different booklet Name, edit that existing booklet rather than adding a duplicate.
-
-						After saving the corrections, choose Recheck and Import again.
-						"""
-						.formatted(requirements.size(), remaining));
 	}
 
 	private void showMappedLegacyImportStillIncomplete(List<LegacyMappedBookletRequirement> missing,

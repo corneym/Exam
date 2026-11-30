@@ -1780,33 +1780,6 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
-	void legacyRecheckFeedbackNamesRemainingBookletRequirements(FxRobot robot) throws Exception {
-		prepareExamAndClassification(robot);
-		List<LegacyBookletRequirement> requirements = List.of(new LegacyBookletRequirement("QCAA", 2020, "MCQ booklet"),
-				new LegacyBookletRequirement("QCAA", 2020, "Paper 1"));
-		Platform.runLater(() -> {
-			try {
-
-				// Exercise the feedback used specifically after Recheck finds that saved
-				// structural identities still do not satisfy workbook preflight.
-				invoke(application, "showLegacyQuestionImportStillIncomplete", new Class<?>[] { List.class },
-						requirements);
-			} catch (Exception exception) {
-				throw new RuntimeException(exception);
-			}
-		});
-		waitForDialogShowing(robot, "Legacy Question Import");
-		DialogPane dialog = showingDialogPane(robot, "Legacy Question Import");
-		assertEquals("Import not ready — booklet requirements remain.", dialog.getHeaderText());
-		assertTrue(dialog.getContentText().contains("QCAA 2020 — MCQ booklet"));
-		assertTrue(dialog.getContentText().contains("QCAA 2020 — Paper 1"));
-		assertTrue(dialog.getContentText().contains("booklet Name must match"));
-		assertTrue(dialog.getContentText().contains("edit that existing booklet"));
-		fireDialogButton(robot, "OK");
-		waitForDialogHidden(robot, "Legacy Question Import");
-	}
-
-	@Test
 	void pendingLegacyImportLinksCustomNamedBookletPersistently(FxRobot robot) throws Exception {
 		verifyPendingLegacyPaperBookletMapping(robot, false);
 	}

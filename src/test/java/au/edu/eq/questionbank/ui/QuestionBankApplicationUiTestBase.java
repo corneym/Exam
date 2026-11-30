@@ -37,6 +37,7 @@ import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.audit.ExamCorpusStatus;
 import au.edu.eq.questionbank.service.document.SourceDocumentHashService;
 import au.edu.eq.questionbank.ui.capture.AnswerCapturePane;
 import au.edu.eq.questionbank.ui.capture.QuestionCapturePane;
@@ -54,6 +55,7 @@ import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.RadioButton;
+import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.MouseButton;
@@ -488,30 +490,65 @@ abstract class QuestionBankApplicationUiTestBase {
 		// assets, so hash-based duplicate behaviour is genuinely under test.
 		ExamBooklet booklet = examImporter.importExam(selectedSubject, providerName, yearValue, assessmentName,
 				bookletName, relativePath, questionFormat, contentSha256);
-		Boolean activated = (Boolean) WaitForAsyncUtils.asyncFx(() -> {
-			try {
 
-				// Exercise the real Exam/Assets capture boundary. Selecting a booklet for
-				// capture now enters ordinary new-Question capture directly.
-				return invoke(application, "activateBookletForCapture",
-						new Class<?>[] { ExamBooklet.class, ApplicationConfig.class }, booklet, applicationConfig);
-			} catch (Exception exception) {
-				throw new RuntimeException(exception);
+		// Publish the newly persisted Exam through the ordinary Working Subject and
+		// Dashboard route. When the requested Subject is already active, select another
+		// available Subject first so the final selection initiates a real refresh.
+		Subject transitionSubject = workingSubjectBox.getItems().stream()
+				.filter(subject -> subject.getId() != selectedSubject.getId()).findFirst().orElse(null);
+		robot.interact(() -> {
+			Subject currentSubject = workingSubjectBox.getValue();
+			if (currentSubject != null && currentSubject.getId() == selectedSubject.getId()
+					&& transitionSubject != null) {
+				workingSubjectBox.getSelectionModel().select(transitionSubject);
 			}
-		}).get();
-		assertEquals(Boolean.TRUE, activated);
-		WaitForAsyncUtils.waitForFxEvents();
+			workingSubjectBox.getSelectionModel().select(selectedSubject);
+		});
+		Node applicationRoot = primaryStage.getScene().getRoot();
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> nodePresentOnFx(robot, applicationRoot, "#corpus-dashboard-exams"));
+		@SuppressWarnings("unchecked")
+		TableView<ExamCorpusStatus> exams = lookupOnFx(robot, applicationRoot, "#corpus-dashboard-exams",
+				TableView.class);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> exams.getItems().stream()
+				.anyMatch(status -> status.exam().getId() == booklet.getExam().getId())));
+		robot.interact(() -> exams.getSelectionModel().select(exams.getItems().stream()
+				.filter(status -> status.exam().getId() == booklet.getExam().getId()).findFirst().orElseThrow()));
+		ButtonBase manageExamAssets = lookupOnFx(robot, applicationRoot, "#corpus-dashboard-manage-exam-assets",
+				ButtonBase.class);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> !manageExamAssets.isDisabled()));
+		fireControl(robot, manageExamAssets);
+
+		// Select the exact persisted booklet through Exam/Assets. This exercises the
+		// asynchronous PDF load, corpus refresh and capture publication used in
+		// production instead of a synchronous reflective test hook.
+		String bookletSelector = "#exam-assets-question-select-" + booklet.getId();
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> nodePresentOnFx(robot, applicationRoot, "#exam-assets-workspace")
+						&& nodePresentOnFx(robot, applicationRoot, bookletSelector));
+		RadioButton selectedBooklet = lookupOnFx(robot, applicationRoot, bookletSelector, RadioButton.class);
+		ButtonBase useSelectedBooklet = lookupOnFx(robot, applicationRoot, "#exam-assets-use-selected-booklet",
+				ButtonBase.class);
+		fireControl(robot, selectedBooklet);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> selectedBooklet.isSelected() && !useSelectedBooklet.isDisabled()));
+		fireControl(robot, useSelectedBooklet);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			ExamBooklet activeBooklet = examMetadataPane().getBooklet();
+			return applicationRoot.lookup("#capture-workspace-mode") != null && activeBooklet != null
+					&& activeBooklet.getId() == booklet.getId()
+					&& pdfWorkspace().getDisplayedDocument() == PdfWorkspacePane.DocumentMode.EXAM
+					&& !((ApplicationBusyOverlay) applicationRoot).isBusy();
+		}));
 		@SuppressWarnings("unchecked")
 		ComboBox<SyllabusVersion> syllabusBox = lookup(robot, "#curriculum-syllabus", ComboBox.class);
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> {
-			AtomicReference<Boolean> curriculumLoaded = new AtomicReference<>(Boolean.FALSE);
-			robot.interact(() ->
-
-			// The production Subject transition is asynchronous. Wait for its observable
-			// syllabus publication rather than racing the worker thread.
-			curriculumLoaded.set(Boolean.valueOf(!syllabusBox.getItems().isEmpty())));
-			return curriculumLoaded.get().booleanValue();
-		});
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot,
+						() -> workingSubjectBox.getValue() != null
+								&& workingSubjectBox.getValue().getId() == selectedSubject.getId()
+								&& syllabusBox.getItems().stream()
+										.anyMatch(version -> version.getSubject().getId() == selectedSubject.getId())));
 
 		// Classification remains independent of booklet Question format.
 		selectFirst(robot, "#curriculum-unit");
