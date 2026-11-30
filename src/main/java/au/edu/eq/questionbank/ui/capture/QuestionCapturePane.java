@@ -3,6 +3,8 @@ package au.edu.eq.questionbank.ui.capture;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +35,7 @@ import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.QuestionContentPart;
 import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.QuestionResponseType;
+import au.edu.eq.questionbank.model.QuestionSourceOrder;
 import au.edu.eq.questionbank.model.SharedContextContentPart;
 import au.edu.eq.questionbank.model.SharedContextStatus;
 import au.edu.eq.questionbank.model.SharedQuestionContext;
@@ -65,6 +68,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Alert;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
@@ -346,6 +350,7 @@ public final class QuestionCapturePane extends VBox {
 				awaitingCapture.add(question);
 			}
 		}
+		awaitingCapture.sort(QuestionSourceOrder.comparator());
 		return List.copyOf(awaitingCapture);
 	}
 
@@ -3809,8 +3814,10 @@ public final class QuestionCapturePane extends VBox {
 				} finally {
 					operation.close();
 				}
-				showAlert(Alert.AlertType.ERROR, "Question could not be saved.", "The question was not saved. "
-						+ "Your current question details and " + "accepted content have been retained.");
+				showAlert(
+						Alert.AlertType.ERROR, "Question could not be saved.", "The question was not saved. "
+								+ "Your current question details and " + "accepted content have been retained.",
+						saveTask.getException());
 			});
 			saveTask.setOnCancelled(_ -> {
 				operation.failed();
@@ -3963,9 +3970,27 @@ public final class QuestionCapturePane extends VBox {
 	}
 
 	private void showAlert(Alert.AlertType type, String header, String message) {
+		showAlert(type, header, message, null);
+	}
+
+	private void showAlert(Alert.AlertType type, String header, String message, Throwable failure) {
 		Alert alert = new Alert(type);
 		alert.setHeaderText(header);
 		alert.setContentText(message);
+		if (failure != null) {
+			StringWriter output = new StringWriter();
+			try (PrintWriter writer = new PrintWriter(output)) {
+				failure.printStackTrace(writer);
+			}
+			TextArea details = new TextArea(output.toString());
+			details.setId("question-save-technical-details");
+			details.setEditable(false);
+			details.setWrapText(false);
+			details.setPrefColumnCount(80);
+			details.setPrefRowCount(15);
+			alert.getDialogPane().setExpandableContent(details);
+			alert.setResizable(true);
+		}
 		alert.showAndWait();
 	}
 

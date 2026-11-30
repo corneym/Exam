@@ -99,7 +99,7 @@ class MasterContributionReviewDialogLayoutTest {
 				record("SHARED_QUESTION_CONTEXT", UUID.randomUUID(), Map.of("booklet_id", paper2Id.toString())));
 		List<RecordAssessment> assessments = proposals.stream()
 				.map(proposal -> new RecordAssessment(proposal.recordType(), proposal.recordId(), null,
-						UUID.randomUUID(), null, null, ReviewStatus.READY_NEW))
+						proposal.revisionId(), null, null, ReviewStatus.READY_NEW))
 				.toList();
 		ReviewPlan plan = new ReviewPlan(UUID.randomUUID(), UUID.randomUUID(),
 				MasterContributionIntake.IntakeStatus.READY_FOR_REVIEW, Instant.now(), assessments);

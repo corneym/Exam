@@ -11,11 +11,13 @@ import java.sql.SQLException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
+import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
 import au.edu.eq.questionbank.service.workpackage.ExchangeRecord;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 
@@ -138,8 +140,36 @@ public final class SqliteContributorBaselineWriteGuard {
 		}
 	}
 
+	Optional<ExchangeRecord> assignedQuestionBaseline(Connection connection, long questionId) throws SQLException {
+		Scope scope = readScope(connection, EntityType.QUESTION, questionId);
+		ActiveAssignment active = requireWritableScope(connection, scope);
+		if (active == null) {
+			return Optional.empty();
+		}
+		UUID portableId = readPortableId(connection, EntityType.QUESTION, questionId);
+		List<ExchangeRecord> baseline = readBaseline(active);
+		try {
+			return new AssignmentIdentityProjection(connection, active.origin(), baseline).canonicalRecords(baseline)
+					.stream()
+					.filter(record -> record.recordType().equals("QUESTION") && record.recordId().equals(portableId))
+					.findFirst();
+		} catch (IOException failure) {
+			throw new SQLException("Contributor assignment identities cannot be resolved", failure);
+		}
+	}
+
 	private boolean baselineContains(Connection connection, ActiveAssignment active, EntityType type, UUID portableId)
 			throws SQLException {
+		for (ExchangeRecord record : readBaseline(active)) {
+			if (record.recordType().equals(type.name()) && SqlitePortableAliasRepository
+					.resolveCanonicalId(connection, active.origin(), type, record.recordId()).equals(portableId)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private List<ExchangeRecord> readBaseline(ActiveAssignment active) throws SQLException {
 		byte[] records = active.baselineRecords();
 		String digest;
 		try {
@@ -150,19 +180,11 @@ public final class SqliteContributorBaselineWriteGuard {
 		if (!digest.equals(active.recordsSha256())) {
 			throw new SQLException("Contributor assignment baseline failed its integrity check");
 		}
-		List<ExchangeRecord> baseline;
 		try {
-			baseline = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(records));
+			return new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(records));
 		} catch (IOException failure) {
 			throw new SQLException("Contributor assignment baseline cannot be decoded", failure);
 		}
-		for (ExchangeRecord record : baseline) {
-			if (record.recordType().equals(type.name()) && SqlitePortableAliasRepository
-					.resolveCanonicalId(connection, active.origin(), type, record.recordId()).equals(portableId)) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	private boolean exists(Connection connection, String sql, long localId) throws SQLException {
