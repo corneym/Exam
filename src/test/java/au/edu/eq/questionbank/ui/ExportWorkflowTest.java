@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Constructor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -14,6 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.testfx.api.FxRobot;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
@@ -23,6 +26,7 @@ import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.revision.RevisionCorpusStatistics;
 import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import javafx.application.Platform;
 import javafx.scene.Node;
@@ -82,6 +86,51 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
+	void failedHtmlExportRestoresMenu(FxRobot robot) throws Exception {
+		Path csv = Files.createTempDirectory("html-failed-diagnostics-").resolve("performance.csv");
+		setField(application, "performanceRecorder", new PerformanceRecorder(true, csv));
+		Subject chemistry = selectWorkingSubject(robot);
+		Path exportParent = Files.createTempDirectory("html-ui-failure-");
+		Path destination = Files.createDirectory(exportParent.resolve("existing-site"));
+		Files.writeString(destination.resolve("keep.txt"), "existing output");
+		MenuItem exportItem = field(application, "revisionExportMenuItem", MenuItem.class);
+		AtomicBoolean disabledWhileStarting = new AtomicBoolean();
+		robot.interact(() -> {
+			try {
+				invoke(application, "startRevisionExport",
+						new Class<?>[] { Stage.class, ApplicationConfig.class, Subject.class, Path.class,
+								RevisionGroupingMode.class, Set.class },
+						primaryStage, applicationConfig, chemistry, destination, null, null);
+				disabledWhileStarting.set(exportItem.isDisable());
+			} catch (Exception exception) {
+				throw new RuntimeException(exception);
+			}
+		});
+		assertTrue(disabledWhileStarting.get());
+
+		// Wait specifically for the failure dialog, not the
+		// earlier progress dialog with the same window title.
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> {
+			DialogPane dialog = showingDialogPane(robot, "Export Revision HTML");
+			return dialog != null && dialog.getButtonTypes().contains(ButtonType.OK);
+		});
+		DialogPane dialog = showingDialogPane(robot, "Export Revision HTML");
+		assertEquals("The revision export could not be completed.", dialog.getHeaderText());
+		assertFalse(dialog.getContentText().isBlank());
+		Node okNode = dialog.lookupButton(ButtonType.OK);
+		assertTrue(okNode instanceof Button);
+		robot.interact(((Button) okNode)::fire);
+		waitForDialogHidden(robot, "Export Revision HTML");
+		assertEquals("existing output", Files.readString(destination.resolve("keep.txt")));
+		assertFalse(field(application, "revisionExportRunning", Boolean.class).booleanValue());
+		assertFalse(exportItem.isDisable());
+
+		// Failure must be recorded at both layers without
+		// changing ordinary menu restoration behaviour.
+		assertExportDiagnostics(csv, "revision.html.export", "revision.html.export.work", false);
+	}
+
+	@Test
 	void failedScormExportRestoresMenu(FxRobot robot) throws Exception {
 		Path csv = Files.createTempDirectory("scorm-failed-diagnostics-").resolve("performance.csv");
 		setField(application, "performanceRecorder", new PerformanceRecorder(true, csv));
@@ -110,6 +159,8 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 			return dialog != null && dialog.getButtonTypes().contains(ButtonType.OK);
 		});
 		DialogPane dialog = showingDialogPane(robot, "Export Revision SCORM");
+		assertEquals("The SCORM export could not be completed.", dialog.getHeaderText());
+		assertFalse(dialog.getContentText().isBlank());
 		Node okNode = dialog.lookupButton(ButtonType.OK);
 		assertTrue(okNode instanceof Button);
 		robot.interact(((Button) okNode)::fire);
@@ -191,12 +242,14 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	void revisionExportDestinationAvoidsExistingExport() throws Exception {
 		Subject chemistry = new Subject(500, "Chemistry");
 		Path parent = Files.createTempDirectory("revision-destination-");
-		Path first = (Path) invoke(application, "revisionExportDestination",
-				new Class<?>[] { Path.class, Subject.class }, parent, chemistry);
+		Path first = (Path) invoke(application, "revisionOutputDestination",
+				new Class<?>[] { Path.class, Subject.class, String.class, String.class }, parent, chemistry,
+				"-revision", "");
 		assertEquals(parent.resolve("chemistry-revision"), first);
 		Files.createDirectories(first);
-		Path second = (Path) invoke(application, "revisionExportDestination",
-				new Class<?>[] { Path.class, Subject.class }, parent, chemistry);
+		Path second = (Path) invoke(application, "revisionOutputDestination",
+				new Class<?>[] { Path.class, Subject.class, String.class, String.class }, parent, chemistry,
+				"-revision", "");
 		assertEquals(parent.resolve("chemistry-revision-2"), second);
 	}
 
@@ -276,6 +329,13 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(Files.isRegularFile(destination.resolve("index.html")));
 		assertTrue(Files.isRegularFile(destination.resolve(Path.of("assets", "revision.css"))));
 		DialogPane dialog = showingDialogPane(robot, "Export Revision HTML");
+		assertEquals("Revision website exported successfully.", dialog.getHeaderText());
+		assertTrue(
+				dialog.getContentText().startsWith("Export location:\n" + destination + "\n\nApplicable questions:"));
+		assertTrue(dialog.getContentText().contains("\nExportable questions:"));
+		assertTrue(dialog.getContentText().contains("\nAwaiting question capture:"));
+		assertTrue(dialog.getContentText().contains("\nQuestions without answers:"));
+		assertTrue(dialog.getContentText().contains("\nShared context review flags:"));
 		Node okNode = dialog.lookupButton(ButtonType.OK);
 		assertTrue(okNode instanceof Button);
 		robot.interact(((Button) okNode)::fire);
@@ -361,6 +421,12 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(Files.isRegularFile(destination));
 		assertTrue(Files.size(destination) > 0);
 		DialogPane dialog = showingDialogPane(robot, "Export Revision SCORM");
+		assertEquals("SCORM package exported successfully.", dialog.getHeaderText());
+		assertTrue(dialog.getContentText().startsWith("SCORM ZIP:\n" + destination + "\n\nApplicable questions:"));
+		assertTrue(dialog.getContentText().contains("\nExportable questions:"));
+		assertTrue(dialog.getContentText().contains("\nAwaiting question capture:"));
+		assertTrue(dialog.getContentText().contains("\nQuestions without answers:"));
+		assertTrue(dialog.getContentText().contains("\nShared context review flags:"));
 		Node okNode = dialog.lookupButton(ButtonType.OK);
 		assertTrue(okNode instanceof Button);
 		robot.interact(((Button) okNode)::fire);
@@ -399,12 +465,14 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 	void scormExportDestinationAvoidsExistingZip() throws Exception {
 		Subject chemistry = new Subject(500, "Chemistry");
 		Path parent = Files.createTempDirectory("scorm-destination-");
-		Path first = (Path) invoke(application, "scormExportDestination", new Class<?>[] { Path.class, Subject.class },
-				parent, chemistry);
+		Path first = (Path) invoke(application, "revisionOutputDestination",
+				new Class<?>[] { Path.class, Subject.class, String.class, String.class }, parent, chemistry,
+				"-revision-scorm", ".zip");
 		assertEquals(parent.resolve("chemistry-revision-scorm.zip"), first);
 		Files.writeString(first, "existing");
-		Path second = (Path) invoke(application, "scormExportDestination", new Class<?>[] { Path.class, Subject.class },
-				parent, chemistry);
+		Path second = (Path) invoke(application, "revisionOutputDestination",
+				new Class<?>[] { Path.class, Subject.class, String.class, String.class }, parent, chemistry,
+				"-revision-scorm", ".zip");
 		assertEquals(parent.resolve("chemistry-revision-scorm-2.zip"), second);
 	}
 
@@ -431,6 +499,46 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertFalse(Files.exists(destination));
 		assertTrue(field(application, "scormExportRunning", Boolean.class).booleanValue());
 		setField(application, "scormExportRunning", Boolean.FALSE);
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "-revision, '', physics-biology-revision",
+			"-revision-scorm, .zip, physics-biology-revision-scorm.zip" })
+	void destinationNormalisesNamesAndSkipsFilesAndDirectories(String suffix, String extension, String expected)
+			throws Exception {
+		Path parent = Files.createTempDirectory("revision-names-");
+		Subject subject = new Subject(500, " --Physics & BIOLOGY-- ");
+		Class<?>[] types = { Path.class, Subject.class, String.class, String.class };
+		Path first = (Path) invoke(application, "revisionOutputDestination", types, parent.resolve("unused/.."),
+				subject, suffix, extension);
+		assertEquals(parent.resolve(expected), first);
+		Files.writeString(first, "existing file");
+		String base = "physics-biology" + suffix;
+		Files.createDirectory(parent.resolve(base + "-2" + extension));
+		assertEquals(parent.resolve(base + "-3" + extension),
+				invoke(application, "revisionOutputDestination", types, parent, subject, suffix, extension));
+		assertEquals(parent.resolve("subject-501" + suffix + extension), invoke(application,
+				"revisionOutputDestination", types, parent, new Subject(501, "!!!"), suffix, extension));
+		assertEquals("existing file", Files.readString(first));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "Export location:, chemistry-revision", "SCORM ZIP:, chemistry-revision-scorm.zip" })
+	void successStatisticsRetainUniqueQuestionMeanings(String locationLabel, String name) throws Exception {
+		Constructor<RevisionCorpusStatistics> constructor = RevisionCorpusStatistics.class
+				.getDeclaredConstructor(int.class, int.class, int.class, int.class, int.class, int.class, int.class);
+		constructor.setAccessible(true);
+
+		// Placements deliberately differ from unique Questions; every displayed count
+		// differs.
+		RevisionCorpusStatistics statistics = constructor.newInstance(20, 9, 7, 2, 5, 4, 3);
+		Path destination = Path.of(name).toAbsolutePath();
+		String message = (String) invoke(application, "revisionExportSuccessMessage",
+				new Class<?>[] { String.class, Path.class, RevisionCorpusStatistics.class }, locationLabel, destination,
+				statistics);
+		assertEquals(locationLabel + "\n" + destination + "\n\nApplicable questions: 9\nExportable questions: 7\n"
+				+ "Awaiting question capture: 2\nQuestions without answers: 4\nShared context review flags: 3\n",
+				message);
 	}
 
 	@Override

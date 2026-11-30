@@ -30,8 +30,8 @@ import javafx.stage.DirectoryChooser;
 import javafx.stage.Window;
 
 /**
- * Collects Unit, grouping and destination choices for a HTML export scoped to
- * the authoritative Working Subject.
+ * Collects Unit, grouping and destination choices for HTML and SCORM revision
+ * exports scoped to the authoritative Working Subject.
  */
 public final class RevisionExportDialog extends Dialog<ButtonType> {
 
@@ -48,6 +48,7 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 	private final Function<Subject, List<Unit>> exportableUnits;
 	private final Button exportButton;
 	private final Subject subject;
+	private final RevisionExportPresentation presentation;
 
 	// Controls and initial workflow state (initialisation order retained).
 	private final ComboBox<RevisionGroupingMode> groupingBox = new ComboBox<>();
@@ -56,21 +57,29 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 	private final Label subjectLabel = new Label();
 
 	/**
-	 * Creates a Revision HTML export dialog scoped to the authoritative Working
-	 * Subject.
+	 * Creates a revision export dialog scoped to the authoritative Working Subject.
 	 *
 	 * @param owner                       owner window
+	 * @param presentation                HTML or SCORM presentation
 	 * @param subject                     authoritative Working Subject
 	 * @param exportableUnits             lookup for Units containing renderable
 	 *                                    content
 	 * @param descriptorGroupingAvailable capability check for the selected Unit
 	 *                                    scope
-	 * @throws NullPointerException if {@code subject}, {@code exportableUnits} or
-	 *                              {@code descriptorGroupingAvailable} is
-	 *                              {@code null}
+	 * @throws NullPointerException  if {@code presentation}, {@code subject},
+	 *                               {@code exportableUnits} or
+	 *                               {@code descriptorGroupingAvailable} is
+	 *                               {@code null}
+	 * @throws IllegalStateException if the Unit provider returns null, a null Unit,
+	 *                               or a Unit belonging to another Subject
 	 */
-	public RevisionExportDialog(Window owner, Subject subject, Function<Subject, List<Unit>> exportableUnits,
+	public RevisionExportDialog(Window owner, RevisionExportPresentation presentation, Subject subject,
+			Function<Subject, List<Unit>> exportableUnits,
 			BiPredicate<Subject, Set<Long>> descriptorGroupingAvailable) {
+		if (presentation == null) {
+			throw new NullPointerException("presentation");
+		}
+		this.presentation = presentation;
 		if (subject == null) {
 			throw new NullPointerException("subject");
 		}
@@ -83,27 +92,27 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 		this.subject = subject;
 		this.exportableUnits = exportableUnits;
 		this.descriptorGroupingAvailable = descriptorGroupingAvailable;
-		setTitle("Export Revision HTML");
-		setHeaderText("Create a student revision website");
+		setTitle(presentation.title);
+		setHeaderText(presentation.header);
 		initOwner(owner);
 		ButtonType exportButtonType = new ButtonType("Export", ButtonBar.ButtonData.OK_DONE);
 		getDialogPane().getButtonTypes().addAll(exportButtonType, ButtonType.CANCEL);
-		subjectLabel.setId("revision-export-subject");
+		subjectLabel.setId(presentation.controlPrefix + "subject");
 		subjectLabel.setText(subject.getName());
-		groupingBox.setId("revision-export-grouping");
+		groupingBox.setId(presentation.controlPrefix + "grouping");
 		groupingBox.setPromptText("Select grouping");
 		groupingBox.setMaxWidth(Double.MAX_VALUE);
-		groupingBox.setTooltip(new Tooltip(
-				"Choose how Questions are organised in the generated revision site; stored curriculum and Question data are unchanged."));
-		destinationField.setId("revision-export-destination");
+		groupingBox.setTooltip(new Tooltip("Choose how Questions are organised in the generated "
+				+ presentation.outputDescription + "; stored curriculum and Question data are unchanged."));
+		destinationField.setId(presentation.controlPrefix + "destination");
 		destinationField.setEditable(false);
 		destinationField.setPromptText("Choose destination folder");
 		Button browseButton = new Button("Browse...");
-		browseButton.setId("revision-export-browse");
+		browseButton.setId(presentation.controlPrefix + "browse");
 		browseButton.setOnAction(_ -> chooseDestination(owner));
 		HBox destinationBox = new HBox(FILE_CONTROL_SPACING, destinationField, browseButton);
 		ScrollPane unitScrollPane = new ScrollPane(unitBox);
-		unitScrollPane.setId("revision-export-units");
+		unitScrollPane.setId(presentation.controlPrefix + "units");
 		unitScrollPane.setFitToWidth(true);
 		unitScrollPane.setPrefViewportHeight(UNIT_LIST_HEIGHT);
 		GridPane grid = new GridPane();
@@ -120,7 +129,7 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 		grid.add(destinationBox, 1, 3);
 		getDialogPane().setContent(grid);
 		exportButton = (Button) getDialogPane().lookupButton(exportButtonType);
-		exportButton.setId("revision-export-start");
+		exportButton.setId(presentation.controlPrefix + "start");
 		exportButton.setDisable(true);
 		groupingBox.valueProperty().addListener((_, _, _) -> updateExportButton());
 
@@ -132,7 +141,7 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 	}
 
 	/**
-	 * Returns the selected parent directory for the generated site.
+	 * Returns the selected parent directory for the generated output.
 	 *
 	 * @return selected parent directory
 	 */
@@ -176,18 +185,22 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 	}
 
 	private void chooseDestination(Window owner) {
+		File selected = createDestinationChooser().showDialog(owner);
+		if (selected != null) {
+			setDestinationParent(selected.toPath());
+		}
+	}
+
+	private DirectoryChooser createDestinationChooser() {
 		DirectoryChooser chooser = new DirectoryChooser();
-		chooser.setTitle("Choose Revision Export Destination");
+		chooser.setTitle(presentation.chooserTitle);
 		if (destinationParent != null) {
 			File current = destinationParent.toFile();
 			if (current.isDirectory()) {
 				chooser.setInitialDirectory(current);
 			}
 		}
-		File selected = chooser.showDialog(owner);
-		if (selected != null) {
-			setDestinationParent(selected.toPath());
-		}
+		return chooser;
 	}
 
 	private void refreshGroupingModes() {
@@ -231,9 +244,9 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 				throw new IllegalStateException("Exportable Unit belongs to another Subject");
 			}
 			CheckBox checkBox = new CheckBox(unit.toString());
-			checkBox.setId("revision-export-unit-" + unit.getId());
-			checkBox.setTooltip(new Tooltip(
-					"Include this Unit in the generated revision site; the selection also limits available grouping options."));
+			checkBox.setId(presentation.controlPrefix + "unit-" + unit.getId());
+			checkBox.setTooltip(new Tooltip("Include this Unit in the generated " + presentation.outputDescription
+					+ "; the selection also limits available grouping options."));
 			checkBox.setUserData(unit);
 
 			// Every non-empty Unit is included by default.

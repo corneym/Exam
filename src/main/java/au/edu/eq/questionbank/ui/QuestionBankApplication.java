@@ -174,6 +174,7 @@ import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionSer
 import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
+import au.edu.eq.questionbank.service.revision.RevisionCorpusStatistics;
 import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
 import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
@@ -223,8 +224,8 @@ import au.edu.eq.questionbank.ui.exam.ExamMetadataPane;
 import au.edu.eq.questionbank.ui.exam.LegacyExamMappingDialog;
 import au.edu.eq.questionbank.ui.exam.LegacyQuestionImportDialog;
 import au.edu.eq.questionbank.ui.export.RevisionExportDialog;
+import au.edu.eq.questionbank.ui.export.RevisionExportPresentation;
 import au.edu.eq.questionbank.ui.export.RevisionExportTask;
-import au.edu.eq.questionbank.ui.export.ScormExportDialog;
 import au.edu.eq.questionbank.ui.export.ScormExportTask;
 import au.edu.eq.questionbank.ui.help.HelpDialog;
 import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
@@ -5292,7 +5293,23 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
-	private Path revisionExportDestination(Path parent, Subject subject) {
+	private String revisionExportSuccessMessage(String locationLabel, Path destination,
+			RevisionCorpusStatistics statistics) {
+		return """
+				%s
+				%s
+
+				Applicable questions: %d
+				Exportable questions: %d
+				Awaiting question capture: %d
+				Questions without answers: %d
+				Shared context review flags: %d
+				""".formatted(locationLabel, destination, statistics.getUniqueApplicableQuestions(),
+				statistics.getRenderableQuestions(), statistics.getMissingQuestionRegionQuestions(),
+				statistics.getQuestionsWithoutAnswers(), statistics.getSharedContextReviewQuestions());
+	}
+
+	private Path revisionOutputDestination(Path parent, Subject subject, String nameSuffix, String extension) {
 		if (parent == null) {
 			throw new NullPointerException("parent");
 		}
@@ -5305,11 +5322,11 @@ public class QuestionBankApplication extends Application {
 		if (subjectName.isBlank()) {
 			subjectName = "subject-" + subject.getId();
 		}
-		String baseName = subjectName + "-revision";
-		Path destination = normalizedParent.resolve(baseName);
+		String baseName = subjectName + nameSuffix;
+		Path destination = normalizedParent.resolve(baseName + extension);
 		int suffix = FIRST_DUPLICATE_SUFFIX;
 		while (Files.exists(destination)) {
-			destination = normalizedParent.resolve(baseName + "-" + suffix);
+			destination = normalizedParent.resolve(baseName + "-" + suffix + extension);
 			suffix++;
 		}
 		return destination;
@@ -5352,29 +5369,6 @@ public class QuestionBankApplication extends Application {
 			showAlert(Alert.AlertType.ERROR, title, "The export readiness check could not be started.",
 					failureMessage(failure));
 		}
-	}
-
-	private Path scormExportDestination(Path parent, Subject subject) {
-		if (parent == null) {
-			throw new NullPointerException("parent");
-		}
-		if (subject == null) {
-			throw new NullPointerException("subject");
-		}
-		Path normalizedParent = parent.toAbsolutePath().normalize();
-		String subjectName = subject.getName().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-")
-				.replaceAll("^-+", "").replaceAll("-+$", "");
-		if (subjectName.isBlank()) {
-			subjectName = "subject-" + subject.getId();
-		}
-		String baseName = subjectName + "-revision-scorm";
-		Path destination = normalizedParent.resolve(baseName + ".zip");
-		int suffix = FIRST_DUPLICATE_SUFFIX;
-		while (Files.exists(destination)) {
-			destination = normalizedParent.resolve(baseName + "-" + suffix + ".zip");
-			suffix++;
-		}
-		return destination;
 	}
 
 	private void seedLegacyBookletPdfDirectory(PdfFilePicker bookletPicker) {
@@ -6828,7 +6822,7 @@ public class QuestionBankApplication extends Application {
 		}
 		RevisionExportService eligibilityService = createRevisionExportService(config);
 		long openingGeneration = protectedOperationGeneration;
-		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, subject,
+		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.HTML, subject,
 				eligibilityService::findExportableUnits, eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
@@ -6841,7 +6835,7 @@ public class QuestionBankApplication extends Application {
 		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedUnitIds.isEmpty()) {
 			return;
 		}
-		Path destination = revisionExportDestination(destinationParent, selectedSubject);
+		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision", "");
 		if (openingGeneration != protectedOperationGeneration) {
 			showAlert(Alert.AlertType.WARNING, "Revision export", "Workspace context changed.",
 					"Reopen the export dialog.");
@@ -6851,22 +6845,8 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showRevisionExportSuccess(RevisionExportResult result) {
-		String message = """
-				Export location:
-				%s
-
-				Applicable questions: %d
-				Exportable questions: %d
-				Awaiting question capture: %d
-				Questions without answers: %d
-				Shared context review flags: %d
-				""".formatted(result.getDestination(), result.getStatistics().getUniqueApplicableQuestions(),
-				result.getStatistics().getRenderableQuestions(),
-				result.getStatistics().getMissingQuestionRegionQuestions(),
-				result.getStatistics().getQuestionsWithoutAnswers(),
-				result.getStatistics().getSharedContextReviewQuestions());
 		showAlert(Alert.AlertType.INFORMATION, "Export Revision HTML", "Revision website exported successfully.",
-				message);
+				revisionExportSuccessMessage("Export location:", result.getDestination(), result.getStatistics()));
 	}
 
 	private void showScormExportDialog(Stage primaryStage, ApplicationConfig config) {
@@ -6879,8 +6859,8 @@ public class QuestionBankApplication extends Application {
 		}
 		ScormExportService eligibilityService = createScormExportService(config);
 		long openingGeneration = protectedOperationGeneration;
-		ScormExportDialog dialog = new ScormExportDialog(primaryStage, subject, eligibilityService::findExportableUnits,
-				eligibilityService::isDescriptorGroupingAvailable);
+		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.SCORM, subject,
+				eligibilityService::findExportableUnits, eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6892,7 +6872,7 @@ public class QuestionBankApplication extends Application {
 		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedUnitIds.isEmpty()) {
 			return;
 		}
-		Path destination = scormExportDestination(destinationParent, selectedSubject);
+		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision-scorm", ".zip");
 		if (openingGeneration != protectedOperationGeneration) {
 			showAlert(Alert.AlertType.WARNING, "SCORM export", "Workspace context changed.",
 					"Reopen the export dialog.");
@@ -6902,22 +6882,8 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showScormExportSuccess(ScormExportResult result) {
-		String message = """
-				SCORM ZIP:
-				%s
-
-				Applicable questions: %d
-				Exportable questions: %d
-				Awaiting question capture: %d
-				Questions without answers: %d
-				Shared context review flags: %d
-				""".formatted(result.getDestination(), result.getStatistics().getUniqueApplicableQuestions(),
-				result.getStatistics().getRenderableQuestions(),
-				result.getStatistics().getMissingQuestionRegionQuestions(),
-				result.getStatistics().getQuestionsWithoutAnswers(),
-				result.getStatistics().getSharedContextReviewQuestions());
 		showAlert(Alert.AlertType.INFORMATION, "Export Revision SCORM", "SCORM package exported successfully.",
-				message);
+				revisionExportSuccessMessage("SCORM ZIP:", result.getDestination(), result.getStatistics()));
 	}
 
 	private void showSearchAnswerCaptureWorkspace(Question question) {
