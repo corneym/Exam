@@ -133,7 +133,8 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
 import au.edu.eq.questionbank.service.audit.BookletApplicabilityReviewService;
 import au.edu.eq.questionbank.service.audit.ExamCorpusAuditService;
-import au.edu.eq.questionbank.service.audit.ExamCorpusStatus;
+import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshot;
+import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshotLoader;
 import au.edu.eq.questionbank.service.audit.ExamLifecycleService;
 import au.edu.eq.questionbank.service.backup.ApplicationRestartService;
 import au.edu.eq.questionbank.service.backup.AutomaticBackupRetention;
@@ -156,7 +157,6 @@ import au.edu.eq.questionbank.service.curriculum.CurriculumAuthoringOpenService;
 import au.edu.eq.questionbank.service.curriculum.CurriculumAuthoringSession;
 import au.edu.eq.questionbank.service.curriculum.CurriculumDraftLoader;
 import au.edu.eq.questionbank.service.curriculum.CurriculumLifecycleService;
-import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverage;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverageService;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingSuggester;
 import au.edu.eq.questionbank.service.curriculum.CurriculumSourcePdfService;
@@ -177,11 +177,11 @@ import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusStatistics;
 import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
-import au.edu.eq.questionbank.service.workpackage.AssignmentIdentityProjection;
 import au.edu.eq.questionbank.service.workpackage.ContributionExportOutcomeInspector;
 import au.edu.eq.questionbank.service.workpackage.ContributionExporter;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentDashboardContextResolver;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorBaselineIdentityResolver;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
@@ -3891,29 +3891,6 @@ public class QuestionBankApplication extends Application {
 		};
 	}
 
-	private Set<Long> loadContributorBaselineIds(UUID assignmentId, EntityType type) throws SQLException, IOException {
-		Objects.requireNonNull(assignmentId, "assignmentId");
-		Objects.requireNonNull(type, "type");
-		byte[] baseline = contributorAssignments.readBaseline(assignmentId).records();
-		List<ExchangeRecord> records = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(baseline));
-		SqliteDatabase database = new SqliteDatabase(applicationConfig.databasePath());
-		var session = contributorAssignments.find(assignmentId)
-				.orElseThrow(() -> new SQLException("Assignment session is missing"));
-		try (var connection = database.openConnection()) {
-			records = new AssignmentIdentityProjection(connection, session.masterInstallationId(), records)
-					.canonicalRecords(records);
-		}
-		Set<UUID> canonicalIds = records.stream().filter(record -> type.name().equals(record.recordType()))
-				.map(ExchangeRecord::recordId).collect(Collectors.toUnmodifiableSet());
-		return new SqlitePortableIdentityRepository(database).findAllByLocalId(type).entrySet().stream()
-				.filter(entry -> canonicalIds.contains(entry.getValue().portableId())).map(Map.Entry::getKey)
-				.collect(Collectors.toUnmodifiableSet());
-	}
-
-	private Set<Long> loadContributorBaselineQuestionIds(UUID assignmentId) throws SQLException, IOException {
-		return loadContributorBaselineIds(assignmentId, EntityType.QUESTION);
-	}
-
 	private void loadCorpusDashboardHome(Subject dashboardSubject, long generation, long preferredQuestionId) {
 		loadCorpusDashboardHome(dashboardSubject, generation, preferredQuestionId, () -> {
 
@@ -3939,8 +3916,11 @@ public class QuestionBankApplication extends Application {
 					refreshOperation.id())) {
 				try {
 					return PerformanceSqlScope.measure(performanceRecorder, "dashboard.snapshot",
-							snapshotOperation.id(), () -> loadCorpusDashboardSnapshot(applicationConfig,
-									corpusDashboardAuditService, dashboardSubject, snapshotOperation.id()));
+							snapshotOperation.id(),
+							() -> new CorpusDashboardSnapshotLoader(
+									new SqliteDatabase(applicationConfig.databasePath()), questionRepository,
+									corpusDashboardAuditService, bookletApplicabilityReviewRepository,
+									performanceRecorder).load(dashboardSubject, snapshotOperation.id()));
 				} catch (Exception | Error failure) {
 					snapshotOperation.failed();
 					refreshOperation.failed();
@@ -4030,127 +4010,6 @@ public class QuestionBankApplication extends Application {
 				completionHandler.run();
 			}
 		});
-	}
-
-	private CorpusDashboardSnapshot loadCorpusDashboardSnapshot(ApplicationConfig config,
-			ExamCorpusAuditService auditService, Subject dashboardSubject, long parentOperationId) throws SQLException {
-		Objects.requireNonNull(config, "config");
-		Objects.requireNonNull(auditService, "auditService");
-		Objects.requireNonNull(dashboardSubject, "dashboardSubject");
-		SqliteDatabase database = new SqliteDatabase(config.databasePath());
-		CurriculumDashboardState curriculumState;
-		try (PerformanceOperation operation = performanceRecorder.start("dashboard.curriculum", parentOperationId)) {
-			try {
-				curriculumState = loadCurriculumDashboardState(database, dashboardSubject);
-			} catch (RuntimeException | Error failure) {
-				operation.failed();
-				throw failure;
-			}
-		}
-		List<Question> questions;
-		try (PerformanceOperation operation = performanceRecorder.start("dashboard.question.findAll",
-				parentOperationId)) {
-			try {
-				questions = List.copyOf(questionRepository.findAll());
-				operation.resultCount(questions.size());
-			} catch (RuntimeException | Error failure) {
-				operation.failed();
-				throw failure;
-			}
-		}
-		List<ExamCorpusStatus> examStatuses;
-		try (PerformanceOperation operation = performanceRecorder.start("dashboard.audit", parentOperationId)) {
-			try {
-				examStatuses = auditService.assessSubject(dashboardSubject, questions);
-				operation.resultCount(examStatuses.size());
-			} catch (SQLException | RuntimeException | Error failure) {
-				operation.failed();
-				throw failure;
-			}
-		}
-		Set<Long> reviewedBookletIds = bookletApplicabilityReviewRepository
-				.findReviewedBookletIdsForSubject(dashboardSubject.getId());
-		Map<Long, String> assignedExams = new HashMap<>();
-		for (var entry : new SqliteCoordinatorExamLockRepository(database).findForSubject(dashboardSubject.getId())
-				.entrySet()) {
-			assignedExams.put(entry.getKey(), entry.getValue().contributorName());
-		}
-		boolean importedSubject = new SqliteImportedSubjectAuthorityRepository(database)
-				.isImported(dashboardSubject.getId());
-		var sessions = new SqliteContributorAssignmentSessionRepository(database);
-		var installed = sessions.findAll().stream()
-				.filter(session -> session.subjectLocalId() == dashboardSubject.getId()).toList();
-		boolean installedContributorSubject = !installed.isEmpty();
-		var scope = new ContributorCorpusScopeResolver(database).resolve(dashboardSubject);
-		examStatuses = examStatuses.stream().filter(status -> scope.includes(status.exam())).toList();
-		questions = scope.selectQuestions(questions);
-		UUID assignmentId = scope.assignmentId();
-		Set<Long> baselineQuestionIds = Set.of();
-		Set<Long> baselineAnswerIds = Set.of();
-		UUID removableAssignmentId = null;
-		if (assignmentId != null) {
-			try {
-				baselineQuestionIds = loadContributorBaselineQuestionIds(assignmentId);
-				baselineAnswerIds = loadContributorBaselineIds(assignmentId, EntityType.ANSWER);
-			} catch (IOException failure) {
-				throw new SQLException("Contributor baseline permissions could not be loaded.", failure);
-			}
-
-			// This potentially expensive eligibility check belongs on the
-			// background worker, never inside a JavaFX selection listener.
-			try {
-				if (new ContributorAssignmentRemovalService(database).canRemoveUnchanged(assignmentId)) {
-					removableAssignmentId = assignmentId;
-				}
-			} catch (SQLException | IOException | RuntimeException failure) {
-
-				// If unchanged status cannot be established, removal
-				// remains unavailable. The Dashboard can still be inspected.
-				removableAssignmentId = null;
-			}
-		}
-		return new CorpusDashboardSnapshot(examStatuses, questions, curriculumState.mappingCoverages(),
-				curriculumState.curriculumAvailable(), reviewedBookletIds, assignedExams, importedSubject,
-				installedContributorSubject, assignmentId, baselineQuestionIds, baselineAnswerIds,
-				removableAssignmentId);
-	}
-
-	private CurriculumDashboardState loadCurriculumDashboardState(SqliteDatabase database, Subject subject) {
-		if (database == null) {
-			throw new NullPointerException("database");
-		}
-		if (subject == null) {
-			throw new NullPointerException("subject");
-		}
-		CurriculumRepository curriculumRepository = new SqliteCurriculumRepository(database);
-		List<SyllabusVersion> versions = curriculumRepository.findVersionsForSubject(subject);
-		if (versions.isEmpty()) {
-
-			// Curriculum absence is an onboarding state and must not be confused with a
-			// curriculum that simply has no historical version requiring mapping.
-			return new CurriculumDashboardState(List.of(), false);
-		}
-		List<SyllabusVersion> currentVersions = versions.stream().filter(SyllabusVersion::isCurrent).toList();
-
-		// Existing curriculum without a current syllabus is still curriculum data, but
-		// it has no valid historical-to-current mapping-review pair.
-		if (currentVersions.isEmpty()) {
-			return new CurriculumDashboardState(List.of(), true);
-		}
-		if (currentVersions.size() > 1) {
-			throw new IllegalStateException("Working Subject has more than one current syllabus version.");
-		}
-		SyllabusVersion targetVersion = currentVersions.getFirst();
-		CurriculumMappingRepository mappingRepository = new SqliteCurriculumMappingRepository(database);
-		CurriculumMappingReviewRepository reviewRepository = new SqliteCurriculumMappingReviewRepository(database);
-		CurriculumMappingCoverageService coverageService = new CurriculumMappingCoverageService(curriculumRepository,
-				mappingRepository, reviewRepository);
-
-		// Every historical syllabus is reviewed independently against the one current
-		// target syllabus.
-		List<CurriculumMappingCoverage> coverages = versions.stream().filter(version -> !version.isCurrent())
-				.map(version -> coverageService.calculateCoverage(version, targetVersion)).toList();
-		return new CurriculumDashboardState(coverages, true);
 	}
 
 	private void measureExamAssetsPersistence(String operationName, long parentId, ExamAssetsPersistenceAction action)
@@ -6662,8 +6521,9 @@ public class QuestionBankApplication extends Application {
 					.findForSubject(workingSubject.getId()).keySet();
 			if (scope.context() == ContributorCorpusScope.Context.CONTRIBUTOR) {
 				long assignedExamId = scope.visibleExamIds().iterator().next();
-				Set<Long> baselineQuestionIds = loadContributorBaselineQuestionIds(scope.assignmentId());
-				Set<Long> baselineAnswerIds = loadContributorBaselineIds(scope.assignmentId(), EntityType.ANSWER);
+				var baselineIdentities = new ContributorBaselineIdentityResolver(database);
+				Set<Long> baselineQuestionIds = baselineIdentities.resolve(scope.assignmentId(), EntityType.QUESTION);
+				Set<Long> baselineAnswerIds = baselineIdentities.resolve(scope.assignmentId(), EntityType.ANSWER);
 
 				// Each predicate protects its own entity type.
 				// Records belonging to other Exams remain read-only.
@@ -8765,44 +8625,6 @@ public class QuestionBankApplication extends Application {
 		private DashboardAnswerCaptureSnapshot {
 			Objects.requireNonNull(questions, "questions");
 			questions = List.copyOf(questions);
-		}
-	}
-
-	private record CorpusDashboardSnapshot(List<ExamCorpusStatus> examStatuses, List<Question> questions,
-			List<CurriculumMappingCoverage> mappingCoverages, boolean curriculumAvailable, Set<Long> reviewedBookletIds,
-			Map<Long, String> coordinatorExamLocks, boolean importedSubject, boolean installedContributorSubject,
-			UUID assignmentId, Set<Long> baselineQuestionIds, Set<Long> baselineAnswerIds, UUID removableAssignmentId) {
-
-		private CorpusDashboardSnapshot {
-			Objects.requireNonNull(examStatuses, "examStatuses");
-			Objects.requireNonNull(questions, "questions");
-			Objects.requireNonNull(mappingCoverages, "mappingCoverages");
-			Objects.requireNonNull(reviewedBookletIds, "reviewedBookletIds");
-			Objects.requireNonNull(coordinatorExamLocks, "coordinatorExamLocks");
-			examStatuses = List.copyOf(examStatuses);
-			questions = List.copyOf(questions);
-			mappingCoverages = List.copyOf(mappingCoverages);
-			reviewedBookletIds = Set.copyOf(reviewedBookletIds);
-			coordinatorExamLocks = Map.copyOf(coordinatorExamLocks);
-			baselineQuestionIds = Set.copyOf(Objects.requireNonNull(baselineQuestionIds, "baselineQuestionIds"));
-			baselineAnswerIds = Set.copyOf(Objects.requireNonNull(baselineAnswerIds, "baselineAnswerIds"));
-			if (removableAssignmentId != null && !removableAssignmentId.equals(assignmentId)) {
-				throw new IllegalArgumentException("Removal eligibility does not match assignment scope.");
-			}
-		}
-	}
-
-	private record CurriculumDashboardState(List<CurriculumMappingCoverage> mappingCoverages,
-			boolean curriculumAvailable) {
-
-		private CurriculumDashboardState {
-			if (mappingCoverages == null) {
-				throw new NullPointerException("mappingCoverages");
-			}
-
-			// Freeze curriculum reporting before it crosses from the persistence worker to
-			// the JavaFX application thread.
-			mappingCoverages = List.copyOf(mappingCoverages);
 		}
 	}
 

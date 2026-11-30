@@ -146,7 +146,7 @@ Dashboard return paths refresh authoritative persistence state rather than retai
 
 Sprint 13 #89 fixed the real-corpus Search-classification refresh defect: Descriptor Save keeps the visible Search result state while the background refresh runs, reselects the edited Question, and closing Search refreshes the Dashboard only when a persisted classification change occurred. `No descriptor` counts therefore update without application restart.
 
-Sprint 24 adds coordinator assignment locks and automatic contributor selection/refresh. Submitted assignments disappear from the active Dashboard workspace. Known delays after returning from capture are tracked in #302; residual submitted Search/output access and HoD asset viewing remain #303/#304.
+Sprint 24 adds coordinator assignment locks and automatic contributor selection/refresh. Submitted assignments disappear from the active Dashboard workspace. Known delays after returning from capture are tracked in #302. Contributor Search/output scope was corrected under #303; HoD asset viewing remains #304.
 
 ### 3.13 Working Subject is application-level state
 
@@ -173,7 +173,7 @@ Persistence, refresh and slow PDF work belong off the JavaFX application thread.
 
 Asynchronous work requires stale-request/lifecycle protection.
 
-Sprint 13 #87 moved Dashboard Exam lifecycle persistence plus authoritative Dashboard reload off the JavaFX thread. A compact busy indicator remains active across the complete operation, duplicate lifecycle actions are suppressed, and busy state clears on both success and failure without changing readiness or lifecycle semantics. Sprint 24 applies background-operation, workflow ownership and generation checks to package exchange. Subject Snapshot export progress presentation remains a known improvement (#305).
+Sprint 13 #87 moved Dashboard Exam lifecycle persistence plus authoritative Dashboard reload off the JavaFX thread. A compact busy indicator remains active across the complete operation, duplicate lifecycle actions are suppressed, and busy state clears on both success and failure without changing readiness or lifecycle semantics. Sprint 24 applies background-operation, workflow ownership and generation checks to package exchange. Subject Snapshot export progress presentation was corrected under #305.
 
 ### 3.16 Search and Dashboard remain separate concerns
 
@@ -342,16 +342,21 @@ See [Sprint 24 record](design/sprint-24-offline-exchange.md) for exact checkpoin
 
 [#301](https://github.com/corneym/Exam/issues/301) and [#303](https://github.com/corneym/Exam/issues/303) are implemented and closed: recoverable contributor-corpus disposal, independent replacement assignments and operational-context browsing/output restrictions replace the retained-worker-corpus model.
 
-[#317](https://github.com/corneym/Exam/issues/317) removes obsolete assignment reconciliation-evidence generation, operational receipt/acknowledgement/rebase services and general two-way Subject review machinery. Coordinator reconciliation and identity mapping, Subject Snapshot import/authoritative refresh, validation, backup and recovery remain active. Historical package readers, receipt persistence/triggers/migrations and multiple-return lineage remain compatible; schema v52 and package format v1 are unchanged. Implementation is complete, with all 22 CI checks reported passed by the maintainer for `850d633d528d606a397791b1adff83f091378a77`; #317 remains open and is not yet merged.
+[#317](https://github.com/corneym/Exam/issues/317) removes obsolete assignment reconciliation-evidence generation, operational receipt/acknowledgement/rebase services and general two-way Subject review machinery. Coordinator reconciliation and identity mapping, Subject Snapshot import/authoritative refresh, validation, backup and recovery remain active. Historical package readers, receipt persistence/triggers/migrations and multiple-return lineage remain compatible; schema v52 and package format v1 are unchanged. This work is merged and #317 is closed.
+
+[#318](https://github.com/corneym/Exam/issues/318) removes verified obsolete boundaries and test-only production infrastructure, consolidates HTML/SCORM presentation, and separates synchronous Dashboard snapshot assembly from JavaFX orchestration. `CorpusDashboardSnapshotLoader` owns persistence assembly and its existing diagnostic spans; `CorpusDashboardSnapshot` carries immutable collections. `ContributorBaselineIdentityResolver` is shared by Dashboard and Question Search. `QuestionBankApplication` retains asynchronous lifecycle, generation/authority checks and publication. Query optimisation remains #302.
+
+[#340](https://github.com/corneym/Exam/issues/340), merged through [PR #344](https://github.com/corneym/Exam/pull/344) after real-data acceptance, permits initial content completion of unchanged empty issued Questions while preserving coordinator metadata and identity. General issued-record editing remains prohibited. #318 preserves these rules and the revised Contribution review/incorporation behaviour.
 
 ## 5. Forward direction
 
-The Sprint 24 release steps above are historical checkpoint requirements. Current #317 closeout requires documentation reconciliation and the protected-branch review/merge process; CI success alone does not imply merge, issue closure or release publication. Do not expand closeout scope to implement deferred limitations.
+The Sprint 24 release steps above are historical checkpoint requirements. Current #318 closeout requires final acceptance and the protected-branch review/merge process; CI success alone does not imply merge, issue closure or release publication. Do not expand closeout scope to implement deferred limitations.
 
 Beyond this release, priorities remain deliberately issue-driven:
 
+- See [retained and deferred architecture](design/backlog.md#retained-and-deferred-architecture) for the boundaries retained after #318. Current-year mock reservation exclusion (#342) is separate functionality, not #318 cleanup.
 - Safe imported-package archive cleanup (#309) remains distinct from the completed contributor working-corpus disposal (#301); preserve original Contributions needed for resend.
-- Address measured Dashboard latency and remaining accepted UI/workflow improvements (#302, #304–#308) when selected.
+- Address measured Dashboard latency and remaining accepted UI/workflow improvements (#302, #304, #307–#308) when selected.
 - Consider safe whole-Subject deletion/reimport (#300), consolidated baseline schema for new installations (#297), and trusted Windows signing (#217) according to project priorities.
 - Printable/vector-preserving assessment and solution output (#38) and Exam Builder (#37) remain future product areas.
 - Capture productivity assistance (#166–#169) and curriculum assistance (#17/#18) remain evidence-driven rather than automatically promoted.
