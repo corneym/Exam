@@ -180,10 +180,11 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		robot.interact(() -> subjectPicker.getSelectionModel().select(chemistry));
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> !subjectExport.isDisable()));
 		assertTrue(evaluateOnFx(robot, () -> !subjectExport.isDisable()));
-		assertFalse(importMenu.getItems().get(2).isDisable());
 
-		// Selecting a Subject does not create a contributor assignment.
-		assertTrue(contributionExport.isDisable());
+		// Selecting an authoritative Subject does not issue or install
+		// an assignment. Both Contribution operations remain unavailable.
+		assertTrue(evaluateOnFx(robot, () -> importMenu.getItems().get(2).isDisable()));
+		assertTrue(evaluateOnFx(robot, contributionExport::isDisable));
 	}
 
 	@Test
@@ -432,6 +433,12 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		setField(application, "scormExportRunning", Boolean.FALSE);
 	}
 
+	@Override
+	@Start
+	void start(Stage stage) throws Exception {
+		super.start(stage);
+	}
+
 	private Subject selectWorkingSubject(FxRobot robot) throws Exception {
 		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
 		Subject chemistry = subjects.getItems().stream().filter(subject -> "Chemistry".equals(subject.getName()))
@@ -446,11 +453,5 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 				() -> evaluateOnFx(robot, () -> !html.isDisable() && !scorm.isDisable()));
 		assertEquals(chemistry, field(application, "workingSubject", Subject.class));
 		return chemistry;
-	}
-
-	@Override
-	@Start
-	void start(Stage stage) throws Exception {
-		super.start(stage);
 	}
 }

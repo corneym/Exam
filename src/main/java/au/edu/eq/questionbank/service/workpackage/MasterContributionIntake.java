@@ -24,9 +24,15 @@ import au.edu.eq.questionbank.service.workpackage.ContributionArchiveInspector.I
  *
  * <p>
  * Receipt is not application: neither proposed records nor assets are written
- * to the authoritative corpus. Missing, conflicting or unreviewed ancestry is
- * retained as held evidence rather than guessed into sequence. All package
- * metadata and canonical proposed record values are committed atomically.
+ * to the authoritative corpus. An active coordinator assignment permits one
+ * final return. Invalid, closed or competing returns are rejected without
+ * recording new intake evidence.
+ *
+ * <p>
+ * Identical archives may resume an eligible pending review without creating
+ * another receipt. Historical held-lineage evidence remains readable. Accepted
+ * package metadata and canonical proposed record values are committed
+ * atomically.
  */
 public final class MasterContributionIntake {
 
@@ -142,51 +148,61 @@ public final class MasterContributionIntake {
 	}
 
 	/**
-	 * Validates and durably receives an offline contributor return.
+	 * Validates and durably receives the final return for an active coordinator
+	 * assignment.
 	 *
 	 * <p>
-	 * Receipt never applies proposed records to the master. A duplicate package
-	 * with identical bytes is returned idempotently. Different bytes reusing the
-	 * same package UUID are rejected.
-	 *
-	 * <p>
-	 * One assignment permits one ready first return. Additional returns,
-	 * out-of-order returns and returns received after assignment closure are
-	 * retained as HELD_LINEAGE evidence rather than silently applied.
+	 * Receipt never applies proposed records to the master. An identical previously
+	 * received archive may resume review only while its assignment remains
+	 * eligible. Closed assignments, competing submissions, invalid lineage and
+	 * package UUID reuse with different bytes are rejected without recording
+	 * additional intake evidence.
 	 *
 	 * @param archive existing contribution archive
-	 * @return immutable receipt and duplicate indicator
-	 * @throws IOException          if inspection or archive validation fails
-	 * @throws SQLException         if persistence fails
+	 * @return immutable receipt and pending-review retry indicator
+	 * @throws IOException          if inspection, archive validation or return
+	 *                              eligibility checks fail
+	 * @throws SQLException         if persistence or coordinator authority checks
+	 *                              fail
 	 * @throws NullPointerException if archive is null
 	 */
 	public Receipt receive(Path archive) throws IOException, SQLException {
 		Objects.requireNonNull(archive, "archive");
 		InspectedContribution inspected = new ContributionArchiveInspector(database).inspect(archive);
 		UUID packageId = inspected.manifest().packageId();
+		UUID assignmentId = inspected.assignment().assignmentId();
 		try (Connection connection = database.openConnection()) {
 			connection.setAutoCommit(false);
 			try {
-				new ContributorCorpusScopeResolver(database).requireContributionIncorporation(connection,
-						inspected.assignment().assignmentId());
+				new ContributorCorpusScopeResolver(database).requireContributionIncorporation(connection, assignmentId);
+
+				// Recheck the exact assignment inside the transaction.
+				// Archive inspection alone cannot establish current eligibility.
+				requireActiveAssignment(connection, assignmentId);
 				Optional<ReceivedPackage> previous = find(connection, packageId);
 				if (previous.isPresent()) {
 					ReceivedPackage received = previous.orElseThrow();
 					if (!received.archiveSha256().equals(inspected.archiveSha256())) {
 						throw new PackageFormatException("Return package UUID was reused for different bytes");
 					}
+
+					// An identical archive may resume a pending review, but
+					// historical or competing returns must remain ineligible.
+					if (!findReviewableAssignment(connection, packageId).filter(assignmentId::equals).isPresent()) {
+						throw new PackageFormatException("Contribution is no longer eligible for review");
+					}
 					connection.commit();
 					return new Receipt(received, true);
 				}
-				IntakeStatus status = classify(connection, inspected);
+				requireNewReturn(connection, inspected);
+				IntakeStatus status = IntakeStatus.READY_FOR_REVIEW;
 				Instant recordedAt = Instant.now();
 				insertPackage(connection, inspected, status, recordedAt);
 				insertProposals(connection, inspected);
-				ReceivedPackage received = new ReceivedPackage(packageId, inspected.assignment().assignmentId(),
-						inspected.returnNumber(), inspected.previousPackageId(),
-						inspected.assignment().baselineSnapshotId(), inspected.assignment().masterInstallationId(),
-						inspected.assignment().contributorId(), inspected.manifest().originInstallationId(),
-						inspected.archiveSha256(), status, recordedAt);
+				ReceivedPackage received = new ReceivedPackage(packageId, assignmentId, inspected.returnNumber(),
+						inspected.previousPackageId(), inspected.assignment().baselineSnapshotId(),
+						inspected.assignment().masterInstallationId(), inspected.assignment().contributorId(),
+						inspected.manifest().originInstallationId(), inspected.archiveSha256(), status, recordedAt);
 				connection.commit();
 				return new Receipt(received, false);
 			} catch (SQLException | IOException | RuntimeException failure) {
@@ -200,59 +216,16 @@ public final class MasterContributionIntake {
 		}
 	}
 
-	private IntakeStatus classify(Connection connection, InspectedContribution contribution) throws SQLException {
-		UUID assignmentId = contribution.assignment().assignmentId();
-		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT state
-				FROM exam_work_assignment_states
-				WHERE assignment_id = ?
-				""")) {
-			statement.setString(1, assignmentId.toString());
-			try (ResultSet result = statement.executeQuery()) {
-				if (!result.next()) {
-					throw new SQLException("Received return has no issued assignment state");
-				}
-
-				// Closed assignments retain old returns as evidence.
-				// They must never accept another actionable submission.
-				if (!"ACTIVE".equals(result.getString("state"))) {
-					return IntakeStatus.HELD_LINEAGE;
-				}
-			}
-		}
-
-		// Each assignment now has one actionable return. Returning more
-		// work requires the coordinator to issue a fresh assignment.
-		if (contribution.returnNumber() != 1 || contribution.previousPackageId() != null) {
-			return IntakeStatus.HELD_LINEAGE;
-		}
-		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT 1
-				FROM contribution_intake_packages
-				WHERE assignment_id = ?
-				  AND intake_status = 'READY_FOR_REVIEW'
-				LIMIT 1
-				""")) {
-			statement.setString(1, assignmentId.toString());
-			try (ResultSet result = statement.executeQuery()) {
-				if (result.next()) {
-
-					// Competing first returns cannot both be actionable.
-					return IntakeStatus.HELD_LINEAGE;
-				}
-			}
-		}
-		return IntakeStatus.READY_FOR_REVIEW;
-	}
-
 	private Optional<ReceivedPackage> find(Connection connection, UUID packageId) throws SQLException {
 		if (packageId == null) {
 			return Optional.empty();
 		}
 		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT package_id, assignment_id, return_number, previous_package_id,
-				       baseline_snapshot_id, master_installation_id, contributor_id,
-				       origin_installation_id, archive_sha256, intake_status, received_at
+				SELECT package_id, assignment_id, return_number,
+				       previous_package_id,
+				       baseline_snapshot_id, master_installation_id,
+				       contributor_id, origin_installation_id,
+				       archive_sha256, intake_status, received_at
 				FROM contribution_intake_packages
 				WHERE package_id = ?
 				""")) {
@@ -330,11 +303,78 @@ public final class MasterContributionIntake {
 		}
 	}
 
-	/** Outcome of structural lineage checks, not of applying a contribution. */
+	private void requireActiveAssignment(Connection connection, UUID assignmentId)
+			throws SQLException, PackageFormatException {
+
+		// The exact locally issued assignment must remain active, retain its
+		// Exam lock and reference the original live Subject/Exam relationship.
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT 1
+				FROM exam_work_assignments assignment
+				JOIN exam_work_assignment_states states
+				  ON states.assignment_id = assignment.assignment_id
+				JOIN exam_work_assignment_exam_locks locks
+				  ON locks.assignment_id = assignment.assignment_id
+				 AND locks.exam_portable_id = assignment.exam_portable_id
+				JOIN installation_identity local
+				  ON local.installation_id = assignment.master_installation_id
+				 AND local.singleton_id = 1
+				JOIN portable_entity_identities subject_identity
+				  ON subject_identity.entity_type = 'SUBJECT'
+				 AND subject_identity.portable_id = assignment.subject_portable_id
+				 AND subject_identity.retired = 0
+				JOIN portable_entity_identities exam_identity
+				  ON exam_identity.entity_type = 'EXAM'
+				 AND exam_identity.portable_id = assignment.exam_portable_id
+				 AND exam_identity.retired = 0
+				JOIN exams exam
+				  ON exam.id = exam_identity.local_id
+				 AND exam.subject_id = subject_identity.local_id
+				WHERE assignment.assignment_id = ?
+				  AND states.state = 'ACTIVE'
+				""")) {
+			statement.setString(1, assignmentId.toString());
+			try (ResultSet result = statement.executeQuery()) {
+				if (!result.next()) {
+					throw new PackageFormatException(
+							"Contribution requires an active locally issued " + "assignment with its Exam lock");
+				}
+				if (result.next()) {
+					throw new SQLException("Duplicate active coordinator assignment evidence");
+				}
+			}
+		}
+	}
+
+	private void requireNewReturn(Connection connection, InspectedContribution contribution)
+			throws SQLException, PackageFormatException {
+
+		// Current assignments permit one final return, not a sequence of
+		// incremental submissions.
+		if (contribution.returnNumber() != 1 || contribution.previousPackageId() != null) {
+			throw new PackageFormatException("An assignment permits only one final Contribution");
+		}
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT 1
+				FROM contribution_intake_packages
+				WHERE assignment_id = ?
+				LIMIT 1
+				""")) {
+			statement.setString(1, contribution.assignment().assignmentId().toString());
+			try (ResultSet result = statement.executeQuery()) {
+				if (result.next()) {
+					throw new PackageFormatException(
+							"A different Contribution has already been received " + "for this assignment");
+				}
+			}
+		}
+	}
+
+	/** Persisted structural lineage status, not an application outcome. */
 	public enum IntakeStatus {
-		/** The return follows a structurally present, unheld sequence. */
+		/** The return is structurally eligible for review. */
 		READY_FOR_REVIEW,
-		/** Return order, parent or competing sequence requires human review. */
+		/** Historical retained return with ineligible or conflicting lineage. */
 		HELD_LINEAGE
 	}
 
@@ -380,7 +420,7 @@ public final class MasterContributionIntake {
 	 * One intake call result.
 	 *
 	 * @param received  immutable persisted return evidence
-	 * @param duplicate true when identical evidence was already received
+	 * @param duplicate true when identical eligible evidence was already received
 	 */
 	public record Receipt(ReceivedPackage received, boolean duplicate) {
 

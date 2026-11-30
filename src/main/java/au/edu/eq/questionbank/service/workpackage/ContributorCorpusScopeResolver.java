@@ -19,8 +19,8 @@ import java.util.Set;
 import java.util.UUID;
 
 import au.edu.eq.questionbank.model.Subject;
-import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -61,27 +61,23 @@ public final class ContributorCorpusScopeResolver {
 	}
 
 	/**
-	 * Resolves a fresh operational scope for the requested Working Subject.
+	 * Tests whether an installed session or detached terminal return claims one
+	 * local Exam.
 	 *
-	 * @param subject persisted Working Subject
-	 * @return immutable scope for this operation only
-	 * @throws SQLException         if authority is unavailable, inconsistent, or
-	 *                              the selected assignment belongs to a different
-	 *                              Subject
-	 * @throws NullPointerException if subject is null
+	 * @param connection caller-owned consistent database connection
+	 * @param examId     positive local Exam identity
+	 * @return true when assignment evidence claims the Exam
+	 * @throws SQLException             if evidence cannot be read
+	 * @throws IllegalArgumentException if examId is not positive
+	 * @throws NullPointerException     if connection is null
 	 */
-	public ContributorCorpusScope resolve(Subject subject) throws SQLException {
-		Objects.requireNonNull(subject, "subject");
-		try (Connection connection = database.openConnection()) {
-			connection.setAutoCommit(false);
-			try {
-				ContributorCorpusScope scope = resolve(connection, subject.getId());
-				connection.rollback();
-				return scope;
-			} catch (IllegalArgumentException | DateTimeException failure) {
-				throw new SQLException("Invalid persisted corpus authority", failure);
-			}
+	public static boolean hasAssignmentEvidence(Connection connection, long examId) throws SQLException {
+		Objects.requireNonNull(connection, "connection");
+		if (examId < 1) {
+			throw new IllegalArgumentException("examId must be positive");
 		}
+		return exists(connection, "SELECT 1 FROM contributor_assignment_sessions WHERE exam_local_id = ?", examId)
+				|| returnedAssignments(connection).values().stream().anyMatch(ids -> ids.contains(examId));
 	}
 
 	/**
@@ -121,26 +117,6 @@ public final class ContributorCorpusScopeResolver {
 	}
 
 	/**
-	 * Tests whether an installed session or detached terminal return claims one
-	 * local Exam.
-	 *
-	 * @param connection caller-owned consistent database connection
-	 * @param examId     positive local Exam identity
-	 * @return true when assignment evidence claims the Exam
-	 * @throws SQLException             if evidence cannot be read
-	 * @throws IllegalArgumentException if examId is not positive
-	 * @throws NullPointerException     if connection is null
-	 */
-	public static boolean hasAssignmentEvidence(Connection connection, long examId) throws SQLException {
-		Objects.requireNonNull(connection, "connection");
-		if (examId < 1) {
-			throw new IllegalArgumentException("examId must be positive");
-		}
-		return exists(connection, "SELECT 1 FROM contributor_assignment_sessions WHERE exam_local_id = ?", examId)
-				|| returnedAssignments(connection).values().stream().anyMatch(ids -> ids.contains(examId));
-	}
-
-	/**
 	 * Tests whether a Question or Answer is locally captured work outside every
 	 * installed assignment baseline for its Exam.
 	 *
@@ -169,57 +145,6 @@ public final class ContributorCorpusScopeResolver {
 		AssignmentBaseline baseline = assignmentBaseline(connection, examId, type);
 		return baseline.installed() && !baseline.portableIds().contains(portableId)
 				&& !hasIndependentEvidence(connection, type, portableId);
-	}
-
-	private static boolean exists(Connection connection, String sql, Object... values) throws SQLException {
-		try (PreparedStatement statement = connection.prepareStatement(sql)) {
-			for (int i = 0; i < values.length; i++) {
-				statement.setObject(i + 1, values[i]);
-			}
-			try (ResultSet rows = statement.executeQuery()) {
-				return rows.next();
-			}
-		}
-	}
-
-	private String identity(Connection connection, EntityType type, long localId) throws SQLException {
-		return new SqlitePortableIdentityRepository(database).findByLocalId(connection, type, localId)
-				.orElseThrow(() -> new SQLException("Corpus authority identity is missing: " + type + ":" + localId))
-				.portableId().toString();
-	}
-
-	private static Map<String, Set<Long>> returnedAssignments(Connection connection) throws SQLException {
-		Map<String, Set<Long>> returned = new HashMap<>();
-		try (PreparedStatement statement = connection.prepareStatement("""
-				SELECT DISTINCT master_installation_id, subject_portable_id, exam_portable_id
-				FROM contributor_return_packages
-				""")) {
-			try (ResultSet rows = statement.executeQuery()) {
-				while (rows.next()) {
-					UUID origin = UUID.fromString(rows.getString(1));
-					UUID subject = SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
-							EntityType.SUBJECT, UUID.fromString(rows.getString(2)));
-					UUID exam = SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
-							EntityType.EXAM, UUID.fromString(rows.getString(3)));
-					Set<Long> ids = returned.computeIfAbsent(subject.toString(), _ -> new HashSet<>());
-					try (PreparedStatement lookup = connection.prepareStatement("""
-							SELECT local_id FROM portable_entity_identities
-							WHERE entity_type = 'EXAM' AND portable_id = ? AND retired = 0
-							""")) {
-						lookup.setString(1, exam.toString());
-						try (ResultSet identity = lookup.executeQuery()) {
-							if (identity.next()) {
-								ids.add(identity.getLong(1));
-								if (identity.next()) {
-									throw new SQLException("Ambiguous returned assignment Exam identity");
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		return returned;
 	}
 
 	private static AssignmentBaseline assignmentBaseline(Connection connection, long examId, EntityType type)
@@ -257,44 +182,15 @@ public final class ContributorCorpusScopeResolver {
 		return new AssignmentBaseline(installed, Set.copyOf(ids));
 	}
 
-	private Set<Long> hiddenRecords(Connection connection, Set<Long> visibleExamIds, EntityType type)
-			throws SQLException {
-		String sql = type == EntityType.QUESTION ? """
-				SELECT question.id, exam.id, identity.portable_id
-				FROM questions question
-				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
-				JOIN exams exam ON exam.id = booklet.exam_id
-				JOIN portable_entity_identities identity
-				  ON identity.entity_type = 'QUESTION' AND identity.local_id = question.id AND identity.retired = 0
-				ORDER BY question.id
-				""" : """
-				SELECT answer.id, exam.id, identity.portable_id
-				FROM answers answer
-				JOIN questions question ON question.id = answer.question_id
-				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
-				JOIN exams exam ON exam.id = booklet.exam_id
-				JOIN portable_entity_identities identity
-				  ON identity.entity_type = 'ANSWER' AND identity.local_id = answer.id AND identity.retired = 0
-				ORDER BY answer.id
-				""";
-		Map<Long, AssignmentBaseline> baselines = new HashMap<>();
-		for (long examId : visibleExamIds) {
-			baselines.put(examId, assignmentBaseline(connection, examId, type));
-		}
-		Set<Long> hidden = new HashSet<>();
-		try (PreparedStatement statement = connection.prepareStatement(sql);
-				ResultSet rows = statement.executeQuery()) {
-			while (rows.next()) {
-				long examId = rows.getLong(2);
-				AssignmentBaseline baseline = baselines.get(examId);
-				String portableId = rows.getString(3);
-				if (baseline != null && baseline.installed() && !baseline.portableIds().contains(portableId)
-						&& !hasIndependentEvidence(connection, type, portableId)) {
-					hidden.add(rows.getLong(1));
-				}
+	private static boolean exists(Connection connection, String sql, Object... values) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
+			for (int i = 0; i < values.length; i++) {
+				statement.setObject(i + 1, values[i]);
+			}
+			try (ResultSet rows = statement.executeQuery()) {
+				return rows.next();
 			}
 		}
-		return Set.copyOf(hidden);
 	}
 
 	private static String portableId(Connection connection, EntityType type, long localId) throws SQLException {
@@ -318,11 +214,146 @@ public final class ContributorCorpusScopeResolver {
 		}
 	}
 
+	private static Map<String, Set<Long>> returnedAssignments(Connection connection) throws SQLException {
+		Map<String, Set<Long>> returned = new HashMap<>();
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT DISTINCT master_installation_id, subject_portable_id, exam_portable_id
+				FROM contributor_return_packages
+				""")) {
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					UUID origin = UUID.fromString(rows.getString(1));
+					UUID subject = SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
+							EntityType.SUBJECT, UUID.fromString(rows.getString(2)));
+					UUID exam = SqlitePortableAliasRepository.resolveRecordedCanonicalId(connection, origin,
+							EntityType.EXAM, UUID.fromString(rows.getString(3)));
+					Set<Long> ids = returned.computeIfAbsent(subject.toString(), _ -> new HashSet<>());
+					try (PreparedStatement lookup = connection.prepareStatement("""
+							SELECT local_id FROM portable_entity_identities
+							WHERE entity_type = 'EXAM' AND portable_id = ? AND retired = 0
+							""")) {
+						lookup.setString(1, exam.toString());
+						try (ResultSet identity = lookup.executeQuery()) {
+							if (identity.next()) {
+								ids.add(identity.getLong(1));
+								if (identity.next()) {
+									throw new SQLException("Ambiguous returned assignment Exam identity");
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return returned;
+	}
+
 	private static String sha256(byte[] bytes) {
 		try {
 			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
 		} catch (NoSuchAlgorithmException failure) {
 			throw new IllegalStateException("SHA-256 is unavailable", failure);
+		}
+	}
+
+	/**
+	 * Determines whether this installation has at least one outstanding locally
+	 * authoritative coordinator assignment.
+	 *
+	 * <p>
+	 * An eligible assignment must remain active, retain its Exam lock and belong to
+	 * an independently authoritative local Subject. Previously received
+	 * Contributions awaiting review do not remove eligibility.
+	 *
+	 * <p>
+	 * Eligibility is resolved from persisted evidence in a single read transaction.
+	 * A selected contributor assignment prevents coordinator incorporation.
+	 *
+	 * @return true if an outstanding coordinator assignment is available
+	 * @throws SQLException if persisted authority or assignment evidence cannot be
+	 *                      resolved
+	 */
+	public boolean hasOutstandingCoordinatorAssignments() throws SQLException {
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				var sessions = new SqliteContributorAssignmentSessionRepository(database);
+				if (sessions.selected(connection).isPresent()) {
+					connection.rollback();
+					return false;
+				}
+
+				// Collect active, locally issued assignments that retain
+				// their exact Exam locks and live portable identities.
+				Map<Long, Set<Long>> candidates = new HashMap<>();
+				try (PreparedStatement statement = connection.prepareStatement("""
+						SELECT subject_identity.local_id AS subject_id,
+						       exam_identity.local_id AS exam_id
+						FROM exam_work_assignments assignment
+						JOIN exam_work_assignment_states states
+						  ON states.assignment_id = assignment.assignment_id
+						JOIN exam_work_assignment_exam_locks locks
+						  ON locks.assignment_id = assignment.assignment_id
+						 AND locks.exam_portable_id = assignment.exam_portable_id
+						JOIN installation_identity local
+						  ON local.installation_id = assignment.master_installation_id
+						 AND local.singleton_id = 1
+						JOIN portable_entity_identities subject_identity
+						  ON subject_identity.entity_type = 'SUBJECT'
+						 AND subject_identity.portable_id = assignment.subject_portable_id
+						 AND subject_identity.retired = 0
+						JOIN portable_entity_identities exam_identity
+						  ON exam_identity.entity_type = 'EXAM'
+						 AND exam_identity.portable_id = assignment.exam_portable_id
+						 AND exam_identity.retired = 0
+						JOIN exams exam
+						  ON exam.id = exam_identity.local_id
+						 AND exam.subject_id = subject_identity.local_id
+						WHERE states.state = 'ACTIVE'
+						"""); ResultSet rows = statement.executeQuery()) {
+					while (rows.next()) {
+						candidates.computeIfAbsent(rows.getLong("subject_id"), _ -> new HashSet<>())
+								.add(rows.getLong("exam_id"));
+					}
+				}
+
+				// Reuse the existing authority resolver instead of
+				// inferring Coordinator authority from ledger rows alone.
+				boolean eligible = false;
+				for (var candidate : candidates.entrySet()) {
+					ContributorCorpusScope scope = resolve(connection, candidate.getKey());
+					if (scope.permitsContributionIncorporation()
+							&& candidate.getValue().stream().anyMatch(scope.visibleExamIds()::contains)) {
+						eligible = true;
+						break;
+					}
+				}
+				connection.rollback();
+				return eligible;
+			} catch (IllegalArgumentException | DateTimeException failure) {
+				throw new SQLException("Invalid persisted coordinator assignment authority", failure);
+			}
+		}
+	}
+
+	/**
+	 * Resolves fresh output authority, translating persistence failures for output
+	 * APIs.
+	 *
+	 * @param subject requested Subject
+	 * @return current Coordinator or HoD scope
+	 * @throws IllegalStateException if authority is unavailable or output is
+	 *                               prohibited
+	 */
+	public ContributorCorpusScope requireOutput(Subject subject) {
+		try {
+			ContributorCorpusScope scope = resolve(subject);
+			if (!scope.permitsOutput()) {
+				throw new IllegalStateException("Output is unavailable in " + scope.context() + " context.");
+			}
+			return scope;
+		} catch (SQLException failure) {
+			throw new IllegalStateException("Cannot establish output authority.", failure);
 		}
 	}
 
@@ -387,23 +418,26 @@ public final class ContributorCorpusScopeResolver {
 	}
 
 	/**
-	 * Resolves fresh output authority, translating persistence failures for output
-	 * APIs.
+	 * Resolves a fresh operational scope for the requested Working Subject.
 	 *
-	 * @param subject requested Subject
-	 * @return current Coordinator or HoD scope
-	 * @throws IllegalStateException if authority is unavailable or output is
-	 *                               prohibited
+	 * @param subject persisted Working Subject
+	 * @return immutable scope for this operation only
+	 * @throws SQLException         if authority is unavailable, inconsistent, or
+	 *                              the selected assignment belongs to a different
+	 *                              Subject
+	 * @throws NullPointerException if subject is null
 	 */
-	public ContributorCorpusScope requireOutput(Subject subject) {
-		try {
-			ContributorCorpusScope scope = resolve(subject);
-			if (!scope.permitsOutput()) {
-				throw new IllegalStateException("Output is unavailable in " + scope.context() + " context.");
+	public ContributorCorpusScope resolve(Subject subject) throws SQLException {
+		Objects.requireNonNull(subject, "subject");
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				ContributorCorpusScope scope = resolve(connection, subject.getId());
+				connection.rollback();
+				return scope;
+			} catch (IllegalArgumentException | DateTimeException failure) {
+				throw new SQLException("Invalid persisted corpus authority", failure);
 			}
-			return scope;
-		} catch (SQLException failure) {
-			throw new IllegalStateException("Cannot establish output authority.", failure);
 		}
 	}
 
@@ -437,6 +471,52 @@ public final class ContributorCorpusScopeResolver {
 				requireContributionIncorporation(connection, UUID.fromString(row.getString(1)));
 			}
 		}
+	}
+
+	private Set<Long> hiddenRecords(Connection connection, Set<Long> visibleExamIds, EntityType type)
+			throws SQLException {
+		String sql = type == EntityType.QUESTION ? """
+				SELECT question.id, exam.id, identity.portable_id
+				FROM questions question
+				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
+				JOIN exams exam ON exam.id = booklet.exam_id
+				JOIN portable_entity_identities identity
+				  ON identity.entity_type = 'QUESTION' AND identity.local_id = question.id AND identity.retired = 0
+				ORDER BY question.id
+				""" : """
+				SELECT answer.id, exam.id, identity.portable_id
+				FROM answers answer
+				JOIN questions question ON question.id = answer.question_id
+				JOIN exam_booklets booklet ON booklet.id = question.booklet_id
+				JOIN exams exam ON exam.id = booklet.exam_id
+				JOIN portable_entity_identities identity
+				  ON identity.entity_type = 'ANSWER' AND identity.local_id = answer.id AND identity.retired = 0
+				ORDER BY answer.id
+				""";
+		Map<Long, AssignmentBaseline> baselines = new HashMap<>();
+		for (long examId : visibleExamIds) {
+			baselines.put(examId, assignmentBaseline(connection, examId, type));
+		}
+		Set<Long> hidden = new HashSet<>();
+		try (PreparedStatement statement = connection.prepareStatement(sql);
+				ResultSet rows = statement.executeQuery()) {
+			while (rows.next()) {
+				long examId = rows.getLong(2);
+				AssignmentBaseline baseline = baselines.get(examId);
+				String portableId = rows.getString(3);
+				if (baseline != null && baseline.installed() && !baseline.portableIds().contains(portableId)
+						&& !hasIndependentEvidence(connection, type, portableId)) {
+					hidden.add(rows.getLong(1));
+				}
+			}
+		}
+		return Set.copyOf(hidden);
+	}
+
+	private String identity(Connection connection, EntityType type, long localId) throws SQLException {
+		return new SqlitePortableIdentityRepository(database).findByLocalId(connection, type, localId)
+				.orElseThrow(() -> new SQLException("Corpus authority identity is missing: " + type + ":" + localId))
+				.portableId().toString();
 	}
 
 	private Set<Long> ordinaryExamIds(Connection connection, long subjectId, Set<Long> assignedExams)
