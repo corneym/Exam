@@ -9,10 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
@@ -156,12 +158,22 @@ class LegacyContributionReviewWorkflowTest {
 		assertEquals(1, countRows("contribution_review_batches"));
 		assertArrayEquals(baseline, ledger.readBaseline(fixture.assignment()).records());
 
-		// Once applied, another identical import must not reapply the work.
+		// Once applied, the closed assignment is rejected during intake, before
+		// review eligibility is assessed. It must not record or apply another return.
 		openReview();
-		DialogPane unavailable = awaitDialog("Contribution Not Available");
-		robot.interact(() -> ((Button) unavailable.lookupButton(ButtonType.OK)).fire());
+		DialogPane rejected = awaitDialog("Contribution Intake Failed");
+		assertEquals("The contributor return could not be received.", rejected.getHeaderText());
+		assertTrue(
+				rejected.getContentText()
+						.contains("Contribution requires an active locally issued assignment with its Exam lock"),
+				rejected.getContentText());
+		robot.interact(() -> ((Button) rejected.lookupButton(ButtonType.OK)).fire());
+		assertEquals(1, countRows("contribution_intake_packages"));
+		assertEquals(4, countRows("contribution_intake_proposals"));
 		assertEquals(1, countRows("contribution_review_batches"));
 		assertEquals(4, new SqliteQuestionRepository(fixture.database()).findAll().size());
+		assertEquals(WorkAssignmentLedger.State.COMPLETE, ledger.find(fixture.assignment()).orElseThrow().state());
+		assertArrayEquals(baseline, ledger.readBaseline(fixture.assignment()).records());
 		fixture.database().verifyIntegrity();
 	}
 
@@ -180,9 +192,24 @@ class LegacyContributionReviewWorkflowTest {
 	}
 
 	private DialogPane awaitDialog(String... titles) throws Exception {
-		WaitForAsyncUtils.waitFor(45, TimeUnit.SECONDS,
-				() -> WaitForAsyncUtils.asyncFx(() -> findDialog(titles) != null).get());
-		return WaitForAsyncUtils.asyncFx(() -> findDialog(titles)).get();
+		List<String> terminalTitles = new ArrayList<>(List.of(titles));
+		terminalTitles.addAll(List.of("Contribution Intake Failed", "Contribution Review", "Contribution Merge Failed",
+				"Coordinator Contribution", "Dashboard Refresh", "Contribution Not Available"));
+		String[] observedTitles = terminalTitles.toArray(String[]::new);
+		try {
+			WaitForAsyncUtils.waitFor(45, TimeUnit.SECONDS,
+					() -> WaitForAsyncUtils.asyncFx(() -> findDialog(observedTitles) != null).get());
+		} catch (TimeoutException failure) {
+			throw new AssertionError("Expected dialog " + List.of(titles) + "; showing: "
+					+ WaitForAsyncUtils.asyncFx(this::describeDialogs).get(), failure);
+		}
+		return WaitForAsyncUtils.asyncFx(() -> {
+			DialogPane pane = findDialog(observedTitles);
+			String title = ((Stage) pane.getScene().getWindow()).getTitle();
+			assertTrue(List.of(titles).contains(title),
+					() -> "Expected dialog " + List.of(titles) + "; showing: " + describeDialogs());
+			return pane;
+		}).get();
 	}
 
 	private long countRows(String table) throws Exception {
@@ -192,6 +219,16 @@ class LegacyContributionReviewWorkflowTest {
 			assertTrue(rows.next());
 			return rows.getLong(1);
 		}
+	}
+
+	private String describeDialogs() {
+		List<String> descriptions = new ArrayList<>();
+		for (Window window : Window.getWindows()) {
+			if (window instanceof Stage dialog && window.getScene().getRoot() instanceof DialogPane pane) {
+				descriptions.add(dialog.getTitle() + " [" + pane.getHeaderText() + "] " + pane.getContentText());
+			}
+		}
+		return descriptions.toString();
 	}
 
 	private DialogPane findDialog(String... titles) {
