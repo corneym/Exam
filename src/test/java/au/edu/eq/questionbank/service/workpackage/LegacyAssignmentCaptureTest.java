@@ -42,6 +42,8 @@ class LegacyAssignmentCaptureTest {
 		var service = new SqliteQuestionCaptureService(worker);
 		var sessions = new SqliteContributorAssignmentSessionRepository(worker);
 		var baseline = sessions.readBaseline(fixture.assignment());
+		var assignments = new WorkAssignmentLedger(source);
+		var issuedBaseline = assignments.readBaseline(fixture.assignment());
 		var completed = new HashMap<String, ExchangeRecord>();
 		var masterIds = new HashMap<String, Long>();
 		for (String code : List.of("6", "6a")) {
@@ -91,6 +93,11 @@ class LegacyAssignmentCaptureTest {
 		var received = intake.receive(returned);
 		var changes = intake.proposedChanges(received.received().packageId());
 		assertEquals(3, changes.size());
+
+		// An identical delivery can resume review while the assignment is active.
+		var pendingRetry = intake.receive(returned);
+		assertTrue(pendingRetry.duplicate());
+		assertEquals(received.received(), pendingRetry.received());
 		var choices = new HashMap<RecordKey, Choice>();
 		for (var change : changes) {
 			choices.put(new RecordKey(change.recordType(), change.recordId()), Choice.QUEUE_APPLY);
@@ -98,7 +105,9 @@ class LegacyAssignmentCaptureTest {
 		var review = new MasterContributionDecisionLedger(source).record(received.received().packageId(), choices,
 				"Accept initial legacy content and Answer");
 		var application = new MasterContributionApplicationCoordinator(source);
-		application.execute(review.reviewId(), returned, new ManagedDataLayout(fixture.coordinator().dataRoot()));
+		var appliedResult = application.execute(review.reviewId(), returned,
+				new ManagedDataLayout(fixture.coordinator().dataRoot()));
+		assertFalse(appliedResult.duplicate());
 		for (String code : List.of("6", "6a")) {
 			var master = question(source, code);
 			var applied = sourceSnapshots.snapshot(EntityType.QUESTION, master.getId()).record();
@@ -123,10 +132,27 @@ class LegacyAssignmentCaptureTest {
 				assertEquals(1, masterAnswer.getRegions().size());
 			}
 		}
-		assertEquals(WorkAssignmentLedger.State.COMPLETE,
-				new WorkAssignmentLedger(source).find(fixture.assignment()).orElseThrow().state());
-		assertTrue(intake.receive(returned).duplicate());
-		application.execute(review.reviewId(), returned, new ManagedDataLayout(fixture.coordinator().dataRoot()));
+		assertEquals(WorkAssignmentLedger.State.COMPLETE, assignments.find(fixture.assignment()).orElseThrow().state());
+
+		// A completed assignment cannot receive another delivery, even of the same
+		// archive. Rejection must preserve its receipt, proposals and applied result.
+		var rejected = assertThrows(PackageFormatException.class, () -> intake.receive(returned));
+		assertEquals("Contribution requires an active locally issued assignment with its Exam lock",
+				rejected.getMessage());
+		assertEquals(received.received(), intake.find(received.received().packageId()).orElseThrow());
+		assertEquals(changes, intake.proposedChanges(received.received().packageId()));
+		assertEquals(appliedResult, application.find(review.reviewId()).orElseThrow());
+		assertArrayEquals(issuedBaseline.records(), assignments.readBaseline(fixture.assignment()).records());
+		assertArrayEquals(issuedBaseline.assets(), assignments.readBaseline(fixture.assignment()).assets());
+
+		// Replaying an already committed application returns its recorded outcome;
+		// it is distinct from accepting another incoming Contribution.
+		var replay = application.execute(review.reviewId(), returned,
+				new ManagedDataLayout(fixture.coordinator().dataRoot()));
+		assertTrue(replay.duplicate());
+		assertEquals(appliedResult.outcomes(), replay.outcomes());
+		assertEquals(appliedResult.completedAt(), replay.completedAt());
+		assertEquals(3, new SqliteQuestionRepository(source).findAll().size());
 		source.verifyIntegrity();
 		worker.verifyIntegrity();
 	}
