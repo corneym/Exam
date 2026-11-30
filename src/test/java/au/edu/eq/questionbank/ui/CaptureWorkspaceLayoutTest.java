@@ -1840,8 +1840,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 		assertEquals(List.of(mockQuestion.getId()), imported.getItems().stream().map(Question::getId).toList());
 		assertFalse(imported.getItems().stream().anyMatch(question -> question.getId() == externalQuestion.getId()));
 		Label queueLabel = lookup(robot, "#imported-question-queue-label", Label.class);
-		assertTrue(queueLabel.getText().contains("Mock Examination"));
-		assertTrue(queueLabel.getText().contains("MCQ"));
+		assertEquals("Question(s) awaiting capture — QCAA 2024 — Mock Examination — MCQ", queueLabel.getText());
 
 		// The initial capture PDF and imported queue must agree
 		// on the persisted booklet identity.

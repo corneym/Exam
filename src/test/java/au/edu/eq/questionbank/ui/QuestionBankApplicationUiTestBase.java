@@ -491,19 +491,18 @@ abstract class QuestionBankApplicationUiTestBase {
 		ExamBooklet booklet = examImporter.importExam(selectedSubject, providerName, yearValue, assessmentName,
 				bookletName, relativePath, questionFormat, contentSha256);
 
-		// Publish the newly persisted Exam through the ordinary Working Subject and
-		// Dashboard route. When the requested Subject is already active, select another
-		// available Subject first so the final selection initiates a real refresh.
-		Subject transitionSubject = workingSubjectBox.getItems().stream()
-				.filter(subject -> subject.getId() != selectedSubject.getId()).findFirst().orElse(null);
-		robot.interact(() -> {
-			Subject currentSubject = workingSubjectBox.getValue();
-			if (currentSubject != null && currentSubject.getId() == selectedSubject.getId()
-					&& transitionSubject != null) {
-				workingSubjectBox.getSelectionModel().select(transitionSubject);
-			}
-			workingSubjectBox.getSelectionModel().select(selectedSubject);
-		});
+		// Establish the authoritative Working Subject without manufacturing an
+		// unrelated Subject transition. The selection event handles a changed Subject;
+		// the explicit Dashboard publication below handles both changed and unchanged
+		// Subject cases and every initial workspace mode.
+		robot.interact(() -> workingSubjectBox.getSelectionModel().select(selectedSubject));
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> workingSubjectBox.getValue() != null
+						&& workingSubjectBox.getValue().getId() == selectedSubject.getId()));
+		WaitForAsyncUtils.asyncFx(() -> {
+			invoke(application, "refreshAndShowCorpusDashboardHome", new Class<?>[0]);
+			return null;
+		}).get();
 		Node applicationRoot = primaryStage.getScene().getRoot();
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
 				() -> nodePresentOnFx(robot, applicationRoot, "#corpus-dashboard-exams"));
@@ -517,7 +516,9 @@ abstract class QuestionBankApplicationUiTestBase {
 		ButtonBase manageExamAssets = lookupOnFx(robot, applicationRoot, "#corpus-dashboard-manage-exam-assets",
 				ButtonBase.class);
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> evaluateOnFx(robot, () -> !manageExamAssets.isDisabled()));
+				() -> evaluateOnFx(robot, () -> exams.getSelectionModel().getSelectedItem() != null
+						&& exams.getSelectionModel().getSelectedItem().exam().getId() == booklet.getExam().getId()
+						&& !manageExamAssets.isDisabled()));
 		fireControl(robot, manageExamAssets);
 
 		// Select the exact persisted booklet through Exam/Assets. This exercises the
