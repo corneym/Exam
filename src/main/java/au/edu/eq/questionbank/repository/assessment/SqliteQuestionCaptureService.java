@@ -201,11 +201,15 @@ public final class SqliteQuestionCaptureService {
 
 	/**
 	 * Persists capture metadata, source identity and shared context in one
-	 * transaction.
+	 * transaction. Initial content completion of an empty issued Question preserves
+	 * every coordinator-owned metadata value and relationship. General editing of
+	 * issued Questions remains prohibited.
 	 *
 	 * @param request validated capture operation
 	 * @return question resulting from the committed capture
-	 * @throws IllegalStateException if the database transaction fails
+	 * @throws IllegalStateException if authority forbids the operation, issued
+	 *                               values would change, or the database
+	 *                               transaction fails
 	 */
 	public Question save(Request request) {
 		if (request == null) {
@@ -214,6 +218,13 @@ public final class SqliteQuestionCaptureService {
 		try (Connection connection = database.openConnection()) {
 			connection.setAutoCommit(false);
 			try {
+				if (request.operation() == Operation.IMPORTED) {
+					Question completed = questionWriter.completeAssignedContent(connection, request);
+					if (completed != null) {
+						connection.commit();
+						return completed;
+					}
+				}
 				if (request.operation() != Operation.NEW) {
 					new SqliteContributorBaselineWriteGuard().requireMutable(connection, EntityType.QUESTION,
 							request.existingQuestion().getId());

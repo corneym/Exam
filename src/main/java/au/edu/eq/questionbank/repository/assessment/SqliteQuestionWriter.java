@@ -20,8 +20,10 @@ import au.edu.eq.questionbank.model.QuestionResponseType;
 import au.edu.eq.questionbank.model.SharedQuestionContext;
 import au.edu.eq.questionbank.model.SourceQuestion;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
+import au.edu.eq.questionbank.service.workpackage.AssignedQuestionCompletion;
 
 /**
  * Persists a question and its ordered source regions in one SQLite transaction.
@@ -373,6 +375,47 @@ public final class SqliteQuestionWriter {
 		// Reject conflicting sibling links before filling any missing links.
 		verifySourceQuestionSharedContextConsistency(connection, sourceQuestion, sharedContext);
 		return updateSourceQuestionSharedContexts(connection, sourceQuestion, sharedContext);
+	}
+
+	Question completeAssignedContent(Connection connection, SqliteQuestionCaptureService.Request request)
+			throws SQLException {
+		long questionId = request.existingQuestion().getId();
+		var baseline = new SqliteContributorBaselineWriteGuard().assignedQuestionBaseline(connection, questionId);
+		if (baseline.isEmpty()) {
+			return null;
+		}
+		var snapshots = new SqlitePortableContentRepository(database);
+		var before = snapshots.snapshot(connection, EntityType.QUESTION, questionId).record();
+		var questions = new SqliteQuestionRepository(database);
+		Question current = questions.findById(connection, questionId).orElseThrow();
+		if (!before.values().equals(baseline.get().values()) || !current.getContentParts().isEmpty()
+				|| current.isSourceCaptureRequired()) {
+			throw new IllegalStateException("Only unchanged, empty assigned Questions may receive initial content.");
+		}
+		if (request.booklet().getId() != current.getBooklet().getId()
+				|| !request.questionCode().equals(current.getQuestionCode()) || request.marks() != current.getMarks()
+				|| request.classification().getId() != current.getClassification().getId()
+				|| request.responseType() != current.getResponseType() || request.pendingSharedContext() != null
+				|| request.continueSharedContextToNextMcq()
+				|| (request.selectedSharedContext() != null && (!current.hasSharedContext()
+						|| request.selectedSharedContext().getId() != current.getSharedContext().getId()))) {
+			throw new IllegalStateException(
+					"Assigned Question completion must preserve coordinator metadata and relationships.");
+		}
+		validateContentParts(current.getBooklet(), request.contentParts());
+		if (request.contentParts().isEmpty()) {
+			throw new IllegalArgumentException("Question content must not be empty");
+		}
+		requireExamActiveForBooklet(connection, current.getBooklet().getId());
+
+		// This path only inserts owned content. It never invokes the general metadata
+		// writers or grants permission to edit a coordinator-owned record.
+		insertContentParts(connection, questionId, current.getBooklet(), request.contentParts());
+		var after = snapshots.snapshot(connection, EntityType.QUESTION, questionId).record();
+		if (!AssignedQuestionCompletion.permits(baseline.get(), after)) {
+			throw new IllegalStateException("Assigned Question completion changed coordinator-owned values.");
+		}
+		return questions.findById(connection, questionId).orElseThrow();
 	}
 
 	void attachContent(Connection connection, long questionId, ExamBooklet booklet,

@@ -11,6 +11,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import au.edu.eq.questionbank.service.workpackage.ExchangeRecord;
+import au.edu.eq.questionbank.service.workpackage.AssignedQuestionCompletion;
 import au.edu.eq.questionbank.service.workpackage.MasterContributionDecisionLedger;
 import au.edu.eq.questionbank.service.workpackage.MasterContributionDecisionLedger.RecordKey;
 import au.edu.eq.questionbank.service.workpackage.MasterContributionReviewPlanner.ReviewPlan;
@@ -46,7 +47,7 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 	 * @param owner           parent window
 	 * @param plan            preliminary coordinator assessment
 	 * @param baseline        immutable issued records
-	 * @param proposals       returned new records
+	 * @param proposals       returned additions and initial Question completions
 	 * @param examPortableId  assigned Exam identity
 	 * @param contributorName contributor's recorded name
 	 */
@@ -110,7 +111,7 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 
 			// The same whole-return policy is reassessed by
 			// the service when the coordinator approves merging.
-			MasterContributionDecisionLedger.mergeSelections(plan);
+			MasterContributionDecisionLedger.mergeSelections(plan, baseline, proposals);
 			notice.setText("The returned work is ready for merge. " + "Existing coordinator-owned content "
 					+ "will be preserved." + "\n\nA verified full backup will be "
 					+ "created automatically before final " + "validation and application."
@@ -146,13 +147,8 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 		Objects.requireNonNull(baseline, "baseline");
 		Objects.requireNonNull(proposals, "proposals");
 		Objects.requireNonNull(examPortableId, "examPortableId");
-		Map<RecordKey, ExchangeRecord> indexed = new HashMap<>();
-		for (ExchangeRecord record : baseline) {
-			indexRecord(indexed, record);
-		}
-		for (ExchangeRecord record : proposals) {
-			indexRecord(indexed, record);
-		}
+		Map<RecordKey, ExchangeRecord> issued = indexRecords(baseline);
+		Map<RecordKey, ExchangeRecord> indexed = previewRecords(issued, proposals);
 		ExchangeRecord exam = indexed.get(new RecordKey("EXAM", examPortableId));
 		if (exam == null) {
 			throw new IllegalArgumentException("The assigned Exam details are missing.");
@@ -163,7 +159,8 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 				+ exam.values().path("exam_year").asText() + " " + exam.values().path("exam_name").asText();
 		List<ReturnedItem> items = new ArrayList<>();
 		for (ExchangeRecord proposal : proposals) {
-			items.add(describe(proposal, indexed));
+			items.add(describe(proposal, indexed,
+					issued.containsKey(new RecordKey(proposal.recordType(), proposal.recordId()))));
 		}
 		items.sort(Comparator.comparing(ReturnedItem::booklet).thenComparing(ReturnedItem::item)
 				.thenComparing(ReturnedItem::description));
@@ -186,7 +183,8 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 		return items.stream().filter(item -> item.type().equals(type)).count();
 	}
 
-	private static ReturnedItem describe(ExchangeRecord proposal, Map<RecordKey, ExchangeRecord> indexed) {
+	private static ReturnedItem describe(ExchangeRecord proposal, Map<RecordKey, ExchangeRecord> indexed,
+			boolean completesExisting) {
 		String type = proposal.recordType();
 		ExchangeRecord question = switch (type) {
 		case "QUESTION" -> proposal;
@@ -209,7 +207,7 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 				&& "MULTIPLE_CHOICE".equals(question.values().path("response_type").asText())
 				&& !proposal.values().path("answer_regions").isEmpty();
 		String description = switch (type) {
-		case "QUESTION" -> "New Question";
+		case "QUESTION" -> completesExisting ? "Completed existing Question" : "New Question";
 		case "ANSWER" -> mcqExplanation ? "Answer and MCQ Explanation" : "New Answer";
 		case "SOURCE_QUESTION" -> "Source Question";
 		case "QUESTION_IMAGE" -> "Question image";
@@ -222,12 +220,41 @@ final class MasterContributionReviewDialog extends Dialog<ButtonType> {
 	private static void indexRecord(Map<RecordKey, ExchangeRecord> indexed, ExchangeRecord record) {
 		RecordKey key = new RecordKey(record.recordType(), record.recordId());
 
-		// The current contribution contract permits additions,
-		// rather than replacements of issued baseline records.
+		// Duplicate identities within either evidence set are always invalid.
+		// An allowed baseline/proposal overlap is handled by previewRecords.
 		if (indexed.putIfAbsent(key, record) != null) {
 			throw new IllegalArgumentException(
 					"The contribution duplicates issued " + "or previously returned content.");
 		}
+	}
+
+	private static Map<RecordKey, ExchangeRecord> indexRecords(List<ExchangeRecord> records) {
+		Map<RecordKey, ExchangeRecord> indexed = new HashMap<>();
+		for (ExchangeRecord record : records) {
+			indexRecord(indexed, record);
+		}
+		return indexed;
+	}
+
+	private static Map<RecordKey, ExchangeRecord> previewRecords(Map<RecordKey, ExchangeRecord> issued,
+			List<ExchangeRecord> proposals) {
+
+		// Index each set separately so duplicate proposals cannot masquerade as
+		// updates.
+		Map<RecordKey, ExchangeRecord> returned = indexRecords(proposals);
+		Map<RecordKey, ExchangeRecord> indexed = new HashMap<>(issued);
+		for (var entry : returned.entrySet()) {
+			ExchangeRecord original = issued.get(entry.getKey());
+			ExchangeRecord proposed = entry.getValue();
+			if (original != null && (!Objects.equals(original.revisionId(), proposed.baselineRevisionId())
+					|| !AssignedQuestionCompletion.permits(original, proposed))) {
+				throw new IllegalArgumentException("The contribution attempts to replace issued content.");
+			}
+
+			// Overlay only the presentation map; retain the original baseline evidence.
+			indexed.put(entry.getKey(), proposed);
+		}
+		return indexed;
 	}
 
 	private static ExchangeRecord reference(ExchangeRecord owner, String field, String type,
