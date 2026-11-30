@@ -167,6 +167,7 @@ class QuestionRetrievalServiceTest {
 		QuestionRetrievalService service = fixture.createService(repository);
 		assertThrows(NullPointerException.class, () -> service.findQuestionsApplicableTo((CurriculumNode) null));
 		assertThrows(NullPointerException.class, () -> service.findQuestionsApplicableTo((Subject) null));
+		assertThrows(NullPointerException.class, () -> service.findCurrentApplicabilityForQuestion(null, 0));
 	}
 
 	@Test

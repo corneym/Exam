@@ -20,7 +20,6 @@ import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.model.AnswerFile;
 import au.edu.eq.questionbank.model.ExamBooklet;
 import au.edu.eq.questionbank.model.ExamCaptureState;
-import au.edu.eq.questionbank.model.MappingStatus;
 import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
 import au.edu.eq.questionbank.model.Subject;
@@ -32,7 +31,6 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumAuthoringRep
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumAuthoringWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumLifecycleRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingReviewWriter;
-import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumSourcePdfRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -81,10 +79,20 @@ class SqliteImportedSubjectWriteBoundaryTest {
 				.finalise(inconsistentVersion, Instant.parse("2026-11-25T00:00:00Z")));
 		assertThrows(IllegalStateException.class, () -> new SqliteCurriculumSourcePdfRepository(database)
 				.updateSourcePdfPath(inconsistentVersion, "subjects/Biology/curriculum/2026/sources/syllabus.pdf"));
-		assertThrows(IllegalStateException.class, () -> new SqliteCurriculumMappingWriter(database)
-				.insertMapping(fixture.historicalSubtopic(), fixture.currentSubtopic(), MappingStatus.CONFIRMED));
+		assertThrows(IllegalStateException.class,
+				() -> new SqliteCurriculumMappingReviewWriter(database).confirmMappings(fixture.historicalSubtopic(),
+						fixture.currentVersion(), List.of(fixture.currentSubtopic())));
 		assertThrows(IllegalStateException.class, () -> new SqliteCurriculumMappingReviewWriter(database)
 				.confirmNoMatch(fixture.historicalSubtopic(), fixture.currentVersion()));
+		assertTrue(assertThrows(IllegalStateException.class,
+				() -> new SqliteCurriculumMappingReviewWriter(database).replaceMappings(fixture.historicalSubtopic(),
+						fixture.currentVersion(), List.of(fixture.currentSubtopic())))
+				.getMessage().contains("imported snapshot and is read-only"));
+		assertTrue(
+				assertThrows(IllegalStateException.class,
+						() -> new SqliteCurriculumMappingReviewWriter(database)
+								.replaceWithNoMatch(fixture.historicalSubtopic(), fixture.currentVersion()))
+						.getMessage().contains("imported snapshot and is read-only"));
 		assertThrows(IllegalStateException.class, () -> exams.insertExam(fixture.subject(),
 				fixture.booklet().getExam().getProvider(), 2027, "External Assessment"));
 		assertThrows(IllegalStateException.class,

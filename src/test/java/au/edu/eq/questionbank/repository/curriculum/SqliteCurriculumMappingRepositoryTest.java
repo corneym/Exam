@@ -36,8 +36,7 @@ class SqliteCurriculumMappingRepositoryTest {
 	@TempDir
 	Path tempDir;
 
-	private record Fixture(SqliteDatabase database, SqliteCurriculumMappingWriter writer, List<CurriculumNode> sources,
-			List<CurriculumNode> targets) {
+	private record Fixture(SqliteDatabase database, List<CurriculumNode> sources, List<CurriculumNode> targets) {
 	}
 
 	private Fixture createFixture(boolean arbitraryCodes) throws Exception {
@@ -47,8 +46,7 @@ class SqliteCurriculumMappingRepositoryTest {
 		Subject subject = writer.insertSubject("Biology");
 		SyllabusVersion source = writer.insertSyllabusVersion(subject, "Original", false);
 		SyllabusVersion target = writer.insertSyllabusVersion(subject, "Revised", true);
-		return new Fixture(database, new SqliteCurriculumMappingWriter(database),
-				createHierarchy(writer, source, "1", arbitraryCodes),
+		return new Fixture(database, createHierarchy(writer, source, "1", arbitraryCodes),
 				createHierarchy(writer, target, "2", arbitraryCodes));
 	}
 
@@ -88,7 +86,8 @@ class SqliteCurriculumMappingRepositoryTest {
 		Fixture fixture = createFixture(true);
 		CurriculumNode source = fixture.sources().get(nodeIndex);
 		CurriculumNode target = fixture.targets().get(nodeIndex);
-		CurriculumMapping stored = fixture.writer().insertMapping(source, target, MappingStatus.SUGGESTED);
+		CurriculumMapping stored = HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(), source,
+				target, MappingStatus.SUGGESTED);
 		SqliteDatabase reopened = new SqliteDatabase(tempDir.resolve("mapping.db"));
 		SqliteCurriculumMappingRepository repository = new SqliteCurriculumMappingRepository(reopened);
 		CurriculumMapping loaded = repository.findAll().getFirst();
@@ -96,7 +95,15 @@ class SqliteCurriculumMappingRepositoryTest {
 		assertEquals(MappingStatus.SUGGESTED, loaded.getStatus());
 		assertHierarchy(source, loaded.getSource());
 		assertHierarchy(target, loaded.getTarget());
-		new SqliteCurriculumMappingWriter(reopened).updateStatus(loaded, MappingStatus.CONFIRMED);
+
+		// Simulate a historical status change, including Unit/Topic rows without
+		// reviews.
+		try (Connection connection = reopened.openConnection();
+				PreparedStatement update = connection
+						.prepareStatement("UPDATE curriculum_mappings SET mapping_status = 'CONFIRMED' WHERE id = ?")) {
+			update.setLong(1, loaded.getId());
+			assertEquals(1, update.executeUpdate());
+		}
 		CurriculumMapping confirmed = new SqliteCurriculumMappingRepository(
 				new SqliteDatabase(tempDir.resolve("mapping.db"))).findTargets(source).getFirst();
 		assertEquals(stored.getId(), confirmed.getId());
@@ -113,9 +120,12 @@ class SqliteCurriculumMappingRepositoryTest {
 		SqliteCurriculumWriter writer = new SqliteCurriculumWriter(fixture.database());
 		Unit otherSource = writer.insertUnit(source.getSyllabusVersion(), "9", "Other source", 2);
 		Unit otherTarget = writer.insertUnit(target.getSyllabusVersion(), "8", "Other target", 2);
-		CurriculumMapping first = fixture.writer().insertMapping(source, otherTarget, MappingStatus.SUGGESTED);
-		CurriculumMapping second = fixture.writer().insertMapping(source, target, MappingStatus.CONFIRMED);
-		CurriculumMapping third = fixture.writer().insertMapping(otherSource, target, MappingStatus.SUGGESTED);
+		CurriculumMapping first = HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(), source,
+				otherTarget, MappingStatus.SUGGESTED);
+		CurriculumMapping second = HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(), source,
+				target, MappingStatus.CONFIRMED);
+		CurriculumMapping third = HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(),
+				otherSource, target, MappingStatus.SUGGESTED);
 		SqliteCurriculumMappingRepository repository = new SqliteCurriculumMappingRepository(fixture.database());
 		assertEquals(List.of(first, second, third), repository.findAll());
 		assertEquals(List.of(first, second), repository.findTargets(source));
@@ -132,7 +142,8 @@ class SqliteCurriculumMappingRepositoryTest {
 		Fixture fixture = createFixture(false);
 		CurriculumNode source = fixture.sources().getFirst();
 		CurriculumNode target = fixture.targets().getFirst();
-		fixture.writer().insertMapping(source, target, MappingStatus.CONFIRMED);
+		HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(), source, target,
+				MappingStatus.CONFIRMED);
 		try (Connection connection = fixture.database().openConnection();
 				Statement statement = connection.createStatement()) {
 			statement.execute("PRAGMA foreign_keys = OFF");
@@ -153,7 +164,8 @@ class SqliteCurriculumMappingRepositoryTest {
 		Fixture fixture = createFixture(false);
 		CurriculumNode source = fixture.sources().getFirst();
 		CurriculumNode target = fixture.targets().getFirst();
-		CurriculumMapping mapping = fixture.writer().insertMapping(source, target, MappingStatus.SUGGESTED);
+		CurriculumMapping mapping = HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(), source,
+				target, MappingStatus.SUGGESTED);
 		try (Connection connection = fixture.database().openConnection();
 				Statement statement = connection.createStatement()) {
 			if ("invalid_status".equals(corruption)) {
@@ -187,7 +199,8 @@ class SqliteCurriculumMappingRepositoryTest {
 		Fixture fixture = createFixture(false);
 		CurriculumNode source = fixture.sources().get(3);
 		CurriculumNode target = fixture.targets().get(3);
-		fixture.writer().insertMapping(source, target, MappingStatus.CONFIRMED);
+		HistoricalCurriculumMappingFixture.insertWithoutReview(fixture.database(), source, target,
+				MappingStatus.CONFIRMED);
 		try (Connection connection = fixture.database().openConnection();
 				Statement statement = connection.createStatement()) {
 			statement.execute("PRAGMA foreign_keys = OFF");
@@ -244,8 +257,8 @@ class SqliteCurriculumMappingRepositoryTest {
 		Unit unit2025 = curriculumWriter.insertUnit(syllabus2025, "4", "New Unit 4", 1);
 		Topic topic2025 = curriculumWriter.insertTopic(unit2025, "4.1", "New Topic 4.1", 1);
 		Subtopic subtopic2025 = curriculumWriter.insertSubtopic(topic2025, "4.1.1", "New subtopic", 1);
-		SqliteCurriculumMappingWriter mappingWriter = new SqliteCurriculumMappingWriter(database);
-		CurriculumMapping stored = mappingWriter.insertMapping(subtopic2019, subtopic2025, MappingStatus.CONFIRMED);
+		CurriculumMapping stored = HistoricalCurriculumMappingFixture.insertWithoutReview(database, subtopic2019,
+				subtopic2025, MappingStatus.CONFIRMED);
 		SqliteCurriculumMappingRepository repository = new SqliteCurriculumMappingRepository(database);
 		List<CurriculumMapping> mappings = repository.findAll();
 		assertEquals(1, mappings.size());
@@ -274,10 +287,9 @@ class SqliteCurriculumMappingRepositoryTest {
 		Unit unit2025 = curriculumWriter.insertUnit(syllabus2025, "4", "New Unit 4", 1);
 		Topic topic2025 = curriculumWriter.insertTopic(unit2025, "4.1", "New Topic 4.1", 1);
 		Subtopic subtopic2025 = curriculumWriter.insertSubtopic(topic2025, "4.1.1", "New subtopic", 1);
-		SqliteCurriculumMappingWriter mappingWriter = new SqliteCurriculumMappingWriter(database);
-		mappingWriter.insertMapping(unit2019, unit2025, MappingStatus.CONFIRMED);
-		CurriculumMapping subtopicMapping = mappingWriter.insertMapping(subtopic2019, subtopic2025,
-				MappingStatus.SUGGESTED);
+		HistoricalCurriculumMappingFixture.insertWithoutReview(database, unit2019, unit2025, MappingStatus.CONFIRMED);
+		CurriculumMapping subtopicMapping = HistoricalCurriculumMappingFixture.insertWithoutReview(database,
+				subtopic2019, subtopic2025, MappingStatus.SUGGESTED);
 		SqliteCurriculumMappingRepository repository = new SqliteCurriculumMappingRepository(database);
 		List<CurriculumMapping> mappings = repository.findSources(subtopic2025);
 		assertEquals(1, mappings.size());
@@ -300,10 +312,9 @@ class SqliteCurriculumMappingRepositoryTest {
 		Unit unit2025 = curriculumWriter.insertUnit(syllabus2025, "4", "New Unit 4", 1);
 		Topic topic2025 = curriculumWriter.insertTopic(unit2025, "4.1", "New Topic 4.1", 1);
 		Subtopic subtopic2025 = curriculumWriter.insertSubtopic(topic2025, "4.1.1", "New subtopic", 1);
-		SqliteCurriculumMappingWriter mappingWriter = new SqliteCurriculumMappingWriter(database);
-		mappingWriter.insertMapping(unit2019, unit2025, MappingStatus.CONFIRMED);
-		CurriculumMapping subtopicMapping = mappingWriter.insertMapping(subtopic2019, subtopic2025,
-				MappingStatus.SUGGESTED);
+		HistoricalCurriculumMappingFixture.insertWithoutReview(database, unit2019, unit2025, MappingStatus.CONFIRMED);
+		CurriculumMapping subtopicMapping = HistoricalCurriculumMappingFixture.insertWithoutReview(database,
+				subtopic2019, subtopic2025, MappingStatus.SUGGESTED);
 		SqliteCurriculumMappingRepository repository = new SqliteCurriculumMappingRepository(database);
 		List<CurriculumMapping> mappings = repository.findTargets(subtopic2019);
 		assertEquals(1, mappings.size());
