@@ -8,7 +8,7 @@ public class Constants {
 	/**
 	 * Ten seconds timeout for thread waits.
 	 */
-	public static final int TIMEOUT = 11;
+	public static final int TIMEOUT = 10;
 
 	/**
 	 * No-arg constructor.
