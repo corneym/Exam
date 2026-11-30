@@ -44,7 +44,8 @@ class QuestionCapturePaneQueueTest {
 
 		// Subject-wide correction deliberately retains Questions
 		// from all three different examinations.
-		assertEquals(allQuestions, QuestionCapturePane.awaitingCaptureForWorkingSubject(allQuestions, chemistry));
+		assertEquals(List.of(mockQuestion, otherMockPaper, sampleQuestion, external),
+				QuestionCapturePane.awaitingCaptureForWorkingSubject(allQuestions, chemistry));
 
 		// Opening Mock MCQ permits only Mock MCQ Question work.
 		assertEquals(List.of(mockQuestion),
@@ -128,6 +129,28 @@ class QuestionCapturePaneQueueTest {
 		List<Question> result = QuestionCapturePane
 				.awaitingCaptureForWorkingSubject(List.of(engineeringQuestion, chemistryQuestion), chemistry);
 		assertEquals(List.of(chemistryQuestion), result);
+	}
+
+	@Test
+	void captureQueueOrdersBookletsAlphabeticallyThenQuestionCodesNaturally() {
+		Subject physics = new Subject(1, "Physics");
+		ExamProvider provider = new ExamProvider(1, "QCAA");
+		Question template = question(1, physics, provider, "subjects/Physics/questions.pdf", "1");
+		var paper2 = new ExamBooklet(20, template.getExam(), "Paper 2", template.getBooklet().getSourceDocument());
+		var paper1 = new ExamBooklet(10, template.getExam(), "Paper 1", template.getBooklet().getSourceDocument());
+		var mcq = new ExamBooklet(30, template.getExam(), "MCQ", template.getBooklet().getSourceDocument());
+		Question p2 = new Question(2, paper2, "1", "", 1, List.of(), template.getClassification(), false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		Question ten = new Question(3, paper1, "10", "", 1, List.of(), template.getClassification(), false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		Question two = new Question(9, paper1, "2", "", 1, List.of(), template.getClassification(), false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		Question part = new Question(5, paper1, "2a", "", 1, List.of(), template.getClassification(), false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		Question mcqTwo = new Question(4, mcq, "2", "", 1, List.of(), template.getClassification(), false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		assertEquals(List.of(mcqTwo, two, part, ten, p2),
+				QuestionCapturePane.awaitingCaptureForWorkingSubject(List.of(p2, ten, part, two, mcqTwo), physics));
 	}
 
 	private Question question(long id, Subject subject, ExamProvider provider, String sourcePath, String questionCode) {

@@ -7482,7 +7482,7 @@ public class QuestionBankApplication extends Application {
 			}
 			showAlert(Alert.AlertType.INFORMATION, "Contribution Merged",
 					"The contribution has been merged successfully.",
-					"New records merged: " + applied + "\n\nVerified backup:\n" + data.backupPath()
+					"Returned records merged: " + applied + "\n\nVerified backup:\n" + data.backupPath()
 							+ "\n\nThe assignment is now closed " + "and its Exam unlocked.");
 		});
 		task.setOnFailed(_ -> {

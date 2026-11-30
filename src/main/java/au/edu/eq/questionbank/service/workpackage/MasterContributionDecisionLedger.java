@@ -1,6 +1,7 @@
 package au.edu.eq.questionbank.service.workpackage;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -8,10 +9,12 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -57,6 +60,63 @@ public final class MasterContributionDecisionLedger {
 	 * @throws NullPointerException     if the plan is null
 	 */
 	public static Map<RecordKey, Choice> mergeSelections(ReviewPlan plan) {
+		return mergeSelections(plan, Set.of());
+	}
+
+	/**
+	 * Determines whole-return merge choices using the immutable issued evidence.
+	 * Only supported additions and initial content completion of empty issued
+	 * Questions are eligible. Duplicate records, changed metadata, mismatched
+	 * revisions and held assessments are rejected. Inputs are not modified.
+	 *
+	 * @param plan      preliminary assessment of the returned records
+	 * @param baseline  immutable issued records in the coordinator identity
+	 *                  namespace
+	 * @param proposals exact returned records assessed by the plan
+	 * @return immutable decisions covering every proposal
+	 * @throws IllegalArgumentException if the evidence disagrees or any proposal is
+	 *                                  ineligible
+	 * @throws NullPointerException     if any argument is null
+	 */
+	public static Map<RecordKey, Choice> mergeSelections(ReviewPlan plan, List<ExchangeRecord> baseline,
+			List<ExchangeRecord> proposals) {
+		Objects.requireNonNull(plan, "plan");
+		Map<RecordKey, ExchangeRecord> issued = indexRecords(baseline);
+		Map<RecordKey, ExchangeRecord> returned = indexRecords(proposals);
+		Set<RecordKey> completions = new HashSet<>();
+		if (returned.size() != plan.assessments().size()) {
+			throw new IllegalArgumentException("The review does not cover every returned record.");
+		}
+		for (RecordAssessment assessment : plan.assessments()) {
+			RecordKey key = new RecordKey(assessment.recordType(), assessment.recordId());
+			ExchangeRecord proposed = returned.get(key);
+			if (proposed == null || !Objects.equals(proposed.revisionId(), assessment.proposedRevisionId())
+					|| !Objects.equals(proposed.baselineRevisionId(), assessment.baselineRevisionId())) {
+				throw new IllegalArgumentException("The review does not match the returned revision evidence.");
+			}
+			ExchangeRecord original = issued.get(key);
+			if (original != null) {
+				if (!Objects.equals(original.revisionId(), proposed.baselineRevisionId())
+						|| !AssignedQuestionCompletion.permits(original, proposed)) {
+					throw new IllegalArgumentException("The contribution attempts to replace issued content.");
+				}
+				completions.add(key);
+			}
+		}
+		return mergeSelections(plan, completions);
+	}
+
+	private static Map<RecordKey, ExchangeRecord> indexRecords(List<ExchangeRecord> records) {
+		Map<RecordKey, ExchangeRecord> indexed = new HashMap<>();
+		for (ExchangeRecord record : Objects.requireNonNull(records, "records")) {
+			if (indexed.putIfAbsent(new RecordKey(record.recordType(), record.recordId()), record) != null) {
+				throw new IllegalArgumentException("The contribution contains duplicate records.");
+			}
+		}
+		return indexed;
+	}
+
+	private static Map<RecordKey, Choice> mergeSelections(ReviewPlan plan, Set<RecordKey> completions) {
 		Objects.requireNonNull(plan, "plan");
 		if (plan.intakeStatus() != MasterContributionIntake.IntakeStatus.READY_FOR_REVIEW) {
 			throw new IllegalArgumentException("This contribution is not eligible for merging.");
@@ -66,6 +126,9 @@ public final class MasterContributionDecisionLedger {
 		}
 		Map<RecordKey, Choice> selections = new HashMap<>();
 		for (RecordAssessment assessment : plan.assessments()) {
+			RecordKey key = new RecordKey(assessment.recordType(), assessment.recordId());
+			boolean completion = completions.contains(key) && assessment.status() == ReviewStatus.READY_UPDATE
+					&& Objects.equals(assessment.baselineRevisionId(), assessment.masterRevisionId());
 			boolean supported = switch (assessment.recordType()) {
 			case "SOURCE_QUESTION", "SHARED_QUESTION_CONTEXT", "QUESTION", "ANSWER", "QUESTION_IMAGE" -> true;
 			default -> false;
@@ -73,11 +136,11 @@ public final class MasterContributionDecisionLedger {
 			if (!supported) {
 				throw new IllegalArgumentException("The contribution contains an unsupported " + "type of work.");
 			}
-			if (assessment.baselineRevisionId() != null) {
+			if (assessment.baselineRevisionId() != null && !completion) {
 				throw new IllegalArgumentException(
 						"The contribution attempts to modify " + "existing coordinator-owned content.");
 			}
-			if (assessment.status() != ReviewStatus.READY_NEW) {
+			if (assessment.status() != ReviewStatus.READY_NEW && !completion) {
 				String explanation = switch (assessment.status()) {
 				case SKIP_IDENTICAL -> "Some returned work already exists in the Exam.";
 				case READY_UPDATE -> "The contribution attempts to update existing work.";
@@ -90,7 +153,6 @@ public final class MasterContributionDecisionLedger {
 				};
 				throw new IllegalArgumentException(explanation);
 			}
-			RecordKey key = new RecordKey(assessment.recordType(), assessment.recordId());
 			if (selections.putIfAbsent(key, Choice.QUEUE_APPLY) != null) {
 				throw new IllegalArgumentException("The contribution contains duplicate records.");
 			}
@@ -217,7 +279,10 @@ public final class MasterContributionDecisionLedger {
 		Objects.requireNonNull(packageId, "packageId");
 		ReviewPlan plan = new MasterContributionReviewPlanner(database).planPending(packageId).orElseThrow(
 				() -> new PackageFormatException("This contribution is no longer eligible " + "for merging."));
-		Map<RecordKey, Choice> selections = mergeSelections(plan);
+		byte[] issued = new WorkAssignmentLedger(database).readBaseline(plan.assignmentId()).records();
+		List<ExchangeRecord> baseline = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(issued));
+		List<ExchangeRecord> proposals = new MasterContributionIntake(database).proposedChanges(packageId);
+		Map<RecordKey, Choice> selections = mergeSelections(plan, baseline, proposals);
 
 		// Preserve durable approval evidence without requiring
 		// the coordinator to enter an artificial review rationale.

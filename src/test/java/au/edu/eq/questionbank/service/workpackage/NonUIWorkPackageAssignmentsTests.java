@@ -9,7 +9,7 @@ import org.junit.platform.suite.api.Suite;
  */
 @Suite
 @SelectClasses({ ContributorAssignmentCorpusDisposalServiceTest.class, ContributorCorpusScopeResolverTest.class,
-		ExamAssignmentPreflightTest.class, SqliteAssignmentMutationGuardTest.class,
+		ExamAssignmentPreflightTest.class, LegacyAssignmentCaptureTest.class, SqliteAssignmentMutationGuardTest.class,
 		SqliteContributorAssignmentInstallationRecordTest.class, SqliteContributorAssignmentSessionRepositoryTest.class,
 		WorkAssignmentInstallationCoordinatorTest.class, WorkAssignmentManagedAssetGateTest.class })
 @ExcludeTags("ui")

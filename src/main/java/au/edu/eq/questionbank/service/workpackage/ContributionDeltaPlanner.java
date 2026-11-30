@@ -11,19 +11,21 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 
 /**
- * Calculates newly captured contributor records against an immutable whole-Exam
+ * Calculates contributor capture records against an immutable whole-Exam
  * assignment baseline.
  *
  * <p>
- * Baseline records are coordinator-owned and cannot be modified or removed by a
- * contributor. The only tolerated difference in an issued Booklet is automatic
+ * Baseline metadata and existing content remain coordinator-owned. Empty issued
+ * Questions may receive initial content with all other values preserved. The
+ * only tolerated difference in an issued Booklet is automatic
  * applicability-review invalidation caused by new capture; that difference is
  * not exported as a proposed Booklet update.
  *
  * <p>
- * Only supported newly captured records are returned as candidates. The planner
- * does not modify the original baseline or contributor database. Assignment
- * scope and dependency validation are separate responsibilities.
+ * Supported additions and initial Question completions are returned as
+ * candidates. The planner does not modify the original baseline or contributor
+ * database. Assignment scope and dependency validation are separate
+ * responsibilities.
  */
 public final class ContributionDeltaPlanner {
 
@@ -34,16 +36,17 @@ public final class ContributionDeltaPlanner {
 	}
 
 	/**
-	 * Identifies supported new records while preserving the issued baseline.
+	 * Identifies supported additions and initial Question content completions.
 	 *
 	 * <p>
 	 * Semantically unchanged baseline records are ignored. Changed or removed
-	 * baseline content is rejected, except for automatic Booklet
-	 * applicability-review invalidation.
+	 * baseline content is rejected, except for initial empty-Question completion
+	 * and automatic Booklet applicability-review invalidation.
 	 *
 	 * @param baseline complete immutable issued assignment records
 	 * @param current  complete current assigned Exam records
-	 * @return deterministic new-record candidates, with no baseline updates
+	 * @return deterministic candidates and original versions for Question
+	 *         completions
 	 * @throws PackageFormatException if baseline records are altered or removed,
 	 *                                additions are unsupported, or record evidence
 	 *                                is invalid
@@ -58,11 +61,18 @@ public final class ContributionDeltaPlanner {
 			}
 		}
 		List<ExchangeRecord> candidates = new ArrayList<>();
+		List<ExchangeRecord> originalVersions = new ArrayList<>();
 		for (Map.Entry<String, ExchangeRecord> entry : currentRecords.entrySet()) {
 			ExchangeRecord proposed = entry.getValue();
 			ExchangeRecord original = originalRecords.get(entry.getKey());
 			if (original != null) {
 				if (original.values().equals(proposed.values())) {
+					continue;
+				}
+				if (AssignedQuestionCompletion.permits(original, proposed)) {
+					candidates.add(new ExchangeRecord(proposed.recordVersion(), proposed.recordType(),
+							proposed.recordId(), proposed.revisionId(), original.revisionId(), proposed.values()));
+					originalVersions.add(original);
 					continue;
 				}
 
@@ -81,7 +91,7 @@ public final class ContributionDeltaPlanner {
 			candidates.add(new ExchangeRecord(proposed.recordVersion(), proposed.recordType(), proposed.recordId(),
 					proposed.revisionId(), null, proposed.values()));
 		}
-		return new Plan(candidates, List.of());
+		return new Plan(candidates, originalVersions);
 	}
 
 	private Map<String, ExchangeRecord> index(List<ExchangeRecord> records) throws PackageFormatException {
