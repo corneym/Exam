@@ -277,8 +277,10 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
+import javafx.stage.Modality;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.stage.WindowEvent;
 import javafx.util.StringConverter;
 
 /**
@@ -288,21 +290,6 @@ import javafx.util.StringConverter;
  * PDF display, question capture, and answer capture.
  */
 public class QuestionBankApplication extends Application {
-
-	/**
-	 * Dismisses a non-cancellable publication dialog after its task has reached a
-	 * terminal state.
-	 *
-	 * <p>
-	 * The dialog has no close buttons while publication is active. Once work has
-	 * finished, restore a valid JavaFX close mechanism before requesting closure.
-	 */
-	static void dismissCompletedProgress(Alert progress) {
-		Objects.requireNonNull(progress, "progress");
-		progress.setOnCloseRequest(null);
-		progress.getButtonTypes().setAll(ButtonType.CLOSE);
-		progress.close();
-	}
 
 	private static final int EXPORT_PROGRESS_WIDTH = 360;
 	private static final int EXPORT_PROGRESS_SPACING = 10;
@@ -469,6 +456,21 @@ public class QuestionBankApplication extends Application {
 	 */
 	public static void main(String[] args) {
 		launch(args);
+	}
+
+	/**
+	 * Dismisses a non-cancellable publication dialog after its task has reached a
+	 * terminal state.
+	 *
+	 * <p>
+	 * The dialog has no close buttons while publication is active. Once work has
+	 * finished, restore a valid JavaFX close mechanism before requesting closure.
+	 */
+	static void dismissCompletedProgress(Alert progress) {
+		Objects.requireNonNull(progress, "progress");
+		progress.setOnCloseRequest(null);
+		progress.getButtonTypes().setAll(ButtonType.CLOSE);
+		progress.close();
 	}
 
 	@Override
@@ -3919,6 +3921,12 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private boolean isWorkPackageImportBusy() {
+		return packageImportInProgress || contributorAssignmentInstallationRequest != 0
+				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
+				|| (applicationBusyOverlay != null && applicationBusyOverlay.isBusy());
+	}
+
 	private String legacyPaperCode(String bookletName) {
 		return switch (bookletName) {
 		case "MCQ booklet", "MCQ" -> "MCQ";
@@ -4390,6 +4398,10 @@ public class QuestionBankApplication extends Application {
 		ButtonType result = dialog.showAndWait().orElse(ButtonType.CANCEL);
 		if (result != MasterContributionReviewDialog.MERGE || openingGeneration != protectedOperationGeneration) {
 			packageImportInProgress = false;
+
+			// Cancelling review does not close the assignment. Resolve
+			// fresh eligibility so the same archive can be imported again.
+			updateProtectedOperationActions();
 			return;
 		}
 		Path backupDirectory = config.dataRoot().resolve("backups").resolve("pre-import").toAbsolutePath().normalize();
@@ -6393,6 +6405,11 @@ public class QuestionBankApplication extends Application {
 	 * The output is created only outside authoritative managed data directories.
 	 */
 	private void showExportWorkingSubjectSnapshot(Stage primaryStage, ApplicationConfig config) {
+		if (packageImportInProgress || contributorAssignmentInstallationRequest != 0
+				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
+				|| applicationBusyOverlay.isBusy()) {
+			return;
+		}
 		if (activeAssignmentContext != null) {
 			showAlert(Alert.AlertType.WARNING, "Export Subject Snapshot", "An assignment is active.",
 					"Use Export Assignment Contribution for assigned work. "
@@ -6428,37 +6445,10 @@ public class QuestionBankApplication extends Application {
 					"Subject snapshots must not be stored among authoritative source files.");
 			return;
 		}
-		Task<ExamWorkManifest> task = new Task<>() {
-
-			@Override
-			protected ExamWorkManifest call() throws Exception {
-				return new SubjectSnapshotExporter(new SqliteDatabase(config.databasePath()),
-						new ManagedDataLayout(config.dataRoot())).export(subject.getId(), target);
-			}
-		};
-		Alert progress = new Alert(Alert.AlertType.INFORMATION);
-		progress.initOwner(primaryStage);
-		progress.setTitle("Exporting Subject snapshot");
-		progress.setHeaderText("Preparing a verified, portable Subject snapshot");
-		progress.setContentText("The source database and managed PDF files will not be changed.");
-
-		// Hiding the progress alert does not cancel an in-flight atomic export.
-		progress.getButtonTypes().setAll(new ButtonType("Hide", ButtonBar.ButtonData.CANCEL_CLOSE));
-		task.setOnSucceeded(_ -> {
-			progress.close();
-			showAlert(Alert.AlertType.INFORMATION, "Export Subject Snapshot", "Snapshot exported and validated.",
-					target.toString());
-		});
-		task.setOnFailed(_ -> {
-			progress.close();
-			showAlert(Alert.AlertType.ERROR, "Export Subject Snapshot", "The Subject snapshot could not be exported.",
-					failureMessage(task.getException()));
-		});
-		task.setOnCancelled(_ -> progress.close());
-		Thread worker = new Thread(task, "examwork-subject-snapshot-export");
-		worker.setDaemon(true);
-		progress.show();
-		worker.start();
+		Task<ExamWorkManifest> task = new ApplicationBackgroundTask<>(
+				() -> new SubjectSnapshotExporter(new SqliteDatabase(config.databasePath()),
+						new ManagedDataLayout(config.dataRoot())).export(subject.getId(), target));
+		startSubjectSnapshotExport(primaryStage, target, task);
 	}
 
 	private void showHelpContents() {
@@ -6471,10 +6461,17 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showImportWorkPackage(Stage primaryStage, ApplicationConfig config, ExamWorkPackageType expectedType) {
-		if (packageImportInProgress || contributorAssignmentInstallationRequest != 0
-				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
-				|| applicationBusyOverlay.isBusy()) {
+		if (isWorkPackageImportBusy()) {
 			return;
+		}
+		if (expectedType == ExamWorkPackageType.CONTRIBUTION) {
+
+			// Availability may have changed since the Import menu was
+			// displayed. Recheck before opening the native file chooser.
+			updateProtectedOperationActions();
+			if (contributionImportMenuItem == null || contributionImportMenuItem.isDisable()) {
+				return;
+			}
 		}
 		if (!allowWorkingSubjectChange()) {
 			return;
@@ -8101,6 +8098,48 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void startSubjectSnapshotExport(Stage primaryStage, Path target, Task<ExamWorkManifest> task) {
+		Alert progress = new Alert(Alert.AlertType.INFORMATION);
+		progress.initOwner(primaryStage);
+		progress.initModality(Modality.APPLICATION_MODAL);
+		progress.setTitle("Exporting Subject snapshot");
+		progress.setHeaderText("Preparing a verified, portable Subject snapshot");
+		progress.setContentText("The source database and managed PDF files will not be changed.\n\n"
+				+ "Publication cannot be cancelled once started.");
+		progress.getDialogPane().setGraphic(new ProgressIndicator(ProgressIndicator.INDETERMINATE_PROGRESS));
+
+		// Prevent dialog-level dismissal while atomic publication is in progress.
+		progress.getButtonTypes().clear();
+		progress.setOnCloseRequest(event -> event.consume());
+		task.setOnSucceeded(_ -> {
+			dismissCompletedProgress(progress);
+			showAlert(Alert.AlertType.INFORMATION, "Export Subject Snapshot", "Snapshot exported and validated.",
+					target.toString());
+		});
+		task.setOnFailed(_ -> {
+			dismissCompletedProgress(progress);
+			Throwable failure = task.getException();
+			showAlert(Alert.AlertType.ERROR, "Export Subject Snapshot", "The Subject snapshot could not be exported.",
+					failureMessage(failure), failure);
+		});
+		task.setOnCancelled(_ -> dismissCompletedProgress(progress));
+		Thread worker = new Thread(task, "examwork-subject-snapshot-export");
+		worker.setDaemon(true);
+		progress.show();
+
+		// Protect the underlying window as well as the JavaFX Dialog.
+		// Programmatic dismissal after task completion remains available.
+		progress.getDialogPane().getScene().getWindow().addEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST,
+				event -> event.consume());
+		try {
+			worker.start();
+		} catch (RuntimeException failure) {
+			dismissCompletedProgress(progress);
+			showAlert(Alert.AlertType.ERROR, "Export Subject Snapshot",
+					"The Subject snapshot export could not be started.", failureMessage(failure), failure);
+		}
+	}
+
 	private void startSubjectSnapshotRefreshInstallation(Stage primaryStage, ApplicationConfig config,
 			Path incomingArchive, SubjectRefreshPlan.Approval approval) {
 		if (activeAssignmentContext != null) {
@@ -8515,13 +8554,12 @@ public class QuestionBankApplication extends Application {
 
 	private void startWorkPackageImport(Stage primaryStage, ApplicationConfig config, Path archive,
 			ExamWorkPackageType expectedType) {
-		if (packageImportInProgress || contributorAssignmentInstallationRequest != 0
-				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
-				|| applicationBusyOverlay.isBusy()) {
+		if (isWorkPackageImportBusy()) {
 			return;
 		}
 		String title = WorkPackageImportRoute.title(expectedType);
 		packageImportInProgress = true;
+		updateProtectedOperationActions();
 		Task<ExamWorkManifest> task = new ApplicationBackgroundTask<>(() -> {
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 
@@ -8548,6 +8586,7 @@ public class QuestionBankApplication extends Application {
 				case SUBJECT_SNAPSHOT -> startLiveSubjectSnapshotReview(primaryStage, config, archive);
 				case WORK_ASSIGNMENT -> {
 					packageImportInProgress = false;
+					updateProtectedOperationActions();
 					confirmContributorAssignmentInstallation(primaryStage, config, archive);
 				}
 				case CONTRIBUTION -> startCoordinatorContributionReview(primaryStage, config, archive);
@@ -8556,6 +8595,7 @@ public class QuestionBankApplication extends Application {
 				}
 			} catch (RuntimeException failure) {
 				packageImportInProgress = false;
+				updateProtectedOperationActions();
 				showAlert(Alert.AlertType.ERROR, title, "The selected workflow could not be started.",
 						failureMessage(failure));
 			}
@@ -8563,6 +8603,7 @@ public class QuestionBankApplication extends Application {
 		task.setOnFailed(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, "Invalid Work Package",
 					"The selected package could not be validated for this import.",
 					failureMessage(task.getException()));
@@ -8570,6 +8611,7 @@ public class QuestionBankApplication extends Application {
 		task.setOnCancelled(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 		});
 		Thread worker = new Thread(task, "examwork-package-inspection");
 		worker.setDaemon(true);
@@ -8579,6 +8621,7 @@ public class QuestionBankApplication extends Application {
 		} catch (RuntimeException failure) {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, title, "The package inspection could not be started.",
 					failureMessage(failure));
 		}
@@ -8647,13 +8690,19 @@ public class QuestionBankApplication extends Application {
 		boolean incorporation = false;
 		if (workingSubject != null && applicationConfig != null) {
 			try {
-				var scope = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()))
-						.resolve(workingSubject);
+				var resolver = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()));
+				var scope = resolver.resolve(workingSubject);
 				output = scope.permitsOutput();
-				incorporation = scope.permitsContributionIncorporation();
+
+				// Coordinator context alone is insufficient. At least
+				// one locally authoritative assignment must remain active
+				// and available for a Contribution.
+				incorporation = scope.permitsContributionIncorporation() && activeAssignmentContext == null
+						&& !isWorkPackageImportBusy() && resolver.hasOutstandingCoordinatorAssignments();
 			} catch (SQLException | RuntimeException failure) {
 
-				// Unknown authority never enables protected actions.
+				// Unknown authority or assignment eligibility never
+				// enables Contribution import.
 			}
 		}
 		if (revisionExportMenuItem != null) {

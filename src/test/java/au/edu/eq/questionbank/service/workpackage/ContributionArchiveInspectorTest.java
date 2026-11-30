@@ -38,8 +38,8 @@ import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -52,43 +52,43 @@ import au.edu.eq.questionbank.TestPdf;
 import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamProvider;
+import au.edu.eq.questionbank.model.PdfQuestionContentPart;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.QuestionRegion;
-import au.edu.eq.questionbank.model.PdfQuestionContentPart;
 import au.edu.eq.questionbank.model.Subject;
-import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
-import au.edu.eq.questionbank.repository.assessment.SqliteContributorBaselineWriteGuard;
-import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
-import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
-import au.edu.eq.questionbank.repository.assessment.SqliteQuestionWriter;
-import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
-import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
-import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
-import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
-import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
-import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
-import au.edu.eq.questionbank.output.revision.RevisionExportService;
+import au.edu.eq.questionbank.output.revision.RevisionAnswerAssetRenderer;
 import au.edu.eq.questionbank.output.revision.RevisionExportRequest;
+import au.edu.eq.questionbank.output.revision.RevisionExportService;
+import au.edu.eq.questionbank.output.revision.RevisionExportValidator;
 import au.edu.eq.questionbank.output.revision.RevisionQuestionAssetRenderer;
 import au.edu.eq.questionbank.output.revision.RevisionSharedContextAssetRenderer;
-import au.edu.eq.questionbank.output.revision.RevisionAnswerAssetRenderer;
-import au.edu.eq.questionbank.output.revision.RevisionExportValidator;
-import au.edu.eq.questionbank.output.scorm.ScormExportService;
 import au.edu.eq.questionbank.output.scorm.ScormExportRequest;
+import au.edu.eq.questionbank.output.scorm.ScormExportService;
 import au.edu.eq.questionbank.output.scorm.ScormManifestWriter;
-import au.edu.eq.questionbank.output.scorm.ScormSchemaSupport;
 import au.edu.eq.questionbank.output.scorm.ScormPackageValidator;
+import au.edu.eq.questionbank.output.scorm.ScormSchemaSupport;
 import au.edu.eq.questionbank.output.scorm.ScormZipWriter;
 import au.edu.eq.questionbank.pdf.PdfStore;
 import au.edu.eq.questionbank.pdf.QuestionExtractor;
+import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteContributorBaselineWriteGuard;
+import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionWriter;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.HistoricalSchemaFixture;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
-import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
+import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
+import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
+import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkArchiveWriter.EntrySource;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkAssetIndex.Reference;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkManifest.Entry;
@@ -340,11 +340,12 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void completedAssignmentRejectsFurtherExportButAcceptsExactReplay() throws Exception {
+	void completedAssignmentRejectsFurtherExportAndIntakeReplay() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Accepted contributor revision", "accepted-return.examwork");
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(archive).received().packageId();
+		var receipt = intake.receive(archive);
+		UUID packageId = receipt.received().packageId();
 		ExchangeRecord proposed = intake.proposedChanges(packageId).getFirst();
 		var key = new MasterContributionDecisionLedger.RecordKey(proposed.recordType(), proposed.recordId());
 		var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
@@ -355,20 +356,44 @@ class ContributionArchiveInspectorTest {
 		assertThrows(IllegalStateException.class,
 				() -> new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
 						.export(fixture.assignmentId(), directory.resolve("late-return.examwork")));
+		int packages = count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages");
+		int proposals = count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals");
 
-		// Retrying transfer of the original package does not create
-		// a competing second return.
-		var replay = intake.receive(archive);
-		assertTrue(replay.duplicate());
-		assertEquals(packageId, replay.received().packageId());
-
-		// A completed assignment cannot be approved for another merge.
+		// Closed assignments no longer permit intake retry, even when
+		// the original archive is identical.
+		assertThrows(PackageFormatException.class, () -> intake.receive(archive));
+		assertEquals(packages, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+		assertEquals(proposals, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+		assertEquals(receipt.received(), intake.find(packageId).orElseThrow());
 		assertThrows(PackageFormatException.class,
 				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		assertEquals("Accepted contributor revision", questionTextForCode(fixture.master(), "2"));
 		fixture.master().verifySchema();
 		fixture.master().verifyIntegrity();
+	}
+
+	@Test
+	void confirmedPrePublicationAttemptIsCancelledAndAssignmentReopens() throws Exception {
+		Fixture fixture = fixture();
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PREPARED,
+				"prepared-recovery.examwork");
+		assertEquals(ContributionExportOutcomeInspector.State.PUBLICATION_FAILED,
+				new ContributionExportOutcomeInspector(fixture.contributor(),
+						new ManagedDataLayout(fixture.contributorRoot()))
+						.inspect(fixture.assignmentId(), pending.destination()).state());
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
+			pending.journal().recoverPending(lock);
+		}
+		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
+		assertFalse(Files.exists(pending.staging()));
+		assertFalse(Files.exists(pending.destination()));
+		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.ACTIVE,
+				new SqliteContributorAssignmentVisibilityRepository(fixture.contributor()).find(fixture.assignmentId())
+						.orElseThrow());
+		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().isPresent());
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
 	}
 
 	@Test
@@ -534,6 +559,464 @@ class ContributionArchiveInspectorTest {
 				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
 		fixture.contributor().verifyIntegrity();
 		fixture.master().verifyIntegrity();
+	}
+
+	@Test
+	void exactArchiveRecoversUncertainPublicationAndPreventsDuplicateReturn() throws Exception {
+		Fixture fixture = fixture();
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
+				"exact-recovery.examwork");
+		Files.copy(pending.staging(), pending.destination());
+		var inspector = new ContributionExportOutcomeInspector(fixture.contributor(),
+				new ManagedDataLayout(fixture.contributorRoot()));
+		var unresolved = inspector.inspect(fixture.assignmentId(), pending.destination());
+		assertEquals(ContributionExportOutcomeInspector.State.PUBLICATION_UNCERTAIN, unresolved.state());
+		assertEquals(pending.destination().toAbsolutePath().normalize(), unresolved.archivePath().orElseThrow());
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
+			ManagedAssetPublicationRecovery.recoverPending(ApplicationConfig.fromDataRoot(fixture.contributorRoot()),
+					lock);
+		}
+		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
+		assertFalse(Files.exists(pending.staging()));
+		assertTrue(Files.exists(pending.destination()));
+		assertEquals(ContributionExportOutcomeInspector.State.COMPLETED,
+				inspector.inspect(fixture.assignmentId(), pending.destination()).state());
+		assertEquals(pending.manifest().packageId(), new SqliteContributionReturnLedger(fixture.contributor())
+				.findLatest(fixture.assignmentId()).orElseThrow().packageId());
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		assertThrows(IllegalStateException.class,
+				() -> new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
+						.export(fixture.assignmentId(), directory.resolve("duplicate-after-recovery.examwork")));
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void historicalAssignmentReconciliationEvidenceRemainsInspectableAndInstallable(boolean freshContributor)
+			throws Exception {
+		Fixture fixture = fixture();
+		Path historical = historicalAssignmentWithReconciliationEvidence(fixture);
+		var inspection = new WorkAssignmentPackageInspector().inspect(historical, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertEquals(1, inspection.context().values().path("reconciliation_evidence").size());
+		assertEquals(inspection.baseline(), inspection.records());
+		assertArrayEquals(
+				new WorkAssignmentLedger(fixture.master()).readBaseline(inspection.manifest().assignmentId()).records(),
+				readEntry(historical, "baseline/initial-records.jsonl"));
+		Path dataRoot = freshContributor ? directory.resolve("fresh-historical-contributor")
+				: fixture.contributorRoot();
+		ApplicationConfig config = ApplicationConfig.fromDataRoot(dataRoot);
+		Files.createDirectories(dataRoot);
+		SqliteDatabase database = new SqliteDatabase(config.databasePath());
+		database.initialiseSchema();
+		var installer = new WorkAssignmentInstallationCoordinator(config);
+		var installed = installer.install(historical);
+		assertEquals(inspection.manifest().assignmentId(), installed.assignmentId());
+		assertFalse(installed.replay());
+		requireExactInstalledBaseline(database, installed.assignmentId(), "historical-installed-baseline.db");
+		assertEquals("Biology question", questionTextForCode(database, "1"));
+		assertEquals("New contributor question", questionTextForCode(database, "2"));
+		assertTrue(installer.install(historical).replay());
+
+		// Legacy mappings are accepted as historical metadata, even when this
+		// installation has no local return to reconcile.
+		assertEquals(freshContributor ? 0 : 1, count(database, "SELECT COUNT(*) FROM contributor_return_packages"));
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		database.verifySchema();
+		database.verifyIntegrity();
+		fixture.master().verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "foreign-contributor", "foreign-master", "duplicate", "invalid-digest", "invalid-identity",
+			"invalid-uuid", "not-array", "unsupported-type" })
+	void historicalReconciliationEvidenceRejectsMalformedPackages(String defect) throws Exception {
+		Fixture fixture = fixture();
+		Path historical = historicalAssignmentWithReconciliationEvidence(fixture);
+		var inspector = new WorkAssignmentPackageInspector();
+		var inspection = inspector.inspect(historical, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		ExchangeRecord context = inspection.context();
+		ObjectNode values = (ObjectNode) context.values();
+		ArrayNode evidence = (ArrayNode) values.path("reconciliation_evidence");
+		ObjectNode entry = (ObjectNode) evidence.get(0);
+		ObjectNode mapping = (ObjectNode) entry.path("mapping");
+		switch (defect) {
+		case "foreign-contributor" -> mapping.put("contributor_id", UUID.randomUUID().toString());
+		case "foreign-master" -> mapping.put("master_installation_id", UUID.randomUUID().toString());
+		case "duplicate" -> evidence.add(entry.deepCopy());
+		case "invalid-digest" -> mapping.put("archive_sha256", "invalid");
+		case "invalid-identity" -> entry.put("evidence_id", UUID.randomUUID().toString());
+		case "invalid-uuid" -> mapping.put("return_package_id", "invalid");
+		case "not-array" -> values.put("reconciliation_evidence", "invalid");
+		case "unsupported-type" -> mapping.put("record_type", "EXAM");
+		default -> throw new IllegalArgumentException(defect);
+		}
+		Path malformed = repackage(historical, "records/assignment-context.jsonl",
+				encode(List.of(withValues(context, values))));
+
+		// Recomputed checksums make these semantic-validation failures, not ZIP
+		// integrity failures. Both public entry points must reject the context.
+		assertArchiveWellFormed(malformed, fixture.contributor());
+		assertThrows(PackageFormatException.class,
+				() -> inspector.inspect(malformed, ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion()));
+		assertThrows(PackageFormatException.class, () -> new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(malformed));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor())
+				.find(inspection.manifest().assignmentId()).isEmpty());
+		assertEquals(0, count(fixture.contributor(), "SELECT COUNT(*) FROM questions"));
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		assertEquals(1, count(fixture.contributor(), "SELECT COUNT(*) FROM contributor_return_packages"));
+		fixture.master().verifyIntegrity();
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
+	}
+
+	@Test
+	void importedHodCanPublishAndReturnActiveContribution() throws Exception {
+		Fixture fixture = fixture();
+		var session = new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().orElseThrow();
+		markImportedForPermissionTest(fixture.contributor(), session.subjectLocalId());
+		Path archive = publish(fixture, "HoD contributor returned work", "hod-return.examwork");
+		assertTrue(Files.isRegularFile(archive));
+		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		assertFalse(
+				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId()).duplicate());
+		assertEquals("HoD contributor returned work", questionTextForCode(fixture.master(), "2"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "lost", "rejected", "cancelled" })
+	void importedHodCanReplaceUnacceptedOrCancelledAssignment(String outcome) throws Exception {
+		Fixture fixture = importedHodFixture();
+		var hod = fixture.contributor();
+		var config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
+		var installer = new WorkAssignmentInstallationCoordinator(config);
+		var originals = activeIdentities(hod);
+		installer.install(directory.resolve("issued.examwork"));
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
+		var questions = new SqliteQuestionRepository(hod);
+		Question baseline = questions.findAll().getFirst();
+		byte[] originalPdf = Files.readAllBytes(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf"));
+		if (outcome.equals("cancelled")) {
+			new ContributorAssignmentRemovalService(hod).removeUnchanged(fixture.assignmentId());
+			ledger.closeWithoutReturn(fixture.assignmentId(), "Cancelled unchanged HoD assignment");
+		} else {
+			new SqliteQuestionWriter(hod).insertQuestionWithContent(baseline.getBooklet(), "2", "Unaccepted HoD work",
+					2,
+					List.of(new PdfQuestionContentPart(
+							new QuestionRegion(baseline.getBooklet(), 1, 0.1, 0.1, 0.8, 0.3))),
+					baseline.getClassification(), false, null, null, baseline.getResponseType());
+			Path contribution = directory.resolve("unaccepted-hod.examwork");
+			new ContributionExporter(hod, new ManagedDataLayout(config.dataRoot())).export(fixture.assignmentId(),
+					contribution);
+			if (outcome.equals("lost")) {
+				ledger.closeWithoutReturn(fixture.assignmentId(), "HoD return lost before intake");
+			} else {
+				var intake = new MasterContributionIntake(fixture.master());
+				UUID packageId = intake.receive(contribution).received().packageId();
+				ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
+				var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
+				var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
+						Map.of(key, MasterContributionDecisionLedger.Choice.REJECT), "Reject HoD proposal");
+				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
+			}
+		}
+		assertEquals(originals, activeIdentities(hod));
+		UUID replacementId = UUID.randomUUID();
+		Path replacement = directory.resolve("hod-replacement.examwork");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, replacementId, issued.contributorId(),
+						issued.contributorName(), false, replacement));
+		assertEquals(replacementId, installer.install(replacement).assignmentId());
+		assertEquals(originals, activeIdentities(hod));
+		assertEquals(1, questions.findAll().size());
+		assertNull(questionTextForCode(hod, "2"));
+		assertArrayEquals(originalPdf,
+				Files.readAllBytes(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf")));
+		requireExactInstalledBaseline(hod, replacementId, "hod-replacement.db");
+		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).find(fixture.assignmentId()).isEmpty());
+		hod.verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = ContributorAssignmentCorpusDisposalService.FaultPoint.class, names = { "AFTER_GRAPH_DELETE",
+			"AFTER_DATABASE_RELEASE_COMMIT" })
+	void importedHodDisposalRecoveryPreservesCanonicalBaseline(
+			ContributorAssignmentCorpusDisposalService.FaultPoint fault) throws Exception {
+		Fixture fixture = importedHodFixture();
+		var hod = fixture.contributor();
+		var config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
+		var originals = activeIdentities(hod);
+		var questions = new SqliteQuestionRepository(hod);
+		Question baseline = questions.findAll().getFirst();
+		Path pdf = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
+		byte[] bytes = Files.readAllBytes(pdf);
+		new WorkAssignmentInstallationCoordinator(config).install(directory.resolve("issued.examwork"));
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHED,
+				"hod-recovery.examwork");
+		Files.copy(pending.staging(), pending.destination());
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
+			pending.journal().finalisePublished(pending.attempt(), pending.manifest(), lock);
+			var failing = new ContributorAssignmentCorpusDisposalService(hod, new ManagedDataLayout(config.dataRoot()),
+					point -> {
+						if (point == fault) {
+							throw new IOException("Simulated HoD release interruption");
+						}
+					});
+			assertThrows(IOException.class, () -> failing.releaseSubmitted(fixture.assignmentId(), lock));
+		}
+		var scope = new ContributorCorpusScopeResolver(hod).resolve(baseline.getExam().getSubject());
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.context());
+		assertEquals(List.of(baseline.getId()),
+				questions.findAll().stream().filter(scope::includes).map(Question::getId).toList());
+		if (fault == ContributorAssignmentCorpusDisposalService.FaultPoint.AFTER_GRAPH_DELETE) {
+			assertEquals(2, questions.findAll().size());
+			assertEquals(1, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations WHERE state = 'PLANNED'"));
+		}
+		ManagedAssetPublicationRecovery.recoverPending(config);
+		assertEquals(originals, activeIdentities(hod));
+		assertEquals(1, questions.findAll().size());
+		assertArrayEquals(bytes, Files.readAllBytes(pdf));
+		assertEquals(1, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations WHERE state = 'VERIFIED'"));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).findAll().isEmpty());
+		hod.verifySchema();
+		hod.verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "wrong-origin", "ambiguous", "wrong-target", "changed-content" })
+	void importedHodFailedIdentityResolutionPreservesImportedGraphAndSelection(String conflict) throws Exception {
+		Fixture fixture = importedHodFixture();
+		SqliteDatabase hod = fixture.contributor();
+		UUID origin = new SqlitePortableIdentityRepository(fixture.master()).installationId();
+		if (conflict.equals("wrong-origin")) {
+			execute(hod, "UPDATE portable_identity_aliases SET origin_installation_id = '" + UUID.randomUUID() + "'");
+		} else if (conflict.equals("ambiguous")) {
+			execute(hod, """
+					UPDATE portable_identity_aliases SET canonical_portable_id = (
+					    SELECT canonical_portable_id FROM portable_identity_aliases
+					    WHERE entity_type = 'CURRICULUM_NODE' LIMIT 1)
+					WHERE entity_type = 'CURRICULUM_NODE'
+					""");
+		} else if (conflict.equals("wrong-target")) {
+			execute(hod, """
+					UPDATE portable_identity_aliases SET canonical_portable_id = (
+					    SELECT canonical_portable_id FROM portable_identity_aliases WHERE entity_type = 'SUBJECT')
+					WHERE entity_type = 'EXAM'
+					""");
+		} else {
+			execute(hod, "UPDATE questions SET question_text = 'Changed imported content'");
+		}
+		var originals = activeIdentities(hod);
+		var questions = new SqliteQuestionRepository(hod);
+		String originalText = questions.findAll().getFirst().getQuestionText();
+		Path source = fixture.contributorRoot().resolve("subjects/Biology/exams/questions.pdf");
+		byte[] bytes = Files.readAllBytes(source);
+		var installer = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
+		Exception failure = assertThrows(Exception.class,
+				() -> installer.install(directory.resolve("issued.examwork")));
+		assertTrue(failure instanceof SQLException || failure instanceof PackageFormatException, failure.toString());
+		assertEquals(originals, activeIdentities(hod));
+		assertEquals(originalText, questions.findAll().getFirst().getQuestionText());
+		assertEquals(1, count(hod, "SELECT COUNT(*) FROM subjects"));
+		assertArrayEquals(bytes, Files.readAllBytes(source));
+		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
+		assertTrue(sessions.findAll().isEmpty());
+		assertTrue(sessions.active().isEmpty());
+		assertEquals(0, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations"));
+		assertEquals(origin,
+				new SqliteImportedSubjectAuthorityRepository(hod)
+						.find(questions.findAll().getFirst().getExam().getSubject().getId()).orElseThrow()
+						.originInstallationId());
+		hod.verifyIntegrity();
+	}
+
+	@Test
+	void importedHodReplacementRejectsAliasConflictBeforeReleasingRemovedPredecessor() throws Exception {
+		Fixture fixture = importedHodFixture();
+		var hod = fixture.contributor();
+		var installer = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
+		installer.install(directory.resolve("issued.examwork"));
+		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
+		byte[] baseline = sessions.readBaseline(fixture.assignmentId()).records();
+		new ContributorAssignmentRemovalService(hod).removeUnchanged(fixture.assignmentId());
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
+		ledger.closeWithoutReturn(fixture.assignmentId(), "Cancelled unchanged assignment");
+		Path replacement = directory.resolve("conflicting-replacement.examwork");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), issued.contributorId(),
+						issued.contributorName(), false, replacement));
+		execute(hod, """
+				UPDATE portable_identity_aliases SET canonical_portable_id = (
+				    SELECT canonical_portable_id FROM portable_identity_aliases
+				    WHERE entity_type = 'CURRICULUM_NODE' LIMIT 1)
+				WHERE entity_type = 'CURRICULUM_NODE'
+				""");
+		var identities = activeIdentities(hod);
+		assertThrows(PackageFormatException.class, () -> installer.install(replacement));
+		assertEquals(identities, activeIdentities(hod));
+		assertArrayEquals(baseline, sessions.readBaseline(fixture.assignmentId()).records());
+		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.REMOVED,
+				new SqliteContributorAssignmentVisibilityRepository(hod).find(fixture.assignmentId()).orElseThrow());
+		assertEquals(0, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations"));
+		assertEquals(1, sessions.findAll().size());
+	}
+
+	@Test
+	void importedHodReturnsCapturedWorkThenRefreshesAndInstallsAnotherAssignment() throws Exception {
+		Fixture original = fixture(true);
+		var masterLayout = new ManagedDataLayout(directory.resolve("coordinator"));
+		ApplicationConfig hodConfig = ApplicationConfig.fromDataRoot(directory.resolve("hod"));
+		Files.createDirectories(hodConfig.dataRoot());
+		SqliteDatabase hod = new SqliteDatabase(hodConfig.databasePath());
+		hod.initialiseSchema();
+		var hodLayout = new ManagedDataLayout(hodConfig.dataRoot());
+		var intake = new SubjectSnapshotIntakePreview(hod);
+		var imports = new SubjectImportCoordinator(hodConfig);
+		Path initial = directory.resolve("hod-initial.examwork");
+		new SubjectSnapshotExporter(original.master(), masterLayout).export(1L, initial);
+		assertTrue(imports.executeNewSubject(intake.inspect(initial), initial).applied());
+		var questions = new SqliteQuestionRepository(hod);
+		Question baseline = questions.findAll().getFirst();
+		Subject subject = baseline.getExam().getSubject();
+		var scope = new ContributorCorpusScopeResolver(hod);
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
+		assertTrue(scope.resolve(subject).includes(baseline));
+		Path sourcePdf = hodLayout.resolve("subjects/Biology/exams/questions.pdf");
+		byte[] originalPdf = Files.readAllBytes(sourcePdf);
+		var canonicalIdentities = activeIdentities(hod);
+		UUID issuedSubject = new SqlitePortableIdentityRepository(original.master())
+				.requireByLocalId(EntityType.SUBJECT, 1L).portableId();
+		assertNotEquals(issuedSubject, canonicalIdentities.get(EntityType.SUBJECT).get(subject.getId()).portableId());
+		var installer = new WorkAssignmentInstallationCoordinator(hodConfig);
+		try {
+			installer.install(directory.resolve("issued.examwork"));
+		} finally {
+
+			// Installation, including failure rollback, must preserve the imported graph.
+			assertEquals(1, count(hod, "SELECT COUNT(*) FROM subjects"));
+			assertEquals(List.of(baseline.getId()), questions.findAll().stream().map(Question::getId).toList());
+			assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
+			assertEquals(canonicalIdentities, activeIdentities(hod));
+		}
+		assertEquals(ContributorCorpusScope.Context.CONTRIBUTOR, scope.resolve(subject).context());
+		assertThrows(IllegalStateException.class, () -> scope.requireOutput(subject));
+		assertFalse(scope.resolve(subject).permitsContributionIncorporation());
+		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
+		byte[] issuedBaseline = readEntry(directory.resolve("issued.examwork"), "baseline/initial-records.jsonl");
+		assertArrayEquals(issuedBaseline, sessions.readBaseline(original.assignmentId()).records());
+		assertArrayEquals(readEntry(directory.resolve("issued.examwork"), ExamWorkAssetIndex.INDEX_PATH),
+				sessions.readBaseline(original.assignmentId()).assets());
+		requireExactInstalledBaseline(hod, original.assignmentId(), "hod-installed-baseline.db");
+		var guard = new SqliteContributorBaselineWriteGuard();
+		try (Connection connection = hod.openConnection()) {
+			assertThrows(IllegalStateException.class,
+					() -> guard.requireMutable(connection, EntityType.QUESTION, baseline.getId()));
+			assertThrows(IllegalStateException.class,
+					() -> guard.requireMutable(connection, EntityType.ANSWER, baseline.getAnswer().getId()));
+		}
+
+		// Capture through the real writers, not synthetic import/authority ledger rows.
+		Question captured = new SqliteQuestionWriter(hod).insertQuestionWithContent(baseline.getBooklet(), "2",
+				"HoD captured question", 2, baseline.getContentParts(), baseline.getClassification(), false, null, null,
+				baseline.getResponseType());
+		Answer answer = new SqliteAnswerWriter(hod, new SqliteExamWriter(hod)).insertAnswer(captured,
+				"HoD captured answer", List.of());
+		try (Connection connection = hod.openConnection()) {
+			assertDoesNotThrow(() -> guard.requireMutable(connection, EntityType.QUESTION, captured.getId()));
+			assertDoesNotThrow(() -> guard.requireMutable(connection, EntityType.ANSWER, answer.getId()));
+		}
+		Path contribution = directory.resolve("hod-captured-return.examwork");
+		assertArrayEquals(issuedBaseline, sessions.readBaseline(original.assignmentId()).records());
+		new ContributionExporter(hod, hodLayout).export(original.assignmentId(), contribution);
+		assertArrayEquals(issuedBaseline, readEntry(contribution, "baseline/initial-records.jsonl"));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).active().isEmpty());
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
+		assertEquals(List.of(baseline.getId()), questions.findAll().stream().map(Question::getId).toList());
+		assertEquals("Biology answer", questions.findAll().getFirst().getAnswer().getAnswerText());
+		assertTrue(scope.resolve(subject).includes(questions.findAll().getFirst()));
+		assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
+		assertEquals(canonicalIdentities, activeIdentities(hod));
+		assertHodOutput(hod, hodLayout, subject, "hod-returned", 1);
+		mergeRefreshContribution(original.master(), masterLayout, contribution);
+		Path refreshed = directory.resolve("hod-authoritative-refresh.examwork");
+		new SubjectSnapshotExporter(original.master(), masterLayout).export(1L, refreshed);
+		var plan = intake.previewRefresh(refreshed, hodLayout);
+		assertTrue(imports.executeRefresh(plan.approve("Accept incorporated HoD work"), refreshed).applied());
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
+		assertEquals(2, questions.findAll().size());
+		assertEquals("HoD captured question", questionTextForCode(hod, "2"));
+		assertTrue(questions.findAll().stream().allMatch(scope.resolve(subject)::includes));
+		assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
+		for (var type : canonicalIdentities.entrySet()) {
+			for (var identity : type.getValue().entrySet()) {
+				assertEquals(identity.getValue(), activeIdentities(hod).get(type.getKey()).get(identity.getKey()));
+			}
+		}
+		assertHodOutput(hod, hodLayout, subject, "hod-refreshed", 2);
+		var issued = new WorkAssignmentLedger(original.master()).find(original.assignmentId()).orElseThrow();
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		UUID nextId = UUID.randomUUID();
+		Path next = directory.resolve("hod-next-assignment.examwork");
+		new WorkAssignmentIssuanceService(original.master(), masterLayout).issue(new WorkAssignmentExporter.Request(
+				exam, nextId, issued.contributorId(), issued.contributorName(), false, next));
+		installer.install(next);
+		assertEquals(nextId, scope.resolve(subject).assignmentId());
+		requireExactInstalledBaseline(hod, nextId, "hod-next-baseline.db");
+		hod.verifySchema();
+		hod.verifyIntegrity();
+	}
+
+	@Test
+	void incorporationRejectsHodAuthorityAtIntakeReviewApprovalAndApplication() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Permission test", "permission-return.examwork");
+		var intake = new MasterContributionIntake(fixture.master());
+		UUID packageId = intake.receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		markImportedForPermissionTest(fixture.master(), 1);
+		assertThrows(SQLException.class, () -> intake.receive(archive));
+		assertThrows(SQLException.class, () -> new MasterContributionReviewPlanner(fixture.master()).plan(packageId));
+		assertThrows(SQLException.class,
+				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
+		var coordinator = new MasterContributionApplicationCoordinator(fixture.master());
+		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId()));
+		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId(), archive,
+				new ManagedDataLayout(directory.resolve("coordinator"))));
+		assertTrue(coordinator.find(review.reviewId()).isEmpty());
+		assertEquals("Biology question", masterQuestionText(fixture.master()));
+		assertEquals(WorkAssignmentLedger.State.ACTIVE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+	}
+
+	@Test
+	void incorporationRollsBackWhenWorkspaceChangesBeforeCommit() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Must roll back", "stale-workspace.examwork");
+		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		var checks = new AtomicInteger();
+		var coordinator = new MasterContributionApplicationCoordinator(fixture.master(), () -> {
+			if (checks.incrementAndGet() == 2) {
+				throw new IllegalStateException("Workspace changed before commit");
+			}
+		});
+		assertThrows(IllegalStateException.class, () -> coordinator.execute(review.reviewId()));
+		assertEquals(2, checks.get());
+		assertTrue(coordinator.find(review.reviewId()).isEmpty());
+		assertEquals(WorkAssignmentLedger.State.ACTIVE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+		assertFalse(
+				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId()).duplicate());
 	}
 
 	@Test
@@ -1939,26 +2422,26 @@ class ContributionArchiveInspectorTest {
 		WorkAssignmentLedger assignments = new WorkAssignmentLedger(fixture.master());
 		assignments.closeWithoutReturn(fixture.assignmentId(),
 				"Coordinator cancelled assignment before receiving work");
+
+		// Reconstruct evidence that could have been retained by an earlier
+		// application release. Current intake must not create this evidence.
+		UUID packageId = recordHistoricalHeldReturn(fixture.master(), archive);
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		var received = intake.receive(archive);
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.received().status());
-		UUID packageId = received.received().packageId();
+		var received = intake.find(packageId).orElseThrow();
+		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.status());
+		assertThrows(PackageFormatException.class, () -> intake.receive(archive));
 		ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
 		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
 		MasterContributionDecisionLedger decisions = new MasterContributionDecisionLedger(fixture.master());
-
-		// The simplified merge workflow must not approve a late
-		// return from an already cancelled assignment.
 		assertThrows(PackageFormatException.class, () -> decisions.recordMerge(packageId));
-
-		// Cancelled assignments cannot be reopened by choosing QUEUE_APPLY.
 		assertThrows(IllegalArgumentException.class,
 				() -> decisions.record(packageId, Map.of(key, MasterContributionDecisionLedger.Choice.QUEUE_APPLY),
 						"Invalid attempt to apply cancelled assignment"));
 
-		// HOLD records the evidence without authorising changes.
+		// Historical HOLD decisions remain supported, but cannot authorise
+		// authoritative corpus changes.
 		var held = decisions.record(packageId, Map.of(key, MasterContributionDecisionLedger.Choice.HOLD),
-				"Preserve late contribution as rejected lineage");
+				"Preserve historical rejected lineage");
 		assertEquals(MasterContributionDecisionLedger.Choice.HOLD, held.decisions().getFirst().choice());
 		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
 				held.decisions().getFirst().preliminaryStatus());
@@ -2243,31 +2726,77 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void masterIntakeKeepsCancelledReturnHeldAcrossReplays() throws Exception {
+	void masterIntakeRejectsCancelledReturnWithoutRecordingEvidence() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Contributor return after cancellation", "late-first-return.examwork");
 		new WorkAssignmentLedger(fixture.master()).closeWithoutReturn(fixture.assignmentId(),
 				"Assignment cancelled before package arrival");
+		var inspected = new ContributionArchiveInspector(fixture.master()).inspect(archive);
+		UUID packageId = inspected.manifest().packageId();
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		var first = intake.receive(archive);
-		assertFalse(first.duplicate());
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, first.received().status());
-		var replay = intake.receive(archive);
-		assertTrue(replay.duplicate());
-		assertEquals(first.received(), replay.received());
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE,
-				intake.find(first.received().packageId()).orElseThrow().status());
-		MasterContributionReviewPlanner planner = new MasterContributionReviewPlanner(fixture.master());
-		var review = planner.plan(first.received().packageId());
-		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
-				review.assessments().getFirst().status());
 
-		// Historical assessment remains available, but a late return
-		// for a cancelled assignment must not open actionable review.
-		assertTrue(planner.planPending(first.received().packageId()).isEmpty());
+		// Neither the original late return nor repeated delivery may
+		// create intake evidence.
+		for (int attempt = 0; attempt < 2; attempt++) {
+			assertThrows(PackageFormatException.class, () -> intake.receive(archive));
+			assertTrue(intake.find(packageId).isEmpty());
+			assertTrue(intake.proposedChanges(packageId).isEmpty());
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+		}
+		assertEquals(WorkAssignmentLedger.State.CANCELLED,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		assertNull(questionTextForCode(fixture.master(), "2"));
 		fixture.master().verifySchema();
+		fixture.master().verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void masterIntakeRejectsCompetingAndSubsequentReturns(boolean subsequentReturn) throws Exception {
+		Fixture fixture = fixture();
+		Path original = publish(fixture, "Legitimate final contributor submission", "legitimate-return.examwork");
+		Path competing = reidentifyContribution(original, subsequentReturn);
+
+		// Establish that the competing archive is structurally valid.
+		// It must be rejected because of assignment lifecycle and lineage,
+		// not because of malformed archive contents.
+		var inspected = new ContributionArchiveInspector(fixture.master()).inspect(competing);
+		UUID competingId = inspected.manifest().packageId();
+		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
+		if (subsequentReturn) {
+
+			// A subsequent return cannot arrive before the final first return.
+			assertThrows(PackageFormatException.class, () -> intake.receive(competing));
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+		}
+		var first = intake.receive(original);
+		UUID originalId = first.received().packageId();
+		assertNotEquals(originalId, competingId);
+		int proposals = count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals");
+		assertThrows(PackageFormatException.class, () -> intake.receive(competing));
+		assertTrue(intake.find(competingId).isEmpty());
+		assertEquals(first.received(), intake.find(originalId).orElseThrow());
+		assertEquals(1, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+		assertEquals(proposals, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+
+		// Refusing the competing return must not poison the legitimate
+		// first return or prevent its review and application.
+		assertTrue(new MasterContributionReviewPlanner(fixture.master()).planPending(originalId).isPresent());
+		var retry = intake.receive(original);
+		assertTrue(retry.duplicate());
+		assertEquals(first.received(), retry.received());
+		ExchangeRecord proposal = intake.proposedChanges(originalId).getFirst();
+		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
+		var review = new MasterContributionDecisionLedger(fixture.master()).record(originalId,
+				Map.of(key, MasterContributionDecisionLedger.Choice.QUEUE_APPLY), "Accept legitimate final return");
+		var applied = new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
+		assertFalse(applied.duplicate());
+		assertEquals("Legitimate final contributor submission", questionTextForCode(fixture.master(), "2"));
+		assertEquals(WorkAssignmentLedger.State.COMPLETE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
 		fixture.master().verifyIntegrity();
 	}
 
@@ -2291,6 +2820,31 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
+	void masterIntakeRejectsWrongTypeAndForeignReturnsWithoutMutation() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Valid contributor submission", "foreign-return.examwork");
+		MasterContributionIntake masterIntake = new MasterContributionIntake(fixture.master());
+
+		// An issued Work Assignment is a valid archive, but is not
+		// a Contribution and must not enter the intake workflow.
+		assertThrows(PackageFormatException.class, () -> masterIntake.receive(directory.resolve("issued.examwork")));
+		SqliteDatabase empty = new SqliteDatabase(directory.resolve("foreign-master.db"));
+		empty.initialiseSchema();
+		assertThrows(PackageFormatException.class, () -> new MasterContributionIntake(empty).receive(archive));
+		assertThrows(PackageFormatException.class,
+				() -> new MasterContributionIntake(fixture.contributor()).receive(archive));
+		for (SqliteDatabase database : List.of(fixture.master(), fixture.contributor(), empty)) {
+			assertEquals(0, count(database, "SELECT COUNT(*) FROM contribution_intake_packages"));
+			assertEquals(0, count(database, "SELECT COUNT(*) FROM contribution_intake_proposals"));
+			database.verifyIntegrity();
+		}
+		assertEquals(WorkAssignmentLedger.State.ACTIVE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+		assertEquals("Biology question", masterQuestionText(fixture.master()));
+		assertNull(questionTextForCode(fixture.master(), "2"));
+	}
+
+	@Test
 	void masterPendingReviewCanResumeAfterCancellationUntilApplication() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Contributor work awaiting reconciliation", "pending-review.examwork");
@@ -2304,24 +2858,18 @@ class ContributionArchiveInspectorTest {
 		assertEquals(MasterContributionReviewPlanner.ReviewStatus.READY_NEW,
 				firstPlan.assessments().getFirst().status());
 
-		// Simulate cancelling the first review without recording
-		// decisions or applying the proposed records.
+		// Simulate cancellation of review rather than cancellation of
+		// the underlying assignment.
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		assertNull(questionTextForCode(fixture.master(), "2"));
 		assertEquals(WorkAssignmentLedger.State.ACTIVE,
 				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
-
-		// Reimport the identical archive. Receipt duplication must
-		// not prevent the pending contribution from being reviewed.
 		var secondReceipt = intake.receive(archive);
 		assertTrue(secondReceipt.duplicate());
 		assertEquals(firstReceipt.received(), secondReceipt.received());
 		var secondPlan = planner.planPending(packageId).orElseThrow();
 		assertEquals(firstPlan.assessments(), secondPlan.assessments());
 		assertNull(questionTextForCode(fixture.master(), "2"));
-
-		// Reopen the database through new service instances,
-		// representing a later application session after cancellation.
 		ApplicationConfig config = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
 		SqliteDatabase reopened = new SqliteDatabase(config.databasePath());
 		MasterContributionIntake reopenedIntake = new MasterContributionIntake(reopened);
@@ -2332,8 +2880,6 @@ class ContributionArchiveInspectorTest {
 		var thirdPlan = reopenedPlanner.planPending(packageId).orElseThrow();
 		assertEquals(firstPlan.assessments(), thirdPlan.assessments());
 		assertNull(questionTextForCode(reopened, "2"));
-
-		// Apply the contribution exactly once.
 		ExchangeRecord proposal = reopenedIntake.proposedChanges(packageId).getFirst();
 		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
 		var review = new MasterContributionDecisionLedger(reopened).record(packageId,
@@ -2347,12 +2893,13 @@ class ContributionArchiveInspectorTest {
 		assertEquals(WorkAssignmentLedger.State.COMPLETE,
 				new WorkAssignmentLedger(reopened).find(fixture.assignmentId()).orElseThrow().state());
 
-		// Once application and closure have committed, an identical
-		// archive must no longer reopen the review.
-		var completedReplay = reopenedIntake.receive(archive);
-		assertTrue(completedReplay.duplicate());
-		assertEquals(firstReceipt.received(), completedReplay.received());
+		// The same archive was retryable while review remained pending.
+		// Completion removes intake eligibility permanently.
+		assertThrows(PackageFormatException.class, () -> reopenedIntake.receive(archive));
+		assertEquals(firstReceipt.received(), reopenedIntake.find(packageId).orElseThrow());
 		assertTrue(reopenedPlanner.planPending(packageId).isEmpty());
+		assertEquals(1, count(reopened, "SELECT COUNT(*) FROM contribution_intake_packages"));
+		assertEquals(1, count(reopened, "SELECT COUNT(*) FROM contribution_intake_proposals"));
 		assertEquals("Contributor work awaiting reconciliation", questionTextForCode(reopened, "2"));
 		reopened.verifySchema();
 		reopened.verifyIntegrity();
@@ -2484,26 +3031,30 @@ class ContributionArchiveInspectorTest {
 	@Test
 	void masterReviewKeepsCancelledAssignmentReturnHeld() throws Exception {
 		Fixture fixture = fixture();
-		Path archive = publish(fixture, "Late contributor Question", "review-late-return.examwork");
+		Path archive = publish(fixture, "Historical late contributor Question", "review-late-return.examwork");
 		new WorkAssignmentLedger(fixture.master()).closeWithoutReturn(fixture.assignmentId(),
 				"Cancelled before contribution was received");
+		UUID packageId = recordHistoricalHeldReturn(fixture.master(), archive);
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		var received = intake.receive(archive);
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.received().status());
+		var received = intake.find(packageId).orElseThrow();
+		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.status());
 		MasterContributionReviewPlanner planner = new MasterContributionReviewPlanner(fixture.master());
-		var firstReview = planner.plan(received.received().packageId());
+		var firstReview = planner.plan(packageId);
 		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
 				firstReview.assessments().getFirst().status());
+		assertTrue(planner.planPending(packageId).isEmpty());
 
-		// Repeated inspection must not promote a cancelled return.
-		var repeated = intake.receive(archive);
-		assertTrue(repeated.duplicate());
-		var secondReview = planner.plan(received.received().packageId());
-		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
-				secondReview.assessments().getFirst().status());
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE,
-				intake.find(received.received().packageId()).orElseThrow().status());
+		// Historical evidence remains readable, but redelivery must not
+		// promote the cancelled return into an actionable submission.
+		assertThrows(PackageFormatException.class, () -> intake.receive(archive));
+		var secondReview = planner.plan(packageId);
+		assertEquals(firstReview.assessments(), secondReview.assessments());
+		assertEquals(received, intake.find(packageId).orElseThrow());
+		assertTrue(planner.planPending(packageId).isEmpty());
+		assertEquals(1, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
+		assertNull(questionTextForCode(fixture.master(), "2"));
+		fixture.master().verifyIntegrity();
 	}
 
 	@Test
@@ -2822,6 +3373,129 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
+	void missingOrRelocatedUncertainArchiveRemainsFailClosed() throws Exception {
+		Fixture fixture = fixture();
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
+				"relocated-recovery.examwork");
+		Path relocated = directory.resolve("user-relocated-contribution.examwork");
+		Files.copy(pending.staging(), pending.destination());
+		Files.move(pending.destination(), relocated);
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
+			ApplicationConfig config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
+			IOException failure = assertThrows(IOException.class,
+					() -> ManagedAssetPublicationRecovery.recoverPending(config, lock));
+			assertTrue(failure.getMessage().contains("remains unresolved"), failure.getMessage());
+		}
+		assertTrue(pending.journal().find(fixture.assignmentId()).isPresent());
+		assertTrue(Files.exists(relocated));
+		assertTrue(Files.exists(pending.staging()));
+		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED,
+				new SqliteContributorAssignmentVisibilityRepository(fixture.contributor()).find(fixture.assignmentId())
+						.orElseThrow());
+		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().isEmpty());
+		assertTrue(
+				new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId()).isEmpty());
+		assertEquals("Uncertain publication work", questionTextForCode(fixture.contributor(), "2"));
+	}
+
+	@Test
+	void modifiedDestinationRemainsFailClosedAndIsNeverOverwrittenOrDeleted() throws Exception {
+		Fixture fixture = fixture();
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
+				"modified-recovery.examwork");
+		byte[] unrelated = "unrelated existing archive".getBytes(StandardCharsets.UTF_8);
+		Files.write(pending.destination(), unrelated);
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
+			IOException failure = assertThrows(IOException.class, () -> pending.journal().recoverPending(lock));
+			assertTrue(failure.getMessage().contains("remains unresolved"), failure.getMessage());
+		}
+		assertArrayEquals(unrelated, Files.readAllBytes(pending.destination()));
+		assertTrue(pending.journal().find(fixture.assignmentId()).isPresent());
+		assertTrue(Files.exists(pending.staging()));
+		assertTrue(
+				new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId()).isEmpty());
+		assertEquals("Uncertain publication work", questionTextForCode(fixture.contributor(), "2"));
+	}
+
+	@Test
+	void newAssignmentsOmitReconciliationEvidenceAndPreserveCanonicalBaseline() throws Exception {
+		Fixture fixture = fixture();
+		var inspector = new WorkAssignmentPackageInspector();
+		var initial = inspector.inspect(directory.resolve("issued.examwork"), ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertFalse(initial.context().values().has("reconciliation_evidence"));
+		assertEquals(initial.baseline(), initial.records());
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var assignment = ledger.find(fixture.assignmentId()).orElseThrow();
+		addNewContributorQuestionAndAnswer(fixture);
+		Path contribution = directory.resolve("evidence-contribution.examwork");
+		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
+				.export(fixture.assignmentId(), contribution);
+		var intake = new MasterContributionIntake(fixture.master());
+		UUID packageId = intake.receive(contribution).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(), contribution,
+				new ManagedDataLayout(directory.resolve("coordinator")));
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		UUID newAssignmentId = UUID.randomUUID();
+		Path newAssignment = directory.resolve("assignment-without-evidence.examwork");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, newAssignmentId, assignment.contributorId(),
+						assignment.contributorName(), false, newAssignment));
+		var inspection = inspector.inspect(newAssignment, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertFalse(inspection.context().values().has("reconciliation_evidence"));
+		assertEquals(inspection.baseline(), inspection.records());
+		assertTrue(inspection.records().stream()
+				.noneMatch(record -> record.recordType().equals("ASSIGNMENT_RECONCILIATION_EVIDENCE")));
+		assertArrayEquals(ledger.readBaseline(newAssignmentId).records(),
+				readEntry(newAssignment, "baseline/initial-records.jsonl"));
+		assertArrayEquals(readEntry(newAssignment, "records/subject-graph.jsonl"),
+				readEntry(newAssignment, "baseline/initial-records.jsonl"));
+		assertEquals(2, inspection.records().stream().filter(record -> record.recordType().equals("QUESTION")).count());
+		assertEquals(2, inspection.records().stream().filter(record -> record.recordType().equals("ANSWER")).count());
+
+		// Accepted identities and revisions remain authoritative baseline records.
+		// Removing their historical context copy must not remove coordinator mappings.
+		try (Connection connection = fixture.master().openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						SELECT mapping.record_type, mapping.record_id, mapping.canonical_record_id,
+						       outcome.resulting_revision_id
+						FROM contribution_application_entity_mappings mapping
+						JOIN contribution_application_results outcome
+						  ON outcome.review_id = mapping.review_id
+						 AND outcome.record_type = mapping.record_type
+						 AND outcome.record_id = mapping.record_id
+						WHERE mapping.review_id = ?
+						""")) {
+			statement.setString(1, review.reviewId().toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				int mappings = 0;
+				while (rows.next()) {
+					String type = rows.getString("record_type");
+					UUID canonicalId = UUID.fromString(rows.getString("canonical_record_id"));
+					UUID revisionId = UUID.fromString(rows.getString("resulting_revision_id"));
+					assertNotEquals(rows.getString("record_id"), canonicalId.toString());
+					assertTrue(inspection.baseline().stream().anyMatch(record -> record.recordType().equals(type)
+							&& record.recordId().equals(canonicalId) && record.revisionId().equals(revisionId)));
+					mappings++;
+				}
+				assertEquals(2, mappings);
+			}
+		}
+		var installed = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(newAssignment);
+		assertEquals(newAssignmentId, installed.assignmentId());
+		requireExactInstalledBaseline(fixture.contributor(), newAssignmentId, "without-evidence-baseline.db");
+		assertEquals("New contributor question", questionTextForCode(fixture.contributor(), "2"));
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		assertEquals(1, count(fixture.contributor(), "SELECT COUNT(*) FROM contributor_return_packages"));
+		fixture.master().verifySchema();
+		fixture.master().verifyIntegrity();
+		fixture.contributor().verifyIntegrity();
+	}
+
+	@Test
 	void ordinaryMasterCaptureWritesAreBlockedWhileAssigned() throws Exception {
 		Fixture fixture = fixture();
 		SQLException questionFailure = assertThrows(SQLException.class, () -> execute(fixture.master(), """
@@ -2892,6 +3566,124 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
+	void outstandingCoordinatorAssignmentsChangeAfterCancellationAndReissue() throws Exception {
+		Fixture fixture = fixture();
+		var resolver = new ContributorCorpusScopeResolver(fixture.master());
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		assertTrue(resolver.hasOutstandingCoordinatorAssignments());
+		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
+		ledger.closeWithoutReturn(fixture.assignmentId(), "Cancel assignment before receiving contributor work");
+		assertEquals(WorkAssignmentLedger.State.CANCELLED, ledger.find(fixture.assignmentId()).orElseThrow().state());
+		assertFalse(resolver.hasOutstandingCoordinatorAssignments());
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		var replacement = new WorkAssignmentIssuanceService(fixture.master(),
+				new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), issued.contributorId(),
+						issued.contributorName(), false, directory.resolve("replacement-assignment.examwork")));
+		assertEquals(WorkAssignmentLedger.State.ACTIVE, replacement.state());
+		assertTrue(resolver.hasOutstandingCoordinatorAssignments());
+		fixture.master().verifyIntegrity();
+	}
+
+	@Test
+	void outstandingCoordinatorAssignmentsExcludeEmptyAndContributorInstallations() throws Exception {
+		SqliteDatabase empty = new SqliteDatabase(directory.resolve("empty.db"));
+		empty.initialiseSchema();
+		assertFalse(new ContributorCorpusScopeResolver(empty).hasOutstandingCoordinatorAssignments());
+		Fixture fixture = fixture();
+		assertTrue(new ContributorCorpusScopeResolver(fixture.master()).hasOutstandingCoordinatorAssignments());
+		var contributorResolver = new ContributorCorpusScopeResolver(fixture.contributor());
+		assertFalse(contributorResolver.hasOutstandingCoordinatorAssignments());
+
+		// Leaving contributor context must not convert an installed
+		// assignment into a locally issued Coordinator assignment.
+		new SqliteContributorAssignmentSessionRepository(fixture.contributor()).clearActive();
+		assertFalse(contributorResolver.hasOutstandingCoordinatorAssignments());
+	}
+
+	@Test
+	void outstandingCoordinatorAssignmentsPreservePendingReviewUntilMerge() throws Exception {
+		Fixture fixture = fixture();
+		var resolver = new ContributorCorpusScopeResolver(fixture.master());
+		assertTrue(resolver.hasOutstandingCoordinatorAssignments());
+		Path archive = publish(fixture, "Contributor work awaiting merge", "outstanding-return.examwork");
+		var intake = new MasterContributionIntake(fixture.master());
+		var first = intake.receive(archive);
+		UUID packageId = first.received().packageId();
+		assertFalse(first.duplicate());
+		assertTrue(resolver.hasOutstandingCoordinatorAssignments());
+		var planner = new MasterContributionReviewPlanner(fixture.master());
+		assertTrue(planner.planPending(packageId).isPresent());
+
+		// Reopening a pending review must not create a second return
+		// or make its still-active assignment ineligible.
+		var replay = intake.receive(archive);
+		assertTrue(replay.duplicate());
+		assertEquals(first.received(), replay.received());
+		assertTrue(resolver.hasOutstandingCoordinatorAssignments());
+		assertTrue(planner.planPending(packageId).isPresent());
+		ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
+		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
+		var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
+				Map.of(key, MasterContributionDecisionLedger.Choice.QUEUE_APPLY),
+				"Accept outstanding contributor work");
+		var result = new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
+		assertFalse(result.duplicate());
+		assertEquals(WorkAssignmentLedger.State.COMPLETE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+		assertFalse(resolver.hasOutstandingCoordinatorAssignments());
+		assertTrue(planner.planPending(packageId).isEmpty());
+		assertEquals("Contributor work awaiting merge", questionTextForCode(fixture.master(), "2"));
+
+		// Eligibility must also remain false after reopening the database.
+		ApplicationConfig config = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
+		var reopened = new ContributorCorpusScopeResolver(new SqliteDatabase(config.databasePath()));
+		assertFalse(reopened.hasOutstandingCoordinatorAssignments());
+		fixture.master().verifyIntegrity();
+	}
+
+	@Test
+	void outstandingCoordinatorAssignmentsRequireOrdinaryLocalAuthority() throws Exception {
+		Fixture fixture = importedHodFixture();
+		var coordinatorResolver = new ContributorCorpusScopeResolver(fixture.master());
+		var hodResolver = new ContributorCorpusScopeResolver(fixture.contributor());
+		assertTrue(coordinatorResolver.hasOutstandingCoordinatorAssignments());
+		assertFalse(hodResolver.hasOutstandingCoordinatorAssignments());
+		ApplicationConfig masterConfig = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
+		new WorkAssignmentInstallationCoordinator(masterConfig).install(
+				WorkAssignmentArchiveFixture.write(directory.resolve("unrelated-assignment.examwork"), "Physics"));
+
+		// Selecting a contributor assignment temporarily prohibits
+		// Coordinator incorporation, even when an issued assignment exists.
+		assertFalse(coordinatorResolver.hasOutstandingCoordinatorAssignments());
+		new SqliteContributorAssignmentSessionRepository(fixture.master()).clearActive();
+		assertTrue(coordinatorResolver.hasOutstandingCoordinatorAssignments());
+
+		// A ledger row alone must not override persisted imported authority.
+		markImportedForPermissionTest(fixture.master(), 1);
+		assertFalse(coordinatorResolver.hasOutstandingCoordinatorAssignments());
+	}
+
+	@Test
+	void publishedJournalStateCompletesDetachedTerminalEvidence() throws Exception {
+		Fixture fixture = fixture();
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHED,
+				"published-state-recovery.examwork");
+		Files.copy(pending.staging(), pending.destination());
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
+			ManagedAssetPublicationRecovery.recoverPending(ApplicationConfig.fromDataRoot(fixture.contributorRoot()),
+					lock);
+		}
+		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
+		assertFalse(Files.exists(pending.staging()));
+		assertEquals(pending.manifest().packageId(), new SqliteContributionReturnLedger(fixture.contributor())
+				.findLatest(fixture.assignmentId()).orElseThrow().packageId());
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
+	}
+
+	@Test
 	void publishesOneFinalContributionWithoutCoordinatorAcknowledgement() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Final contributor Question", "single-final-return.examwork");
@@ -2916,88 +3708,6 @@ class ContributionArchiveInspectorTest {
 				.orElseThrow().returnNumber());
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		fixture.master().verifySchema();
-		fixture.master().verifyIntegrity();
-	}
-
-	@ParameterizedTest
-	@ValueSource(strings = { "foreign-contributor", "foreign-master", "duplicate", "invalid-digest", "invalid-identity",
-			"invalid-uuid", "not-array", "unsupported-type" })
-	void historicalReconciliationEvidenceRejectsMalformedPackages(String defect) throws Exception {
-		Fixture fixture = fixture();
-		Path historical = historicalAssignmentWithReconciliationEvidence(fixture);
-		var inspector = new WorkAssignmentPackageInspector();
-		var inspection = inspector.inspect(historical, ApplicationVersion.current(),
-				SqliteDatabase.latestSchemaVersion());
-		ExchangeRecord context = inspection.context();
-		ObjectNode values = (ObjectNode) context.values();
-		ArrayNode evidence = (ArrayNode) values.path("reconciliation_evidence");
-		ObjectNode entry = (ObjectNode) evidence.get(0);
-		ObjectNode mapping = (ObjectNode) entry.path("mapping");
-		switch (defect) {
-		case "foreign-contributor" -> mapping.put("contributor_id", UUID.randomUUID().toString());
-		case "foreign-master" -> mapping.put("master_installation_id", UUID.randomUUID().toString());
-		case "duplicate" -> evidence.add(entry.deepCopy());
-		case "invalid-digest" -> mapping.put("archive_sha256", "invalid");
-		case "invalid-identity" -> entry.put("evidence_id", UUID.randomUUID().toString());
-		case "invalid-uuid" -> mapping.put("return_package_id", "invalid");
-		case "not-array" -> values.put("reconciliation_evidence", "invalid");
-		case "unsupported-type" -> mapping.put("record_type", "EXAM");
-		default -> throw new IllegalArgumentException(defect);
-		}
-		Path malformed = repackage(historical, "records/assignment-context.jsonl",
-				encode(List.of(withValues(context, values))));
-
-		// Recomputed checksums make these semantic-validation failures, not ZIP
-		// integrity failures. Both public entry points must reject the context.
-		assertArchiveWellFormed(malformed, fixture.contributor());
-		assertThrows(PackageFormatException.class,
-				() -> inspector.inspect(malformed, ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion()));
-		assertThrows(PackageFormatException.class, () -> new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(malformed));
-		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor())
-				.find(inspection.manifest().assignmentId()).isEmpty());
-		assertEquals(0, count(fixture.contributor(), "SELECT COUNT(*) FROM questions"));
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		assertEquals(1, count(fixture.contributor(), "SELECT COUNT(*) FROM contributor_return_packages"));
-		fixture.master().verifyIntegrity();
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@ParameterizedTest
-	@ValueSource(booleans = { false, true })
-	void historicalAssignmentReconciliationEvidenceRemainsInspectableAndInstallable(boolean freshContributor)
-			throws Exception {
-		Fixture fixture = fixture();
-		Path historical = historicalAssignmentWithReconciliationEvidence(fixture);
-		var inspection = new WorkAssignmentPackageInspector().inspect(historical, ApplicationVersion.current(),
-				SqliteDatabase.latestSchemaVersion());
-		assertEquals(1, inspection.context().values().path("reconciliation_evidence").size());
-		assertEquals(inspection.baseline(), inspection.records());
-		assertArrayEquals(
-				new WorkAssignmentLedger(fixture.master()).readBaseline(inspection.manifest().assignmentId()).records(),
-				readEntry(historical, "baseline/initial-records.jsonl"));
-		Path dataRoot = freshContributor ? directory.resolve("fresh-historical-contributor")
-				: fixture.contributorRoot();
-		ApplicationConfig config = ApplicationConfig.fromDataRoot(dataRoot);
-		Files.createDirectories(dataRoot);
-		SqliteDatabase database = new SqliteDatabase(config.databasePath());
-		database.initialiseSchema();
-		var installer = new WorkAssignmentInstallationCoordinator(config);
-		var installed = installer.install(historical);
-		assertEquals(inspection.manifest().assignmentId(), installed.assignmentId());
-		assertFalse(installed.replay());
-		requireExactInstalledBaseline(database, installed.assignmentId(), "historical-installed-baseline.db");
-		assertEquals("Biology question", questionTextForCode(database, "1"));
-		assertEquals("New contributor question", questionTextForCode(database, "2"));
-		assertTrue(installer.install(historical).replay());
-
-		// Legacy mappings are accepted as historical metadata, even when this
-		// installation has no local return to reconcile.
-		assertEquals(freshContributor ? 0 : 1, count(database, "SELECT COUNT(*) FROM contributor_return_packages"));
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		database.verifySchema();
-		database.verifyIntegrity();
 		fixture.master().verifyIntegrity();
 	}
 
@@ -3131,6 +3841,62 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
+	void replacementAfterRejectedContributionInstallsCoordinatorBaseline() throws Exception {
+		Fixture fixture = fixture();
+		var original = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
+		Path contribution = publish(fixture, "Rejected contributor-only question",
+				"rejected-replacement-source.examwork");
+		var intake = new MasterContributionIntake(fixture.master());
+		UUID packageId = intake.receive(contribution).received().packageId();
+		ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
+		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
+		var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
+				Map.of(key, MasterContributionDecisionLedger.Choice.REJECT), "Reject contributor-only Question");
+		new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
+		UUID replacementId = UUID.randomUUID();
+		Path replacement = directory.resolve("replacement-after-rejection.examwork");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, replacementId, original.contributorId(),
+						original.contributorName(), false, replacement));
+		var installed = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(replacement);
+		assertEquals(replacementId, installed.assignmentId());
+		assertEquals("Biology question", questionTextForCode(fixture.contributor(), "1"));
+		assertNull(questionTextForCode(fixture.contributor(), "2"));
+		requireExactInstalledBaseline(fixture.contributor(), replacementId, "rejected-return-replacement.db");
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
+		fixture.master().verifyIntegrity();
+	}
+
+	@Test
+	void replacementAfterUnreceivedContributionInstallsCoordinatorBaseline() throws Exception {
+		Fixture fixture = fixture();
+		var ledger = new WorkAssignmentLedger(fixture.master());
+		var original = ledger.find(fixture.assignmentId()).orElseThrow();
+		publish(fixture, "Contribution archive lost before coordinator intake", "lost-contribution.examwork");
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		ledger.closeWithoutReturn(fixture.assignmentId(), "Contributor return was not received");
+		UUID replacementId = UUID.randomUUID();
+		Path replacement = directory.resolve("replacement-after-lost-return.examwork");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, replacementId, original.contributorId(),
+						original.contributorName(), false, replacement));
+		var installed = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(replacement);
+		assertEquals(replacementId, installed.assignmentId());
+		assertEquals("Biology question", questionTextForCode(fixture.contributor(), "1"));
+		assertNull(questionTextForCode(fixture.contributor(), "2"));
+		requireExactInstalledBaseline(fixture.contributor(), replacementId, "lost-return-replacement.db");
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
+	}
+
+	@Test
 	void reviewedQuestionChangeInvalidatesOnlyAffectedBookletReview() throws Exception {
 		Fixture fixture = fixture(false, true);
 
@@ -3178,164 +3944,24 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void confirmedPrePublicationAttemptIsCancelledAndAssignmentReopens() throws Exception {
+	void selectedUnrelatedContributorAssignmentBlocksStaleCoordinatorReview() throws Exception {
 		Fixture fixture = fixture();
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PREPARED,
-				"prepared-recovery.examwork");
-		assertEquals(ContributionExportOutcomeInspector.State.PUBLICATION_FAILED,
-				new ContributionExportOutcomeInspector(fixture.contributor(),
-						new ManagedDataLayout(fixture.contributorRoot()))
-						.inspect(fixture.assignmentId(), pending.destination()).state());
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			pending.journal().recoverPending(lock);
-		}
-		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
-		assertFalse(Files.exists(pending.staging()));
-		assertFalse(Files.exists(pending.destination()));
-		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.ACTIVE,
-				new SqliteContributorAssignmentVisibilityRepository(fixture.contributor()).find(fixture.assignmentId())
-						.orElseThrow());
-		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().isPresent());
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@Test
-	void exactArchiveRecoversUncertainPublicationAndPreventsDuplicateReturn() throws Exception {
-		Fixture fixture = fixture();
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
-				"exact-recovery.examwork");
-		Files.copy(pending.staging(), pending.destination());
-		var inspector = new ContributionExportOutcomeInspector(fixture.contributor(),
-				new ManagedDataLayout(fixture.contributorRoot()));
-		var unresolved = inspector.inspect(fixture.assignmentId(), pending.destination());
-		assertEquals(ContributionExportOutcomeInspector.State.PUBLICATION_UNCERTAIN, unresolved.state());
-		assertEquals(pending.destination().toAbsolutePath().normalize(), unresolved.archivePath().orElseThrow());
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			ManagedAssetPublicationRecovery.recoverPending(ApplicationConfig.fromDataRoot(fixture.contributorRoot()),
-					lock);
-		}
-		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
-		assertFalse(Files.exists(pending.staging()));
-		assertTrue(Files.exists(pending.destination()));
-		assertEquals(ContributionExportOutcomeInspector.State.COMPLETED,
-				inspector.inspect(fixture.assignmentId(), pending.destination()).state());
-		assertEquals(pending.manifest().packageId(), new SqliteContributionReturnLedger(fixture.contributor())
-				.findLatest(fixture.assignmentId()).orElseThrow().packageId());
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		assertThrows(IllegalStateException.class,
-				() -> new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
-						.export(fixture.assignmentId(), directory.resolve("duplicate-after-recovery.examwork")));
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@Test
-	void publishedJournalStateCompletesDetachedTerminalEvidence() throws Exception {
-		Fixture fixture = fixture();
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHED,
-				"published-state-recovery.examwork");
-		Files.copy(pending.staging(), pending.destination());
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			ManagedAssetPublicationRecovery.recoverPending(ApplicationConfig.fromDataRoot(fixture.contributorRoot()),
-					lock);
-		}
-		assertTrue(pending.journal().find(fixture.assignmentId()).isEmpty());
-		assertFalse(Files.exists(pending.staging()));
-		assertEquals(pending.manifest().packageId(), new SqliteContributionReturnLedger(fixture.contributor())
-				.findLatest(fixture.assignmentId()).orElseThrow().packageId());
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@Test
-	void missingOrRelocatedUncertainArchiveRemainsFailClosed() throws Exception {
-		Fixture fixture = fixture();
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
-				"relocated-recovery.examwork");
-		Path relocated = directory.resolve("user-relocated-contribution.examwork");
-		Files.copy(pending.staging(), pending.destination());
-		Files.move(pending.destination(), relocated);
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			ApplicationConfig config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
-			IOException failure = assertThrows(IOException.class,
-					() -> ManagedAssetPublicationRecovery.recoverPending(config, lock));
-			assertTrue(failure.getMessage().contains("remains unresolved"), failure.getMessage());
-		}
-		assertTrue(pending.journal().find(fixture.assignmentId()).isPresent());
-		assertTrue(Files.exists(relocated));
-		assertTrue(Files.exists(pending.staging()));
-		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED,
-				new SqliteContributorAssignmentVisibilityRepository(fixture.contributor()).find(fixture.assignmentId())
-						.orElseThrow());
-		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().isEmpty());
-		assertTrue(
-				new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId()).isEmpty());
-		assertEquals("Uncertain publication work", questionTextForCode(fixture.contributor(), "2"));
-	}
-
-	@Test
-	void transferredDatabaseDoesNotTrustOriginalAbsolutePublicationDestination() throws Exception {
-		Fixture fixture = fixture();
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
-				"transferred-recovery.examwork");
-		Path transferredRoot = directory.resolve("transferred-contributor");
-		Files.createDirectories(transferredRoot);
-		Path transferredDatabasePath = transferredRoot.resolve("question-bank.db");
-		fixture.contributor().createConsistentSnapshot(transferredDatabasePath);
-		SqliteDatabase transferred = new SqliteDatabase(transferredDatabasePath);
-		ContributionPublicationJournal transferredJournal = new ContributionPublicationJournal(transferred,
-				new ManagedDataLayout(transferredRoot));
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(transferredRoot)) {
-			IOException failure = assertThrows(IOException.class, () -> transferredJournal.recoverPending(lock));
-			assertTrue(failure.getMessage().contains("remains unresolved"), failure.getMessage());
-		}
-		assertTrue(transferredJournal.find(fixture.assignmentId()).isPresent());
-		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED,
-				new SqliteContributorAssignmentVisibilityRepository(transferred).find(fixture.assignmentId())
-						.orElseThrow());
-		assertTrue(new SqliteContributionReturnLedger(transferred).findLatest(fixture.assignmentId()).isEmpty());
-		assertEquals("Uncertain publication work", questionTextForCode(transferred, "2"));
-		assertTrue(Files.exists(pending.staging()));
-		transferred.verifySchema();
-		transferred.verifyIntegrity();
-	}
-
-	@Test
-	void modifiedDestinationRemainsFailClosedAndIsNeverOverwrittenOrDeleted() throws Exception {
-		Fixture fixture = fixture();
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
-				"modified-recovery.examwork");
-		byte[] unrelated = "unrelated existing archive".getBytes(StandardCharsets.UTF_8);
-		Files.write(pending.destination(), unrelated);
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(fixture.contributorRoot())) {
-			IOException failure = assertThrows(IOException.class, () -> pending.journal().recoverPending(lock));
-			assertTrue(failure.getMessage().contains("remains unresolved"), failure.getMessage());
-		}
-		assertArrayEquals(unrelated, Files.readAllBytes(pending.destination()));
-		assertTrue(pending.journal().find(fixture.assignmentId()).isPresent());
-		assertTrue(Files.exists(pending.staging()));
-		assertTrue(
-				new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId()).isEmpty());
-		assertEquals("Uncertain publication work", questionTextForCode(fixture.contributor(), "2"));
-	}
-
-	@Test
-	void unrelatedExistingDestinationIsNeverOverwritten() throws Exception {
-		Fixture fixture = fixture();
-		Path destination = directory.resolve("existing-destination.examwork");
-		byte[] unrelated = "existing unrelated archive".getBytes(StandardCharsets.UTF_8);
-		Files.write(destination, unrelated);
-		IOException failure = assertThrows(IOException.class,
-				() -> publish(fixture, "Unsent changed work", destination.getFileName().toString()));
-		assertTrue(failure.getMessage().contains("already exists"), failure.getMessage());
-		assertArrayEquals(unrelated, Files.readAllBytes(destination));
-		assertTrue(
-				new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId()).isEmpty());
-		assertTrue(new ContributionPublicationJournal(fixture.contributor(),
-				new ManagedDataLayout(fixture.contributorRoot())).find(fixture.assignmentId()).isEmpty());
-		assertEquals("Unsent changed work", questionTextForCode(fixture.contributor(), "2"));
+		Path archive = publish(fixture, "Permission test", "permission-return.examwork");
+		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		ApplicationConfig masterConfig = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
+		new WorkAssignmentInstallationCoordinator(masterConfig)
+				.install(WorkAssignmentArchiveFixture.write(directory.resolve("other-assignment.examwork"), "Physics"));
+		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.master()).active().isPresent());
+		assertThrows(SQLException.class, () -> new MasterContributionIntake(fixture.master()).receive(archive));
+		assertThrows(SQLException.class, () -> new MasterContributionReviewPlanner(fixture.master()).plan(packageId));
+		assertThrows(SQLException.class,
+				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
+		var coordinator = new MasterContributionApplicationCoordinator(fixture.master());
+		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId()));
+		assertTrue(coordinator.find(review.reviewId()).isEmpty());
+		new SqliteContributorAssignmentSessionRepository(fixture.master()).clearActive();
+		assertFalse(coordinator.execute(review.reviewId()).duplicate());
 	}
 
 	@Test
@@ -3367,80 +3993,66 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void newAssignmentsOmitReconciliationEvidenceAndPreserveCanonicalBaseline() throws Exception {
+	void subsequentAssignmentInstallationRollsBackAfterIdentityReattachment() throws Exception {
 		Fixture fixture = fixture();
-		var inspector = new WorkAssignmentPackageInspector();
-		var initial = inspector.inspect(directory.resolve("issued.examwork"), ApplicationVersion.current(),
-				SqliteDatabase.latestSchemaVersion());
-		assertFalse(initial.context().values().has("reconciliation_evidence"));
-		assertEquals(initial.baseline(), initial.records());
 		var ledger = new WorkAssignmentLedger(fixture.master());
-		var assignment = ledger.find(fixture.assignmentId()).orElseThrow();
+		var original = ledger.find(fixture.assignmentId()).orElseThrow();
+		var sessions = new SqliteContributorAssignmentSessionRepository(fixture.contributor());
+		var returns = new SqliteContributionReturnLedger(fixture.contributor());
+		var coordinatorLayout = new ManagedDataLayout(directory.resolve("coordinator"));
+		var contributorLayout = new ManagedDataLayout(fixture.contributorRoot());
+		var installer = new WorkAssignmentInstallationCoordinator(
+				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
 		addNewContributorQuestionAndAnswer(fixture);
-		Path contribution = directory.resolve("evidence-contribution.examwork");
-		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
-				.export(fixture.assignmentId(), contribution);
-		var intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(contribution).received().packageId();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(), contribution,
-				new ManagedDataLayout(directory.resolve("coordinator")));
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		UUID newAssignmentId = UUID.randomUUID();
-		Path newAssignment = directory.resolve("assignment-without-evidence.examwork");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, newAssignmentId, assignment.contributorId(),
-						assignment.contributorName(), false, newAssignment));
-		var inspection = inspector.inspect(newAssignment, ApplicationVersion.current(),
-				SqliteDatabase.latestSchemaVersion());
-		assertFalse(inspection.context().values().has("reconciliation_evidence"));
-		assertEquals(inspection.baseline(), inspection.records());
-		assertTrue(inspection.records().stream()
-				.noneMatch(record -> record.recordType().equals("ASSIGNMENT_RECONCILIATION_EVIDENCE")));
-		assertArrayEquals(ledger.readBaseline(newAssignmentId).records(),
-				readEntry(newAssignment, "baseline/initial-records.jsonl"));
-		assertArrayEquals(readEntry(newAssignment, "records/subject-graph.jsonl"),
-				readEntry(newAssignment, "baseline/initial-records.jsonl"));
-		assertEquals(2, inspection.records().stream().filter(record -> record.recordType().equals("QUESTION")).count());
-		assertEquals(2, inspection.records().stream().filter(record -> record.recordType().equals("ANSWER")).count());
-
-		// Accepted identities and revisions remain authoritative baseline records.
-		// Removing their historical context copy must not remove coordinator mappings.
-		try (Connection connection = fixture.master().openConnection();
-				PreparedStatement statement = connection.prepareStatement("""
-						SELECT mapping.record_type, mapping.record_id, mapping.canonical_record_id,
-						       outcome.resulting_revision_id
-						FROM contribution_application_entity_mappings mapping
-						JOIN contribution_application_results outcome
-						  ON outcome.review_id = mapping.review_id
-						 AND outcome.record_type = mapping.record_type
-						 AND outcome.record_id = mapping.record_id
-						WHERE mapping.review_id = ?
-						""")) {
-			statement.setString(1, review.reviewId().toString());
-			try (ResultSet rows = statement.executeQuery()) {
-				int mappings = 0;
-				while (rows.next()) {
-					String type = rows.getString("record_type");
-					UUID canonicalId = UUID.fromString(rows.getString("canonical_record_id"));
-					UUID revisionId = UUID.fromString(rows.getString("resulting_revision_id"));
-					assertNotEquals(rows.getString("record_id"), canonicalId.toString());
-					assertTrue(inspection.baseline().stream().anyMatch(record -> record.recordType().equals(type)
-							&& record.recordId().equals(canonicalId) && record.revisionId().equals(revisionId)));
-					mappings++;
-				}
-				assertEquals(2, mappings);
-			}
-		}
-		var installed = new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(newAssignment);
-		assertEquals(newAssignmentId, installed.assignmentId());
-		requireExactInstalledBaseline(fixture.contributor(), newAssignmentId, "without-evidence-baseline.db");
-		assertEquals("New contributor question", questionTextForCode(fixture.contributor(), "2"));
+		Path contribution = directory.resolve("rollback-contribution.examwork");
+		new ContributionExporter(fixture.contributor(), contributorLayout).export(fixture.assignmentId(), contribution);
+		var published = returns.findLatest(fixture.assignmentId()).orElseThrow();
 		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		assertEquals(1, count(fixture.contributor(), "SELECT COUNT(*) FROM contributor_return_packages"));
-		fixture.master().verifySchema();
-		fixture.master().verifyIntegrity();
+		mergeRefreshContribution(fixture.master(), coordinatorLayout, contribution);
+		execute(fixture.master(), """
+				UPDATE questions
+				SET question_text = 'Authoritative revised question'
+				WHERE question_code = '2'
+				""");
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		UUID nextId = UUID.randomUUID();
+		Path archive = directory.resolve("rollback-assignment.examwork");
+		new WorkAssignmentIssuanceService(fixture.master(), coordinatorLayout).issue(new WorkAssignmentExporter.Request(
+				exam, nextId, original.contributorId(), original.contributorName(), false, archive));
+
+		// Fail when the session would be published, after the fresh graph and its
+		// portable identities have been installed in the same transaction.
+		execute(fixture.contributor(), """
+				CREATE TRIGGER test_install_failure
+				BEFORE INSERT ON contributor_assignment_sessions
+				WHEN NEW.assignment_id = '%s'
+				BEGIN
+				    SELECT RAISE(
+				        ABORT,
+				        'Injected assignment installation failure'
+				    );
+				END
+				""".formatted(nextId));
+		try {
+			SQLException failure = assertThrows(SQLException.class, () -> installer.install(archive));
+			assertTrue(failure.getMessage().contains("Injected assignment installation failure"), failure.getMessage());
+		} finally {
+			execute(fixture.contributor(), "DROP TRIGGER test_install_failure");
+		}
+		assertTrue(sessions.find(nextId).isEmpty());
+		assertEquals(0, count(fixture.contributor(), "SELECT COUNT(*) FROM questions"));
+		assertEquals(published, returns.findLatest(fixture.assignmentId()).orElseThrow());
+		assertAssignmentDisposed(fixture, fixture.assignmentId());
+		fixture.contributor().verifySchema();
+		fixture.contributor().verifyIntegrity();
+
+		// The complete baseline installs successfully once the injected failure is
+		// removed.
+		assertEquals(nextId, installer.install(archive).assignmentId());
+		assertEquals("Authoritative revised question", questionTextForCode(fixture.contributor(), "2"));
+		requireExactInstalledBaseline(fixture.contributor(), nextId, "successful-install-retry.db");
+		assertEquals(published, returns.findLatest(fixture.assignmentId()).orElseThrow());
+		fixture.contributor().verifySchema();
 		fixture.contributor().verifyIntegrity();
 	}
 
@@ -3551,126 +4163,6 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void subsequentAssignmentInstallationRollsBackAfterIdentityReattachment() throws Exception {
-		Fixture fixture = fixture();
-		var ledger = new WorkAssignmentLedger(fixture.master());
-		var original = ledger.find(fixture.assignmentId()).orElseThrow();
-		var sessions = new SqliteContributorAssignmentSessionRepository(fixture.contributor());
-		var returns = new SqliteContributionReturnLedger(fixture.contributor());
-		var coordinatorLayout = new ManagedDataLayout(directory.resolve("coordinator"));
-		var contributorLayout = new ManagedDataLayout(fixture.contributorRoot());
-		var installer = new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
-		addNewContributorQuestionAndAnswer(fixture);
-		Path contribution = directory.resolve("rollback-contribution.examwork");
-		new ContributionExporter(fixture.contributor(), contributorLayout).export(fixture.assignmentId(), contribution);
-		var published = returns.findLatest(fixture.assignmentId()).orElseThrow();
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		mergeRefreshContribution(fixture.master(), coordinatorLayout, contribution);
-		execute(fixture.master(), """
-				UPDATE questions
-				SET question_text = 'Authoritative revised question'
-				WHERE question_code = '2'
-				""");
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		UUID nextId = UUID.randomUUID();
-		Path archive = directory.resolve("rollback-assignment.examwork");
-		new WorkAssignmentIssuanceService(fixture.master(), coordinatorLayout).issue(new WorkAssignmentExporter.Request(
-				exam, nextId, original.contributorId(), original.contributorName(), false, archive));
-
-		// Fail when the session would be published, after the fresh graph and its
-		// portable identities have been installed in the same transaction.
-		execute(fixture.contributor(), """
-				CREATE TRIGGER test_install_failure
-				BEFORE INSERT ON contributor_assignment_sessions
-				WHEN NEW.assignment_id = '%s'
-				BEGIN
-				    SELECT RAISE(
-				        ABORT,
-				        'Injected assignment installation failure'
-				    );
-				END
-				""".formatted(nextId));
-		try {
-			SQLException failure = assertThrows(SQLException.class, () -> installer.install(archive));
-			assertTrue(failure.getMessage().contains("Injected assignment installation failure"), failure.getMessage());
-		} finally {
-			execute(fixture.contributor(), "DROP TRIGGER test_install_failure");
-		}
-		assertTrue(sessions.find(nextId).isEmpty());
-		assertEquals(0, count(fixture.contributor(), "SELECT COUNT(*) FROM questions"));
-		assertEquals(published, returns.findLatest(fixture.assignmentId()).orElseThrow());
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-
-		// The complete baseline installs successfully once the injected failure is
-		// removed.
-		assertEquals(nextId, installer.install(archive).assignmentId());
-		assertEquals("Authoritative revised question", questionTextForCode(fixture.contributor(), "2"));
-		requireExactInstalledBaseline(fixture.contributor(), nextId, "successful-install-retry.db");
-		assertEquals(published, returns.findLatest(fixture.assignmentId()).orElseThrow());
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@Test
-	void replacementAfterUnreceivedContributionInstallsCoordinatorBaseline() throws Exception {
-		Fixture fixture = fixture();
-		var ledger = new WorkAssignmentLedger(fixture.master());
-		var original = ledger.find(fixture.assignmentId()).orElseThrow();
-		publish(fixture, "Contribution archive lost before coordinator intake", "lost-contribution.examwork");
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		ledger.closeWithoutReturn(fixture.assignmentId(), "Contributor return was not received");
-		UUID replacementId = UUID.randomUUID();
-		Path replacement = directory.resolve("replacement-after-lost-return.examwork");
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, replacementId, original.contributorId(),
-						original.contributorName(), false, replacement));
-		var installed = new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(replacement);
-		assertEquals(replacementId, installed.assignmentId());
-		assertEquals("Biology question", questionTextForCode(fixture.contributor(), "1"));
-		assertNull(questionTextForCode(fixture.contributor(), "2"));
-		requireExactInstalledBaseline(fixture.contributor(), replacementId, "lost-return-replacement.db");
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-	}
-
-	@Test
-	void replacementAfterRejectedContributionInstallsCoordinatorBaseline() throws Exception {
-		Fixture fixture = fixture();
-		var original = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
-		Path contribution = publish(fixture, "Rejected contributor-only question",
-				"rejected-replacement-source.examwork");
-		var intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(contribution).received().packageId();
-		ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
-		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
-		var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
-				Map.of(key, MasterContributionDecisionLedger.Choice.REJECT), "Reject contributor-only Question");
-		new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
-		UUID replacementId = UUID.randomUUID();
-		Path replacement = directory.resolve("replacement-after-rejection.examwork");
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, replacementId, original.contributorId(),
-						original.contributorName(), false, replacement));
-		var installed = new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot())).install(replacement);
-		assertEquals(replacementId, installed.assignmentId());
-		assertEquals("Biology question", questionTextForCode(fixture.contributor(), "1"));
-		assertNull(questionTextForCode(fixture.contributor(), "2"));
-		requireExactInstalledBaseline(fixture.contributor(), replacementId, "rejected-return-replacement.db");
-		assertAssignmentDisposed(fixture, fixture.assignmentId());
-		fixture.contributor().verifySchema();
-		fixture.contributor().verifyIntegrity();
-		fixture.master().verifyIntegrity();
-	}
-
-	@Test
 	void supersededRemovedAssignmentCannotBeReactivated() throws Exception {
 		Fixture fixture = fixture();
 		var ledger = new WorkAssignmentLedger(fixture.master());
@@ -3704,6 +4196,60 @@ class ContributionArchiveInspectorTest {
 		requireExactInstalledBaseline(fixture.contributor(), replacementId, "replacement-installed.db");
 		fixture.contributor().verifySchema();
 		fixture.contributor().verifyIntegrity();
+	}
+
+	@Test
+	void transferredDatabaseDoesNotTrustOriginalAbsolutePublicationDestination() throws Exception {
+		Fixture fixture = fixture();
+		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHING,
+				"transferred-recovery.examwork");
+		Path transferredRoot = directory.resolve("transferred-contributor");
+		Files.createDirectories(transferredRoot);
+		Path transferredDatabasePath = transferredRoot.resolve("question-bank.db");
+		fixture.contributor().createConsistentSnapshot(transferredDatabasePath);
+		SqliteDatabase transferred = new SqliteDatabase(transferredDatabasePath);
+		ContributionPublicationJournal transferredJournal = new ContributionPublicationJournal(transferred,
+				new ManagedDataLayout(transferredRoot));
+		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(transferredRoot)) {
+			IOException failure = assertThrows(IOException.class, () -> transferredJournal.recoverPending(lock));
+			assertTrue(failure.getMessage().contains("remains unresolved"), failure.getMessage());
+		}
+		assertTrue(transferredJournal.find(fixture.assignmentId()).isPresent());
+		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED,
+				new SqliteContributorAssignmentVisibilityRepository(transferred).find(fixture.assignmentId())
+						.orElseThrow());
+		assertTrue(new SqliteContributionReturnLedger(transferred).findLatest(fixture.assignmentId()).isEmpty());
+		assertEquals("Uncertain publication work", questionTextForCode(transferred, "2"));
+		assertTrue(Files.exists(pending.staging()));
+		transferred.verifySchema();
+		transferred.verifyIntegrity();
+	}
+
+	@Test
+	void unrelatedExistingDestinationIsNeverOverwritten() throws Exception {
+		Fixture fixture = fixture();
+		Path destination = directory.resolve("existing-destination.examwork");
+		byte[] unrelated = "existing unrelated archive".getBytes(StandardCharsets.UTF_8);
+		Files.write(destination, unrelated);
+		IOException failure = assertThrows(IOException.class,
+				() -> publish(fixture, "Unsent changed work", destination.getFileName().toString()));
+		assertTrue(failure.getMessage().contains("already exists"), failure.getMessage());
+		assertArrayEquals(unrelated, Files.readAllBytes(destination));
+		assertTrue(
+				new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId()).isEmpty());
+		assertTrue(new ContributionPublicationJournal(fixture.contributor(),
+				new ManagedDataLayout(fixture.contributorRoot())).find(fixture.assignmentId()).isEmpty());
+		assertEquals("Unsent changed work", questionTextForCode(fixture.contributor(), "2"));
+	}
+
+	private Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> activeIdentities(
+			SqliteDatabase database) throws SQLException {
+		var identities = new SqlitePortableIdentityRepository(database);
+		Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> result = new HashMap<>();
+		for (EntityType type : EntityType.values()) {
+			result.put(type, identities.findAllByLocalId(type));
+		}
+		return Map.copyOf(result);
 	}
 
 	private void addNewContributorQuestionAndAnswer(Fixture fixture) throws SQLException {
@@ -3754,70 +4300,64 @@ class ContributionArchiveInspectorTest {
 				database.schemaVersion()));
 	}
 
-	private Path historicalAssignmentWithReconciliationEvidence(Fixture fixture) throws Exception {
-		var assignment = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
-		addNewContributorQuestionAndAnswer(fixture);
-		Path contribution = directory.resolve("historical-evidence-contribution.examwork");
-		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
-				.export(fixture.assignmentId(), contribution);
-		var published = new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId())
-				.orElseThrow();
-		var intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(contribution).received().packageId();
-		ExchangeRecord proposal = intake.proposedChanges(packageId).stream()
-				.filter(record -> record.recordType().equals("QUESTION")).findFirst().orElseThrow();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		var applied = new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(),
-				contribution, new ManagedDataLayout(directory.resolve("coordinator")));
-		var outcome = applied.outcomes().stream().filter(result -> result.key().recordId().equals(proposal.recordId()))
-				.findFirst().orElseThrow();
-		assertEquals(MasterContributionApplicationCoordinator.Outcome.APPLIED, outcome.outcome());
-		String canonicalId;
-		try (Connection connection = fixture.master().openConnection();
-				PreparedStatement statement = connection.prepareStatement("""
-						SELECT canonical_record_id
-						FROM contribution_application_entity_mappings
-						WHERE review_id = ? AND record_type = 'QUESTION' AND record_id = ?
-						""")) {
-			statement.setString(1, review.reviewId().toString());
-			statement.setString(2, proposal.recordId().toString());
-			try (ResultSet rows = statement.executeQuery()) {
-				assertTrue(rows.next());
-				canonicalId = rows.getString("canonical_record_id");
-				assertFalse(rows.next());
+	private void assertAssignmentDisposed(Fixture fixture, UUID assignmentId) throws SQLException {
+		assertTrue(
+				new SqliteContributorAssignmentSessionRepository(fixture.contributor()).find(assignmentId).isEmpty());
+		assertEquals(1, count(fixture.contributor(), """
+				SELECT COUNT(*)
+				FROM corpus_disposal_operations
+				WHERE scope_id = '%s'
+				  AND state = 'VERIFIED'
+				""".formatted(assignmentId)));
+	}
+
+	private void assertHodOutput(SqliteDatabase database, ManagedDataLayout layout, Subject subject, String name,
+			int expectedQuestions) throws Exception {
+		var curriculum = new SqliteCurriculumRepository(database);
+		var retrieval = new QuestionRetrievalService(new SqliteQuestionRepository(database),
+				new CurriculumSearchNodeExpansionService(curriculum));
+		var builder = new RevisionCorpusBuilder(curriculum, retrieval,
+				new SqliteQuestionOutputApplicabilityRepository(database));
+		PdfStore store = new PdfStore(layout);
+		QuestionExtractor extractor = new QuestionExtractor();
+		var html = new RevisionExportService(builder, new RevisionPresentationPlanner(),
+				new RevisionQuestionAssetRenderer(store, extractor),
+				new RevisionSharedContextAssetRenderer(store, extractor),
+				new RevisionAnswerAssetRenderer(store, extractor), new RevisionExportValidator());
+		var scorm = new ScormExportService(html, new ScormManifestWriter(), new ScormSchemaSupport(),
+				new ScormPackageValidator(), new ScormZipWriter());
+		assertEquals(expectedQuestions, html.export(new RevisionExportRequest(subject, directory.resolve(name)))
+				.getStatistics().getRenderableQuestions());
+		assertEquals(expectedQuestions, scorm.export(new ScormExportRequest(subject, directory.resolve(name + ".zip")))
+				.getStatistics().getRenderableQuestions());
+	}
+
+	private void copyTree(Path source, Path target) throws IOException {
+		if (!Files.exists(source)) {
+			return;
+		}
+		try (var paths = Files.walk(source)) {
+			for (Path path : paths.toList()) {
+				Path destination = target.resolve(source.relativize(path));
+				if (Files.isDirectory(path)) {
+					Files.createDirectories(destination);
+				} else {
+					Files.createDirectories(destination.getParent());
+					Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING);
+				}
 			}
 		}
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		Path archive = directory.resolve("historical-assignment-base.examwork");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), assignment.contributorId(),
-						assignment.contributorName(), false, archive));
-		var inspection = new WorkAssignmentPackageInspector().inspect(archive, ApplicationVersion.current(),
-				SqliteDatabase.latestSchemaVersion());
-		ObjectNode values = (ObjectNode) inspection.context().values();
+	}
 
-		// Reconstruct the released optional context from actual applied work.
-		// This fixture deliberately owns the legacy shape and identity algorithm;
-		// it must not rely on a production evidence writer.
-		ObjectNode entry = values.putArray("reconciliation_evidence").addObject();
-		String identity = "assignment-reconciliation-v1:" + review.reviewId() + ":QUESTION:" + proposal.recordId();
-		entry.put("evidence_id", UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
-		ObjectNode mapping = entry.putObject("mapping");
-		mapping.put("assignment_id", fixture.assignmentId().toString());
-		mapping.put("return_package_id", published.packageId().toString());
-		mapping.put("baseline_snapshot_id", published.baselineSnapshotId().toString());
-		mapping.put("master_installation_id", published.masterInstallationId().toString());
-		mapping.put("contributor_id", published.contributorId().toString());
-		mapping.put("origin_installation_id", published.originInstallationId().toString());
-		mapping.put("archive_sha256", published.archiveSha256());
-		mapping.put("review_id", review.reviewId().toString());
-		mapping.put("record_type", "QUESTION");
-		mapping.put("contributor_record_id", proposal.recordId().toString());
-		mapping.put("canonical_record_id", canonicalId);
-		mapping.put("proposed_revision_id", proposal.revisionId().toString());
-		mapping.put("resulting_revision_id", outcome.resultingRevisionId().toString());
-		return repackage(archive, "records/assignment-context.jsonl",
-				encode(List.of(withValues(inspection.context(), values))));
+	private int count(SqliteDatabase database, String sql) throws SQLException {
+		try (Connection connection = database.openConnection();
+				Statement statement = connection.createStatement();
+				ResultSet result = statement.executeQuery(sql)) {
+			assertTrue(result.next());
+			int value = result.getInt(1);
+			assertFalse(result.next());
+			return value;
+		}
 	}
 
 	private byte[] digest(byte[] bytes) {
@@ -3842,434 +4382,6 @@ class ContributionArchiveInspectorTest {
 
 	private Fixture fixture() throws Exception {
 		return fixture(false);
-	}
-
-	@Test
-	void incorporationRejectsHodAuthorityAtIntakeReviewApprovalAndApplication() throws Exception {
-		Fixture fixture = fixture();
-		Path archive = publish(fixture, "Permission test", "permission-return.examwork");
-		var intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(archive).received().packageId();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		markImportedForPermissionTest(fixture.master(), 1);
-		assertThrows(SQLException.class, () -> intake.receive(archive));
-		assertThrows(SQLException.class, () -> new MasterContributionReviewPlanner(fixture.master()).plan(packageId));
-		assertThrows(SQLException.class,
-				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
-		var coordinator = new MasterContributionApplicationCoordinator(fixture.master());
-		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId()));
-		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId(), archive,
-				new ManagedDataLayout(directory.resolve("coordinator"))));
-		assertTrue(coordinator.find(review.reviewId()).isEmpty());
-		assertEquals("Biology question", masterQuestionText(fixture.master()));
-		assertEquals(WorkAssignmentLedger.State.ACTIVE,
-				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
-	}
-
-	@Test
-	void selectedUnrelatedContributorAssignmentBlocksStaleCoordinatorReview() throws Exception {
-		Fixture fixture = fixture();
-		Path archive = publish(fixture, "Permission test", "permission-return.examwork");
-		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		ApplicationConfig masterConfig = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
-		new WorkAssignmentInstallationCoordinator(masterConfig)
-				.install(WorkAssignmentArchiveFixture.write(directory.resolve("other-assignment.examwork"), "Physics"));
-		assertTrue(new SqliteContributorAssignmentSessionRepository(fixture.master()).active().isPresent());
-		assertThrows(SQLException.class, () -> new MasterContributionIntake(fixture.master()).receive(archive));
-		assertThrows(SQLException.class, () -> new MasterContributionReviewPlanner(fixture.master()).plan(packageId));
-		assertThrows(SQLException.class,
-				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
-		var coordinator = new MasterContributionApplicationCoordinator(fixture.master());
-		assertThrows(SQLException.class, () -> coordinator.execute(review.reviewId()));
-		assertTrue(coordinator.find(review.reviewId()).isEmpty());
-		new SqliteContributorAssignmentSessionRepository(fixture.master()).clearActive();
-		assertFalse(coordinator.execute(review.reviewId()).duplicate());
-	}
-
-	@Test
-	void importedHodReturnsCapturedWorkThenRefreshesAndInstallsAnotherAssignment() throws Exception {
-		Fixture original = fixture(true);
-		var masterLayout = new ManagedDataLayout(directory.resolve("coordinator"));
-		ApplicationConfig hodConfig = ApplicationConfig.fromDataRoot(directory.resolve("hod"));
-		Files.createDirectories(hodConfig.dataRoot());
-		SqliteDatabase hod = new SqliteDatabase(hodConfig.databasePath());
-		hod.initialiseSchema();
-		var hodLayout = new ManagedDataLayout(hodConfig.dataRoot());
-		var intake = new SubjectSnapshotIntakePreview(hod);
-		var imports = new SubjectImportCoordinator(hodConfig);
-		Path initial = directory.resolve("hod-initial.examwork");
-		new SubjectSnapshotExporter(original.master(), masterLayout).export(1L, initial);
-		assertTrue(imports.executeNewSubject(intake.inspect(initial), initial).applied());
-		var questions = new SqliteQuestionRepository(hod);
-		Question baseline = questions.findAll().getFirst();
-		Subject subject = baseline.getExam().getSubject();
-		var scope = new ContributorCorpusScopeResolver(hod);
-		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
-		assertTrue(scope.resolve(subject).includes(baseline));
-		Path sourcePdf = hodLayout.resolve("subjects/Biology/exams/questions.pdf");
-		byte[] originalPdf = Files.readAllBytes(sourcePdf);
-		var canonicalIdentities = activeIdentities(hod);
-		UUID issuedSubject = new SqlitePortableIdentityRepository(original.master())
-				.requireByLocalId(EntityType.SUBJECT, 1L).portableId();
-		assertNotEquals(issuedSubject, canonicalIdentities.get(EntityType.SUBJECT).get(subject.getId()).portableId());
-		var installer = new WorkAssignmentInstallationCoordinator(hodConfig);
-		try {
-			installer.install(directory.resolve("issued.examwork"));
-		} finally {
-
-			// Installation, including failure rollback, must preserve the imported graph.
-			assertEquals(1, count(hod, "SELECT COUNT(*) FROM subjects"));
-			assertEquals(List.of(baseline.getId()), questions.findAll().stream().map(Question::getId).toList());
-			assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
-			assertEquals(canonicalIdentities, activeIdentities(hod));
-		}
-		assertEquals(ContributorCorpusScope.Context.CONTRIBUTOR, scope.resolve(subject).context());
-		assertThrows(IllegalStateException.class, () -> scope.requireOutput(subject));
-		assertFalse(scope.resolve(subject).permitsContributionIncorporation());
-		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
-		byte[] issuedBaseline = readEntry(directory.resolve("issued.examwork"), "baseline/initial-records.jsonl");
-		assertArrayEquals(issuedBaseline, sessions.readBaseline(original.assignmentId()).records());
-		assertArrayEquals(readEntry(directory.resolve("issued.examwork"), ExamWorkAssetIndex.INDEX_PATH),
-				sessions.readBaseline(original.assignmentId()).assets());
-		requireExactInstalledBaseline(hod, original.assignmentId(), "hod-installed-baseline.db");
-		var guard = new SqliteContributorBaselineWriteGuard();
-		try (Connection connection = hod.openConnection()) {
-			assertThrows(IllegalStateException.class,
-					() -> guard.requireMutable(connection, EntityType.QUESTION, baseline.getId()));
-			assertThrows(IllegalStateException.class,
-					() -> guard.requireMutable(connection, EntityType.ANSWER, baseline.getAnswer().getId()));
-		}
-
-		// Capture through the real writers, not synthetic import/authority ledger rows.
-		Question captured = new SqliteQuestionWriter(hod).insertQuestionWithContent(baseline.getBooklet(), "2",
-				"HoD captured question", 2, baseline.getContentParts(), baseline.getClassification(), false, null, null,
-				baseline.getResponseType());
-		Answer answer = new SqliteAnswerWriter(hod, new SqliteExamWriter(hod)).insertAnswer(captured,
-				"HoD captured answer", List.of());
-		try (Connection connection = hod.openConnection()) {
-			assertDoesNotThrow(() -> guard.requireMutable(connection, EntityType.QUESTION, captured.getId()));
-			assertDoesNotThrow(() -> guard.requireMutable(connection, EntityType.ANSWER, answer.getId()));
-		}
-		Path contribution = directory.resolve("hod-captured-return.examwork");
-		assertArrayEquals(issuedBaseline, sessions.readBaseline(original.assignmentId()).records());
-		new ContributionExporter(hod, hodLayout).export(original.assignmentId(), contribution);
-		assertArrayEquals(issuedBaseline, readEntry(contribution, "baseline/initial-records.jsonl"));
-		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).active().isEmpty());
-		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
-		assertEquals(List.of(baseline.getId()), questions.findAll().stream().map(Question::getId).toList());
-		assertEquals("Biology answer", questions.findAll().getFirst().getAnswer().getAnswerText());
-		assertTrue(scope.resolve(subject).includes(questions.findAll().getFirst()));
-		assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
-		assertEquals(canonicalIdentities, activeIdentities(hod));
-		assertHodOutput(hod, hodLayout, subject, "hod-returned", 1);
-		mergeRefreshContribution(original.master(), masterLayout, contribution);
-		Path refreshed = directory.resolve("hod-authoritative-refresh.examwork");
-		new SubjectSnapshotExporter(original.master(), masterLayout).export(1L, refreshed);
-		var plan = intake.previewRefresh(refreshed, hodLayout);
-		assertTrue(imports.executeRefresh(plan.approve("Accept incorporated HoD work"), refreshed).applied());
-		assertEquals(ContributorCorpusScope.Context.HOD, scope.resolve(subject).context());
-		assertEquals(2, questions.findAll().size());
-		assertEquals("HoD captured question", questionTextForCode(hod, "2"));
-		assertTrue(questions.findAll().stream().allMatch(scope.resolve(subject)::includes));
-		assertArrayEquals(originalPdf, Files.readAllBytes(sourcePdf));
-		for (var type : canonicalIdentities.entrySet()) {
-			for (var identity : type.getValue().entrySet()) {
-				assertEquals(identity.getValue(), activeIdentities(hod).get(type.getKey()).get(identity.getKey()));
-			}
-		}
-		assertHodOutput(hod, hodLayout, subject, "hod-refreshed", 2);
-		var issued = new WorkAssignmentLedger(original.master()).find(original.assignmentId()).orElseThrow();
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		UUID nextId = UUID.randomUUID();
-		Path next = directory.resolve("hod-next-assignment.examwork");
-		new WorkAssignmentIssuanceService(original.master(), masterLayout).issue(new WorkAssignmentExporter.Request(
-				exam, nextId, issued.contributorId(), issued.contributorName(), false, next));
-		installer.install(next);
-		assertEquals(nextId, scope.resolve(subject).assignmentId());
-		requireExactInstalledBaseline(hod, nextId, "hod-next-baseline.db");
-		hod.verifySchema();
-		hod.verifyIntegrity();
-	}
-
-	@ParameterizedTest
-	@ValueSource(strings = { "lost", "rejected", "cancelled" })
-	void importedHodCanReplaceUnacceptedOrCancelledAssignment(String outcome) throws Exception {
-		Fixture fixture = importedHodFixture();
-		var hod = fixture.contributor();
-		var config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
-		var installer = new WorkAssignmentInstallationCoordinator(config);
-		var originals = activeIdentities(hod);
-		installer.install(directory.resolve("issued.examwork"));
-		var ledger = new WorkAssignmentLedger(fixture.master());
-		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
-		var questions = new SqliteQuestionRepository(hod);
-		Question baseline = questions.findAll().getFirst();
-		byte[] originalPdf = Files.readAllBytes(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf"));
-		if (outcome.equals("cancelled")) {
-			new ContributorAssignmentRemovalService(hod).removeUnchanged(fixture.assignmentId());
-			ledger.closeWithoutReturn(fixture.assignmentId(), "Cancelled unchanged HoD assignment");
-		} else {
-			new SqliteQuestionWriter(hod).insertQuestionWithContent(baseline.getBooklet(), "2", "Unaccepted HoD work",
-					2,
-					List.of(new PdfQuestionContentPart(
-							new QuestionRegion(baseline.getBooklet(), 1, 0.1, 0.1, 0.8, 0.3))),
-					baseline.getClassification(), false, null, null, baseline.getResponseType());
-			Path contribution = directory.resolve("unaccepted-hod.examwork");
-			new ContributionExporter(hod, new ManagedDataLayout(config.dataRoot())).export(fixture.assignmentId(),
-					contribution);
-			if (outcome.equals("lost")) {
-				ledger.closeWithoutReturn(fixture.assignmentId(), "HoD return lost before intake");
-			} else {
-				var intake = new MasterContributionIntake(fixture.master());
-				UUID packageId = intake.receive(contribution).received().packageId();
-				ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
-				var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
-				var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
-						Map.of(key, MasterContributionDecisionLedger.Choice.REJECT), "Reject HoD proposal");
-				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
-			}
-		}
-		assertEquals(originals, activeIdentities(hod));
-		UUID replacementId = UUID.randomUUID();
-		Path replacement = directory.resolve("hod-replacement.examwork");
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, replacementId, issued.contributorId(),
-						issued.contributorName(), false, replacement));
-		assertEquals(replacementId, installer.install(replacement).assignmentId());
-		assertEquals(originals, activeIdentities(hod));
-		assertEquals(1, questions.findAll().size());
-		assertNull(questionTextForCode(hod, "2"));
-		assertArrayEquals(originalPdf,
-				Files.readAllBytes(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf")));
-		requireExactInstalledBaseline(hod, replacementId, "hod-replacement.db");
-		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).find(fixture.assignmentId()).isEmpty());
-		hod.verifyIntegrity();
-	}
-
-	@ParameterizedTest
-	@ValueSource(strings = { "wrong-origin", "ambiguous", "wrong-target", "changed-content" })
-	void importedHodFailedIdentityResolutionPreservesImportedGraphAndSelection(String conflict) throws Exception {
-		Fixture fixture = importedHodFixture();
-		SqliteDatabase hod = fixture.contributor();
-		UUID origin = new SqlitePortableIdentityRepository(fixture.master()).installationId();
-		if (conflict.equals("wrong-origin")) {
-			execute(hod, "UPDATE portable_identity_aliases SET origin_installation_id = '" + UUID.randomUUID() + "'");
-		} else if (conflict.equals("ambiguous")) {
-			execute(hod, """
-					UPDATE portable_identity_aliases SET canonical_portable_id = (
-					    SELECT canonical_portable_id FROM portable_identity_aliases
-					    WHERE entity_type = 'CURRICULUM_NODE' LIMIT 1)
-					WHERE entity_type = 'CURRICULUM_NODE'
-					""");
-		} else if (conflict.equals("wrong-target")) {
-			execute(hod, """
-					UPDATE portable_identity_aliases SET canonical_portable_id = (
-					    SELECT canonical_portable_id FROM portable_identity_aliases WHERE entity_type = 'SUBJECT')
-					WHERE entity_type = 'EXAM'
-					""");
-		} else {
-			execute(hod, "UPDATE questions SET question_text = 'Changed imported content'");
-		}
-		var originals = activeIdentities(hod);
-		var questions = new SqliteQuestionRepository(hod);
-		String originalText = questions.findAll().getFirst().getQuestionText();
-		Path source = fixture.contributorRoot().resolve("subjects/Biology/exams/questions.pdf");
-		byte[] bytes = Files.readAllBytes(source);
-		var installer = new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
-		Exception failure = assertThrows(Exception.class,
-				() -> installer.install(directory.resolve("issued.examwork")));
-		assertTrue(failure instanceof SQLException || failure instanceof PackageFormatException, failure.toString());
-		assertEquals(originals, activeIdentities(hod));
-		assertEquals(originalText, questions.findAll().getFirst().getQuestionText());
-		assertEquals(1, count(hod, "SELECT COUNT(*) FROM subjects"));
-		assertArrayEquals(bytes, Files.readAllBytes(source));
-		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
-		assertTrue(sessions.findAll().isEmpty());
-		assertTrue(sessions.active().isEmpty());
-		assertEquals(0, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations"));
-		assertEquals(origin,
-				new SqliteImportedSubjectAuthorityRepository(hod)
-						.find(questions.findAll().getFirst().getExam().getSubject().getId()).orElseThrow()
-						.originInstallationId());
-		hod.verifyIntegrity();
-	}
-
-	private Fixture importedHodFixture() throws Exception {
-		Fixture original = fixture(true);
-		ApplicationConfig config = ApplicationConfig.fromDataRoot(directory.resolve("hod"));
-		Files.createDirectories(config.dataRoot());
-		SqliteDatabase hod = new SqliteDatabase(config.databasePath());
-		hod.initialiseSchema();
-		Path snapshot = directory.resolve("hod-initial.examwork");
-		new SubjectSnapshotExporter(original.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.export(1L, snapshot);
-		var preview = new SubjectSnapshotIntakePreview(hod).inspect(snapshot);
-		assertTrue(new SubjectImportCoordinator(config).executeNewSubject(preview, snapshot).applied());
-		return new Fixture(original.master(), hod, config.dataRoot(), original.assignmentId());
-	}
-
-	@Test
-	void importedHodReplacementRejectsAliasConflictBeforeReleasingRemovedPredecessor() throws Exception {
-		Fixture fixture = importedHodFixture();
-		var hod = fixture.contributor();
-		var installer = new WorkAssignmentInstallationCoordinator(
-				ApplicationConfig.fromDataRoot(fixture.contributorRoot()));
-		installer.install(directory.resolve("issued.examwork"));
-		var sessions = new SqliteContributorAssignmentSessionRepository(hod);
-		byte[] baseline = sessions.readBaseline(fixture.assignmentId()).records();
-		new ContributorAssignmentRemovalService(hod).removeUnchanged(fixture.assignmentId());
-		var ledger = new WorkAssignmentLedger(fixture.master());
-		var issued = ledger.find(fixture.assignmentId()).orElseThrow();
-		ledger.closeWithoutReturn(fixture.assignmentId(), "Cancelled unchanged assignment");
-		Path replacement = directory.resolve("conflicting-replacement.examwork");
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
-				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), issued.contributorId(),
-						issued.contributorName(), false, replacement));
-		execute(hod, """
-				UPDATE portable_identity_aliases SET canonical_portable_id = (
-				    SELECT canonical_portable_id FROM portable_identity_aliases
-				    WHERE entity_type = 'CURRICULUM_NODE' LIMIT 1)
-				WHERE entity_type = 'CURRICULUM_NODE'
-				""");
-		var identities = activeIdentities(hod);
-		assertThrows(PackageFormatException.class, () -> installer.install(replacement));
-		assertEquals(identities, activeIdentities(hod));
-		assertArrayEquals(baseline, sessions.readBaseline(fixture.assignmentId()).records());
-		assertEquals(SqliteContributorAssignmentVisibilityRepository.State.REMOVED,
-				new SqliteContributorAssignmentVisibilityRepository(hod).find(fixture.assignmentId()).orElseThrow());
-		assertEquals(0, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations"));
-		assertEquals(1, sessions.findAll().size());
-	}
-
-	@ParameterizedTest
-	@EnumSource(value = ContributorAssignmentCorpusDisposalService.FaultPoint.class, names = { "AFTER_GRAPH_DELETE",
-			"AFTER_DATABASE_RELEASE_COMMIT" })
-	void importedHodDisposalRecoveryPreservesCanonicalBaseline(
-			ContributorAssignmentCorpusDisposalService.FaultPoint fault) throws Exception {
-		Fixture fixture = importedHodFixture();
-		var hod = fixture.contributor();
-		var config = ApplicationConfig.fromDataRoot(fixture.contributorRoot());
-		var originals = activeIdentities(hod);
-		var questions = new SqliteQuestionRepository(hod);
-		Question baseline = questions.findAll().getFirst();
-		Path pdf = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
-		byte[] bytes = Files.readAllBytes(pdf);
-		new WorkAssignmentInstallationCoordinator(config).install(directory.resolve("issued.examwork"));
-		PendingPublication pending = pendingPublication(fixture, ContributionPublicationJournal.State.PUBLISHED,
-				"hod-recovery.examwork");
-		Files.copy(pending.staging(), pending.destination());
-		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
-			pending.journal().finalisePublished(pending.attempt(), pending.manifest(), lock);
-			var failing = new ContributorAssignmentCorpusDisposalService(hod, new ManagedDataLayout(config.dataRoot()),
-					point -> {
-						if (point == fault) {
-							throw new IOException("Simulated HoD release interruption");
-						}
-					});
-			assertThrows(IOException.class, () -> failing.releaseSubmitted(fixture.assignmentId(), lock));
-		}
-		var scope = new ContributorCorpusScopeResolver(hod).resolve(baseline.getExam().getSubject());
-		assertEquals(ContributorCorpusScope.Context.HOD, scope.context());
-		assertEquals(List.of(baseline.getId()),
-				questions.findAll().stream().filter(scope::includes).map(Question::getId).toList());
-		if (fault == ContributorAssignmentCorpusDisposalService.FaultPoint.AFTER_GRAPH_DELETE) {
-			assertEquals(2, questions.findAll().size());
-			assertEquals(1, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations WHERE state = 'PLANNED'"));
-		}
-		ManagedAssetPublicationRecovery.recoverPending(config);
-		assertEquals(originals, activeIdentities(hod));
-		assertEquals(1, questions.findAll().size());
-		assertArrayEquals(bytes, Files.readAllBytes(pdf));
-		assertEquals(1, count(hod, "SELECT COUNT(*) FROM corpus_disposal_operations WHERE state = 'VERIFIED'"));
-		assertTrue(new SqliteContributorAssignmentSessionRepository(hod).findAll().isEmpty());
-		hod.verifySchema();
-		hod.verifyIntegrity();
-	}
-
-	private Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> activeIdentities(
-			SqliteDatabase database) throws SQLException {
-		var identities = new SqlitePortableIdentityRepository(database);
-		Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> result = new HashMap<>();
-		for (EntityType type : EntityType.values()) {
-			result.put(type, identities.findAllByLocalId(type));
-		}
-		return Map.copyOf(result);
-	}
-
-	private void assertHodOutput(SqliteDatabase database, ManagedDataLayout layout, Subject subject, String name,
-			int expectedQuestions) throws Exception {
-		var curriculum = new SqliteCurriculumRepository(database);
-		var retrieval = new QuestionRetrievalService(new SqliteQuestionRepository(database),
-				new CurriculumSearchNodeExpansionService(curriculum));
-		var builder = new RevisionCorpusBuilder(curriculum, retrieval,
-				new SqliteQuestionOutputApplicabilityRepository(database));
-		PdfStore store = new PdfStore(layout);
-		QuestionExtractor extractor = new QuestionExtractor();
-		var html = new RevisionExportService(builder, new RevisionPresentationPlanner(),
-				new RevisionQuestionAssetRenderer(store, extractor),
-				new RevisionSharedContextAssetRenderer(store, extractor),
-				new RevisionAnswerAssetRenderer(store, extractor), new RevisionExportValidator());
-		var scorm = new ScormExportService(html, new ScormManifestWriter(), new ScormSchemaSupport(),
-				new ScormPackageValidator(), new ScormZipWriter());
-		assertEquals(expectedQuestions, html.export(new RevisionExportRequest(subject, directory.resolve(name)))
-				.getStatistics().getRenderableQuestions());
-		assertEquals(expectedQuestions, scorm.export(new ScormExportRequest(subject, directory.resolve(name + ".zip")))
-				.getStatistics().getRenderableQuestions());
-	}
-
-	@Test
-	void importedHodCanPublishAndReturnActiveContribution() throws Exception {
-		Fixture fixture = fixture();
-		var session = new SqliteContributorAssignmentSessionRepository(fixture.contributor()).active().orElseThrow();
-		markImportedForPermissionTest(fixture.contributor(), session.subjectLocalId());
-		Path archive = publish(fixture, "HoD contributor returned work", "hod-return.examwork");
-		assertTrue(Files.isRegularFile(archive));
-		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		assertFalse(
-				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId()).duplicate());
-		assertEquals("HoD contributor returned work", questionTextForCode(fixture.master(), "2"));
-	}
-
-	@Test
-	void incorporationRollsBackWhenWorkspaceChangesBeforeCommit() throws Exception {
-		Fixture fixture = fixture();
-		Path archive = publish(fixture, "Must roll back", "stale-workspace.examwork");
-		UUID packageId = new MasterContributionIntake(fixture.master()).receive(archive).received().packageId();
-		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
-		var checks = new AtomicInteger();
-		var coordinator = new MasterContributionApplicationCoordinator(fixture.master(), () -> {
-			if (checks.incrementAndGet() == 2) {
-				throw new IllegalStateException("Workspace changed before commit");
-			}
-		});
-		assertThrows(IllegalStateException.class, () -> coordinator.execute(review.reviewId()));
-		assertEquals(2, checks.get());
-		assertTrue(coordinator.find(review.reviewId()).isEmpty());
-		assertEquals(WorkAssignmentLedger.State.ACTIVE,
-				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
-		assertFalse(
-				new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId()).duplicate());
-	}
-
-	private void markImportedForPermissionTest(SqliteDatabase database, long subjectId) throws SQLException {
-		UUID packageId = UUID.randomUUID();
-		UUID subjectIdentity = new SqlitePortableIdentityRepository(database)
-				.findByLocalId(EntityType.SUBJECT, subjectId).orElseThrow().portableId();
-		try (Connection connection = database.openConnection()) {
-			connection.setAutoCommit(false);
-			new SqliteSubjectImportLedger(database).recordPackage(connection,
-					new SqliteSubjectImportLedger.PackageEntry(packageId, "a".repeat(64), UUID.randomUUID(),
-							subjectIdentity, "b".repeat(64), "c".repeat(64),
-							SqliteSubjectImportLedger.PackageOutcome.APPLIED, "fixture-backup.zip",
-							"Permission fixture"));
-			new SqliteImportedSubjectAuthorityRepository(database).recordImported(connection, subjectId, packageId);
-			connection.commit();
-		}
 	}
 
 	private Fixture fixture(boolean includeOriginalImage) throws Exception {
@@ -4450,43 +4562,84 @@ class ContributionArchiveInspectorTest {
 		return new Fixture(master, local, contributor.dataRoot(), assignmentId);
 	}
 
-	private String masterQuestionText(SqliteDatabase database) throws SQLException {
-		try (Connection connection = database.openConnection();
-				Statement statement = connection.createStatement();
-				ResultSet result = statement.executeQuery("""
-						SELECT q.question_text
-						FROM questions q
-						JOIN exam_booklets b
-						    ON b.id = q.booklet_id
-						JOIN exams e
-						    ON e.id = b.exam_id
-						WHERE e.exam_name = 'External Assessment'
-						  AND b.booklet_name = 'Paper 1'
-						  AND q.question_code = '1'
-						""")) {
-
-			// This fixture lookup uses stable business attributes.
-			// It must not assume master and contributor local IDs agree.
-			assertTrue(result.next());
-			String text = result.getString(1);
-			assertFalse(result.next());
-			return text;
-		}
-	}
-
-	private void mergeRefreshContribution(SqliteDatabase master, ManagedDataLayout layout, Path contribution)
-			throws Exception {
-		UUID packageId = new MasterContributionIntake(master).receive(contribution).received().packageId();
-		var review = new MasterContributionDecisionLedger(master).recordMerge(packageId);
-		new MasterContributionApplicationCoordinator(master).execute(review.reviewId(), contribution, layout);
-	}
-
-	private Path publish(Fixture fixture, String text, String name) throws Exception {
-		insertContributorQuestion(fixture, text);
-		Path target = directory.resolve(name);
+	private Path historicalAssignmentWithReconciliationEvidence(Fixture fixture) throws Exception {
+		var assignment = new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow();
+		addNewContributorQuestionAndAnswer(fixture);
+		Path contribution = directory.resolve("historical-evidence-contribution.examwork");
 		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
-				.export(fixture.assignmentId(), target);
-		return target;
+				.export(fixture.assignmentId(), contribution);
+		var published = new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId())
+				.orElseThrow();
+		var intake = new MasterContributionIntake(fixture.master());
+		UUID packageId = intake.receive(contribution).received().packageId();
+		ExchangeRecord proposal = intake.proposedChanges(packageId).stream()
+				.filter(record -> record.recordType().equals("QUESTION")).findFirst().orElseThrow();
+		var review = new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId);
+		var applied = new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId(),
+				contribution, new ManagedDataLayout(directory.resolve("coordinator")));
+		var outcome = applied.outcomes().stream().filter(result -> result.key().recordId().equals(proposal.recordId()))
+				.findFirst().orElseThrow();
+		assertEquals(MasterContributionApplicationCoordinator.Outcome.APPLIED, outcome.outcome());
+		String canonicalId;
+		try (Connection connection = fixture.master().openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						SELECT canonical_record_id
+						FROM contribution_application_entity_mappings
+						WHERE review_id = ? AND record_type = 'QUESTION' AND record_id = ?
+						""")) {
+			statement.setString(1, review.reviewId().toString());
+			statement.setString(2, proposal.recordId().toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				assertTrue(rows.next());
+				canonicalId = rows.getString("canonical_record_id");
+				assertFalse(rows.next());
+			}
+		}
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		Path archive = directory.resolve("historical-assignment-base.examwork");
+		new WorkAssignmentIssuanceService(fixture.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.issue(new WorkAssignmentExporter.Request(exam, UUID.randomUUID(), assignment.contributorId(),
+						assignment.contributorName(), false, archive));
+		var inspection = new WorkAssignmentPackageInspector().inspect(archive, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		ObjectNode values = (ObjectNode) inspection.context().values();
+
+		// Reconstruct the released optional context from actual applied work.
+		// This fixture deliberately owns the legacy shape and identity algorithm;
+		// it must not rely on a production evidence writer.
+		ObjectNode entry = values.putArray("reconciliation_evidence").addObject();
+		String identity = "assignment-reconciliation-v1:" + review.reviewId() + ":QUESTION:" + proposal.recordId();
+		entry.put("evidence_id", UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+		ObjectNode mapping = entry.putObject("mapping");
+		mapping.put("assignment_id", fixture.assignmentId().toString());
+		mapping.put("return_package_id", published.packageId().toString());
+		mapping.put("baseline_snapshot_id", published.baselineSnapshotId().toString());
+		mapping.put("master_installation_id", published.masterInstallationId().toString());
+		mapping.put("contributor_id", published.contributorId().toString());
+		mapping.put("origin_installation_id", published.originInstallationId().toString());
+		mapping.put("archive_sha256", published.archiveSha256());
+		mapping.put("review_id", review.reviewId().toString());
+		mapping.put("record_type", "QUESTION");
+		mapping.put("contributor_record_id", proposal.recordId().toString());
+		mapping.put("canonical_record_id", canonicalId);
+		mapping.put("proposed_revision_id", proposal.revisionId().toString());
+		mapping.put("resulting_revision_id", outcome.resultingRevisionId().toString());
+		return repackage(archive, "records/assignment-context.jsonl",
+				encode(List.of(withValues(inspection.context(), values))));
+	}
+
+	private Fixture importedHodFixture() throws Exception {
+		Fixture original = fixture(true);
+		ApplicationConfig config = ApplicationConfig.fromDataRoot(directory.resolve("hod"));
+		Files.createDirectories(config.dataRoot());
+		SqliteDatabase hod = new SqliteDatabase(config.databasePath());
+		hod.initialiseSchema();
+		Path snapshot = directory.resolve("hod-initial.examwork");
+		new SubjectSnapshotExporter(original.master(), new ManagedDataLayout(directory.resolve("coordinator")))
+				.export(1L, snapshot);
+		var preview = new SubjectSnapshotIntakePreview(hod).inspect(snapshot);
+		assertTrue(new SubjectImportCoordinator(config).executeNewSubject(preview, snapshot).applied());
+		return new Fixture(original.master(), hod, config.dataRoot(), original.assignmentId());
 	}
 
 	private void insertContributorQuestion(Fixture fixture, String text) throws SQLException {
@@ -4522,6 +4675,53 @@ class ContributionArchiveInspectorTest {
 		}
 	}
 
+	private void markImportedForPermissionTest(SqliteDatabase database, long subjectId) throws SQLException {
+		UUID packageId = UUID.randomUUID();
+		UUID subjectIdentity = new SqlitePortableIdentityRepository(database)
+				.findByLocalId(EntityType.SUBJECT, subjectId).orElseThrow().portableId();
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			new SqliteSubjectImportLedger(database).recordPackage(connection,
+					new SqliteSubjectImportLedger.PackageEntry(packageId, "a".repeat(64), UUID.randomUUID(),
+							subjectIdentity, "b".repeat(64), "c".repeat(64),
+							SqliteSubjectImportLedger.PackageOutcome.APPLIED, "fixture-backup.zip",
+							"Permission fixture"));
+			new SqliteImportedSubjectAuthorityRepository(database).recordImported(connection, subjectId, packageId);
+			connection.commit();
+		}
+	}
+
+	private String masterQuestionText(SqliteDatabase database) throws SQLException {
+		try (Connection connection = database.openConnection();
+				Statement statement = connection.createStatement();
+				ResultSet result = statement.executeQuery("""
+						SELECT q.question_text
+						FROM questions q
+						JOIN exam_booklets b
+						    ON b.id = q.booklet_id
+						JOIN exams e
+						    ON e.id = b.exam_id
+						WHERE e.exam_name = 'External Assessment'
+						  AND b.booklet_name = 'Paper 1'
+						  AND q.question_code = '1'
+						""")) {
+
+			// This fixture lookup uses stable business attributes.
+			// It must not assume master and contributor local IDs agree.
+			assertTrue(result.next());
+			String text = result.getString(1);
+			assertFalse(result.next());
+			return text;
+		}
+	}
+
+	private void mergeRefreshContribution(SqliteDatabase master, ManagedDataLayout layout, Path contribution)
+			throws Exception {
+		UUID packageId = new MasterContributionIntake(master).receive(contribution).received().packageId();
+		var review = new MasterContributionDecisionLedger(master).recordMerge(packageId);
+		new MasterContributionApplicationCoordinator(master).execute(review.reviewId(), contribution, layout);
+	}
+
 	private PendingPublication pendingPublication(Fixture fixture, ContributionPublicationJournal.State state,
 			String filename) throws Exception {
 		insertContributorQuestion(fixture, "Uncertain publication work");
@@ -4552,30 +4752,12 @@ class ContributionArchiveInspectorTest {
 		return new PendingPublication(journal, attempt, manifest, destination, staging);
 	}
 
-	private void copyTree(Path source, Path target) throws IOException {
-		if (!Files.exists(source)) {
-			return;
-		}
-		try (var paths = Files.walk(source)) {
-			for (Path path : paths.toList()) {
-				Path destination = target.resolve(source.relativize(path));
-				if (Files.isDirectory(path)) {
-					Files.createDirectories(destination);
-				} else {
-					Files.createDirectories(destination.getParent());
-					Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING);
-				}
-			}
-		}
-	}
-
-	private void restoreContributorFixture(Fixture fixture, Path databaseBackup, Path subjectsBackup)
-			throws IOException {
-		Path databasePath = ApplicationConfig.fromDataRoot(fixture.contributorRoot()).databasePath();
-		Files.deleteIfExists(Path.of(databasePath + "-wal"));
-		Files.deleteIfExists(Path.of(databasePath + "-shm"));
-		Files.copy(databaseBackup, databasePath, StandardCopyOption.REPLACE_EXISTING);
-		copyTree(subjectsBackup, fixture.contributorRoot().resolve("subjects"));
+	private Path publish(Fixture fixture, String text, String name) throws Exception {
+		insertContributorQuestion(fixture, text);
+		Path target = directory.resolve(name);
+		new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
+				.export(fixture.assignmentId(), target);
+		return target;
 	}
 
 	private Path publishNewContributorContext(Fixture fixture, String filename) throws Exception {
@@ -4788,33 +4970,134 @@ class ContributionArchiveInspectorTest {
 		}
 	}
 
-	private void assertAssignmentDisposed(Fixture fixture, UUID assignmentId) throws SQLException {
-		assertTrue(
-				new SqliteContributorAssignmentSessionRepository(fixture.contributor()).find(assignmentId).isEmpty());
-		assertEquals(1, count(fixture.contributor(), """
-				SELECT COUNT(*)
-				FROM corpus_disposal_operations
-				WHERE scope_id = '%s'
-				  AND state = 'VERIFIED'
-				""".formatted(assignmentId)));
-	}
-
-	private int count(SqliteDatabase database, String sql) throws SQLException {
-		try (Connection connection = database.openConnection();
-				Statement statement = connection.createStatement();
-				ResultSet result = statement.executeQuery(sql)) {
-			assertTrue(result.next());
-			int value = result.getInt(1);
-			assertFalse(result.next());
-			return value;
-		}
-	}
-
 	private byte[] readEntry(Path archive, String name) throws IOException {
 		try (ZipFile zip = ZipFile.builder().setPath(archive).get();
 				InputStream input = zip.getInputStream(zip.getEntry(name))) {
 			return input.readAllBytes();
 		}
+	}
+
+	private UUID recordHistoricalHeldReturn(SqliteDatabase database, Path archive) throws Exception {
+		var inspected = new ContributionArchiveInspector(database).inspect(archive);
+		var manifest = inspected.manifest();
+		var assignment = inspected.assignment();
+		UUID packageId = manifest.packageId();
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				try (PreparedStatement statement = connection.prepareStatement("""
+						INSERT INTO contribution_intake_packages (
+						    package_id,
+						    assignment_id,
+						    return_number,
+						    previous_package_id,
+						    baseline_snapshot_id,
+						    master_installation_id,
+						    contributor_id,
+						    origin_installation_id,
+						    archive_sha256,
+						    intake_status,
+						    received_at
+						)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'HELD_LINEAGE', ?)
+						""")) {
+					statement.setString(1, packageId.toString());
+					statement.setString(2, assignment.assignmentId().toString());
+					statement.setInt(3, inspected.returnNumber());
+					statement.setString(4,
+							inspected.previousPackageId() == null ? null : inspected.previousPackageId().toString());
+					statement.setString(5, assignment.baselineSnapshotId().toString());
+					statement.setString(6, assignment.masterInstallationId().toString());
+					statement.setString(7, assignment.contributorId().toString());
+					statement.setString(8, manifest.originInstallationId().toString());
+					statement.setString(9, inspected.archiveSha256());
+					statement.setString(10, manifest.createdAt().toString());
+					assertEquals(1, statement.executeUpdate());
+				}
+				try (PreparedStatement statement = connection.prepareStatement("""
+						INSERT INTO contribution_intake_proposals (
+						    package_id,
+						    record_type,
+						    record_id,
+						    proposed_revision_id,
+						    baseline_revision_id,
+						    record_jsonl
+						)
+						VALUES (?, ?, ?, ?, ?, ?)
+						""")) {
+					for (ExchangeRecord record : inspected.changes()) {
+						statement.setString(1, packageId.toString());
+						statement.setString(2, record.recordType());
+						statement.setString(3, record.recordId().toString());
+						statement.setString(4, record.revisionId().toString());
+						statement.setString(5,
+								record.baselineRevisionId() == null ? null : record.baselineRevisionId().toString());
+						statement.setBytes(6, encode(List.of(record)));
+						assertEquals(1, statement.executeUpdate());
+					}
+				}
+				connection.commit();
+			} catch (Exception | Error failure) {
+				try {
+					connection.rollback();
+				} catch (SQLException rollbackFailure) {
+					failure.addSuppressed(rollbackFailure);
+				}
+				throw failure;
+			}
+		}
+		return packageId;
+	}
+
+	private Path reidentifyContribution(Path original, boolean subsequentReturn) throws Exception {
+		ExamWorkManifest manifest = new ExamWorkArchiveValidator().validate(original, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		Map<String, byte[]> contents = new HashMap<>();
+		try (ZipFile zip = ZipFile.builder().setPath(original).get()) {
+			for (Entry entry : manifest.entries()) {
+				try (InputStream input = zip.getInputStream(zip.getEntry(entry.path()))) {
+					contents.put(entry.path(), input.readAllBytes());
+				}
+			}
+		}
+		String contextPath = "records/contribution-context.jsonl";
+		ExchangeRecord originalContext = new ExamWorkJsonlCodec()
+				.readRecords(new ByteArrayInputStream(contents.get(contextPath))).getFirst();
+		UUID replacementId = UUID.randomUUID();
+		ObjectNode values = (ObjectNode) originalContext.values();
+		values.put("package_id", replacementId.toString());
+		if (subsequentReturn) {
+			values.put("return_number", 2);
+			values.put("previous_return_package_id", manifest.packageId().toString());
+		} else {
+			values.put("return_number", 1);
+			values.putNull("previous_return_package_id");
+		}
+		ExchangeRecord replacementContext = new ExchangeRecord(originalContext.recordVersion(),
+				originalContext.recordType(), replacementId, replacementId, null, values);
+		contents.put(contextPath, encode(List.of(replacementContext)));
+
+		// Rebuild the manifest and entry digests so the resulting archive
+		// remains structurally valid despite its different return identity.
+		List<Entry> entries = manifest.entries().stream().map(entry -> new Entry(entry.path(), entry.role(),
+				contents.get(entry.path()).length, HexFormat.of().formatHex(digest(contents.get(entry.path())))))
+				.toList();
+		ExamWorkManifest replacement = new ExamWorkManifest(manifest.formatVersion(), replacementId,
+				manifest.packageType(), manifest.createdAt(), manifest.originInstallationId(),
+				manifest.intendedMasterInstallationId(), manifest.subjectId(), manifest.subjectName(),
+				manifest.assignmentId(), manifest.baselineSnapshotId(), manifest.producerApplicationVersion(),
+				manifest.minimumReaderApplicationVersion(), manifest.producerSchemaVersion(),
+				manifest.minimumReaderSchemaVersion(), manifest.scope(), entries);
+		Map<String, EntrySource> sources = new HashMap<>();
+		for (Map.Entry<String, byte[]> entry : contents.entrySet()) {
+			byte[] bytes = entry.getValue();
+			sources.put(entry.getKey(), () -> new ByteArrayInputStream(bytes));
+		}
+		Path destination = directory.resolve("competing-return-" + replacementId + ".examwork");
+		try (OutputStream output = Files.newOutputStream(destination)) {
+			new ExamWorkArchiveWriter().write(replacement, sources, output);
+		}
+		return destination;
 	}
 
 	private Path repackage(Path original, String modifiedPath, byte[] replacement) throws Exception {
@@ -4857,6 +5140,15 @@ class ContributionArchiveInspectorTest {
 		var snapshot = new ContributionSnapshotReader(snapshotPath).read(assignmentId);
 		assertEquals(snapshot.baselineRecords(), snapshot.currentRecords());
 		assertTrue(snapshot.delta().candidates().isEmpty());
+	}
+
+	private void restoreContributorFixture(Fixture fixture, Path databaseBackup, Path subjectsBackup)
+			throws IOException {
+		Path databasePath = ApplicationConfig.fromDataRoot(fixture.contributorRoot()).databasePath();
+		Files.deleteIfExists(Path.of(databasePath + "-wal"));
+		Files.deleteIfExists(Path.of(databasePath + "-shm"));
+		Files.copy(databaseBackup, databasePath, StandardCopyOption.REPLACE_EXISTING);
+		copyTree(subjectsBackup, fixture.contributorRoot().resolve("subjects"));
 	}
 
 	private ExchangeRecord withValues(ExchangeRecord original, ObjectNode values) {
