@@ -340,11 +340,12 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void completedAssignmentRejectsFurtherExportButAcceptsExactReplay() throws Exception {
+	void completedAssignmentRejectsFurtherExportAndIntakeReplay() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Accepted contributor revision", "accepted-return.examwork");
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		UUID packageId = intake.receive(archive).received().packageId();
+		var receipt = intake.receive(archive);
+		UUID packageId = receipt.received().packageId();
 		ExchangeRecord proposed = intake.proposedChanges(packageId).getFirst();
 		var key = new MasterContributionDecisionLedger.RecordKey(proposed.recordType(), proposed.recordId());
 		var review = new MasterContributionDecisionLedger(fixture.master()).record(packageId,
@@ -355,14 +356,15 @@ class ContributionArchiveInspectorTest {
 		assertThrows(IllegalStateException.class,
 				() -> new ContributionExporter(fixture.contributor(), new ManagedDataLayout(fixture.contributorRoot()))
 						.export(fixture.assignmentId(), directory.resolve("late-return.examwork")));
+		int packages = count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages");
+		int proposals = count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals");
 
-		// Retrying transfer of the original package does not create
-		// a competing second return.
-		var replay = intake.receive(archive);
-		assertTrue(replay.duplicate());
-		assertEquals(packageId, replay.received().packageId());
-
-		// A completed assignment cannot be approved for another merge.
+		// Closed assignments no longer permit intake retry, even when
+		// the original archive is identical.
+		assertThrows(PackageFormatException.class, () -> intake.receive(archive));
+		assertEquals(packages, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+		assertEquals(proposals, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+		assertEquals(receipt.received(), intake.find(packageId).orElseThrow());
 		assertThrows(PackageFormatException.class,
 				() -> new MasterContributionDecisionLedger(fixture.master()).recordMerge(packageId));
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
@@ -2420,26 +2422,26 @@ class ContributionArchiveInspectorTest {
 		WorkAssignmentLedger assignments = new WorkAssignmentLedger(fixture.master());
 		assignments.closeWithoutReturn(fixture.assignmentId(),
 				"Coordinator cancelled assignment before receiving work");
+
+		// Reconstruct evidence that could have been retained by an earlier
+		// application release. Current intake must not create this evidence.
+		UUID packageId = recordHistoricalHeldReturn(fixture.master(), archive);
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		var received = intake.receive(archive);
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.received().status());
-		UUID packageId = received.received().packageId();
+		var received = intake.find(packageId).orElseThrow();
+		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.status());
+		assertThrows(PackageFormatException.class, () -> intake.receive(archive));
 		ExchangeRecord proposal = intake.proposedChanges(packageId).getFirst();
 		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
 		MasterContributionDecisionLedger decisions = new MasterContributionDecisionLedger(fixture.master());
-
-		// The simplified merge workflow must not approve a late
-		// return from an already cancelled assignment.
 		assertThrows(PackageFormatException.class, () -> decisions.recordMerge(packageId));
-
-		// Cancelled assignments cannot be reopened by choosing QUEUE_APPLY.
 		assertThrows(IllegalArgumentException.class,
 				() -> decisions.record(packageId, Map.of(key, MasterContributionDecisionLedger.Choice.QUEUE_APPLY),
 						"Invalid attempt to apply cancelled assignment"));
 
-		// HOLD records the evidence without authorising changes.
+		// Historical HOLD decisions remain supported, but cannot authorise
+		// authoritative corpus changes.
 		var held = decisions.record(packageId, Map.of(key, MasterContributionDecisionLedger.Choice.HOLD),
-				"Preserve late contribution as rejected lineage");
+				"Preserve historical rejected lineage");
 		assertEquals(MasterContributionDecisionLedger.Choice.HOLD, held.decisions().getFirst().choice());
 		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
 				held.decisions().getFirst().preliminaryStatus());
@@ -2724,31 +2726,77 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
-	void masterIntakeKeepsCancelledReturnHeldAcrossReplays() throws Exception {
+	void masterIntakeRejectsCancelledReturnWithoutRecordingEvidence() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Contributor return after cancellation", "late-first-return.examwork");
 		new WorkAssignmentLedger(fixture.master()).closeWithoutReturn(fixture.assignmentId(),
 				"Assignment cancelled before package arrival");
+		var inspected = new ContributionArchiveInspector(fixture.master()).inspect(archive);
+		UUID packageId = inspected.manifest().packageId();
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		var first = intake.receive(archive);
-		assertFalse(first.duplicate());
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, first.received().status());
-		var replay = intake.receive(archive);
-		assertTrue(replay.duplicate());
-		assertEquals(first.received(), replay.received());
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE,
-				intake.find(first.received().packageId()).orElseThrow().status());
-		MasterContributionReviewPlanner planner = new MasterContributionReviewPlanner(fixture.master());
-		var review = planner.plan(first.received().packageId());
-		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
-				review.assessments().getFirst().status());
 
-		// Historical assessment remains available, but a late return
-		// for a cancelled assignment must not open actionable review.
-		assertTrue(planner.planPending(first.received().packageId()).isEmpty());
+		// Neither the original late return nor repeated delivery may
+		// create intake evidence.
+		for (int attempt = 0; attempt < 2; attempt++) {
+			assertThrows(PackageFormatException.class, () -> intake.receive(archive));
+			assertTrue(intake.find(packageId).isEmpty());
+			assertTrue(intake.proposedChanges(packageId).isEmpty());
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+		}
+		assertEquals(WorkAssignmentLedger.State.CANCELLED,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		assertNull(questionTextForCode(fixture.master(), "2"));
 		fixture.master().verifySchema();
+		fixture.master().verifyIntegrity();
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void masterIntakeRejectsCompetingAndSubsequentReturns(boolean subsequentReturn) throws Exception {
+		Fixture fixture = fixture();
+		Path original = publish(fixture, "Legitimate final contributor submission", "legitimate-return.examwork");
+		Path competing = reidentifyContribution(original, subsequentReturn);
+
+		// Establish that the competing archive is structurally valid.
+		// It must be rejected because of assignment lifecycle and lineage,
+		// not because of malformed archive contents.
+		var inspected = new ContributionArchiveInspector(fixture.master()).inspect(competing);
+		UUID competingId = inspected.manifest().packageId();
+		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
+		if (subsequentReturn) {
+
+			// A subsequent return cannot arrive before the final first return.
+			assertThrows(PackageFormatException.class, () -> intake.receive(competing));
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+			assertEquals(0, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+		}
+		var first = intake.receive(original);
+		UUID originalId = first.received().packageId();
+		assertNotEquals(originalId, competingId);
+		int proposals = count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals");
+		assertThrows(PackageFormatException.class, () -> intake.receive(competing));
+		assertTrue(intake.find(competingId).isEmpty());
+		assertEquals(first.received(), intake.find(originalId).orElseThrow());
+		assertEquals(1, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
+		assertEquals(proposals, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_proposals"));
+
+		// Refusing the competing return must not poison the legitimate
+		// first return or prevent its review and application.
+		assertTrue(new MasterContributionReviewPlanner(fixture.master()).planPending(originalId).isPresent());
+		var retry = intake.receive(original);
+		assertTrue(retry.duplicate());
+		assertEquals(first.received(), retry.received());
+		ExchangeRecord proposal = intake.proposedChanges(originalId).getFirst();
+		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
+		var review = new MasterContributionDecisionLedger(fixture.master()).record(originalId,
+				Map.of(key, MasterContributionDecisionLedger.Choice.QUEUE_APPLY), "Accept legitimate final return");
+		var applied = new MasterContributionApplicationCoordinator(fixture.master()).execute(review.reviewId());
+		assertFalse(applied.duplicate());
+		assertEquals("Legitimate final contributor submission", questionTextForCode(fixture.master(), "2"));
+		assertEquals(WorkAssignmentLedger.State.COMPLETE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
 		fixture.master().verifyIntegrity();
 	}
 
@@ -2772,6 +2820,31 @@ class ContributionArchiveInspectorTest {
 	}
 
 	@Test
+	void masterIntakeRejectsWrongTypeAndForeignReturnsWithoutMutation() throws Exception {
+		Fixture fixture = fixture();
+		Path archive = publish(fixture, "Valid contributor submission", "foreign-return.examwork");
+		MasterContributionIntake masterIntake = new MasterContributionIntake(fixture.master());
+
+		// An issued Work Assignment is a valid archive, but is not
+		// a Contribution and must not enter the intake workflow.
+		assertThrows(PackageFormatException.class, () -> masterIntake.receive(directory.resolve("issued.examwork")));
+		SqliteDatabase empty = new SqliteDatabase(directory.resolve("foreign-master.db"));
+		empty.initialiseSchema();
+		assertThrows(PackageFormatException.class, () -> new MasterContributionIntake(empty).receive(archive));
+		assertThrows(PackageFormatException.class,
+				() -> new MasterContributionIntake(fixture.contributor()).receive(archive));
+		for (SqliteDatabase database : List.of(fixture.master(), fixture.contributor(), empty)) {
+			assertEquals(0, count(database, "SELECT COUNT(*) FROM contribution_intake_packages"));
+			assertEquals(0, count(database, "SELECT COUNT(*) FROM contribution_intake_proposals"));
+			database.verifyIntegrity();
+		}
+		assertEquals(WorkAssignmentLedger.State.ACTIVE,
+				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
+		assertEquals("Biology question", masterQuestionText(fixture.master()));
+		assertNull(questionTextForCode(fixture.master(), "2"));
+	}
+
+	@Test
 	void masterPendingReviewCanResumeAfterCancellationUntilApplication() throws Exception {
 		Fixture fixture = fixture();
 		Path archive = publish(fixture, "Contributor work awaiting reconciliation", "pending-review.examwork");
@@ -2785,24 +2858,18 @@ class ContributionArchiveInspectorTest {
 		assertEquals(MasterContributionReviewPlanner.ReviewStatus.READY_NEW,
 				firstPlan.assessments().getFirst().status());
 
-		// Simulate cancelling the first review without recording
-		// decisions or applying the proposed records.
+		// Simulate cancellation of review rather than cancellation of
+		// the underlying assignment.
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		assertNull(questionTextForCode(fixture.master(), "2"));
 		assertEquals(WorkAssignmentLedger.State.ACTIVE,
 				new WorkAssignmentLedger(fixture.master()).find(fixture.assignmentId()).orElseThrow().state());
-
-		// Reimport the identical archive. Receipt duplication must
-		// not prevent the pending contribution from being reviewed.
 		var secondReceipt = intake.receive(archive);
 		assertTrue(secondReceipt.duplicate());
 		assertEquals(firstReceipt.received(), secondReceipt.received());
 		var secondPlan = planner.planPending(packageId).orElseThrow();
 		assertEquals(firstPlan.assessments(), secondPlan.assessments());
 		assertNull(questionTextForCode(fixture.master(), "2"));
-
-		// Reopen the database through new service instances,
-		// representing a later application session after cancellation.
 		ApplicationConfig config = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
 		SqliteDatabase reopened = new SqliteDatabase(config.databasePath());
 		MasterContributionIntake reopenedIntake = new MasterContributionIntake(reopened);
@@ -2813,8 +2880,6 @@ class ContributionArchiveInspectorTest {
 		var thirdPlan = reopenedPlanner.planPending(packageId).orElseThrow();
 		assertEquals(firstPlan.assessments(), thirdPlan.assessments());
 		assertNull(questionTextForCode(reopened, "2"));
-
-		// Apply the contribution exactly once.
 		ExchangeRecord proposal = reopenedIntake.proposedChanges(packageId).getFirst();
 		var key = new MasterContributionDecisionLedger.RecordKey(proposal.recordType(), proposal.recordId());
 		var review = new MasterContributionDecisionLedger(reopened).record(packageId,
@@ -2828,12 +2893,13 @@ class ContributionArchiveInspectorTest {
 		assertEquals(WorkAssignmentLedger.State.COMPLETE,
 				new WorkAssignmentLedger(reopened).find(fixture.assignmentId()).orElseThrow().state());
 
-		// Once application and closure have committed, an identical
-		// archive must no longer reopen the review.
-		var completedReplay = reopenedIntake.receive(archive);
-		assertTrue(completedReplay.duplicate());
-		assertEquals(firstReceipt.received(), completedReplay.received());
+		// The same archive was retryable while review remained pending.
+		// Completion removes intake eligibility permanently.
+		assertThrows(PackageFormatException.class, () -> reopenedIntake.receive(archive));
+		assertEquals(firstReceipt.received(), reopenedIntake.find(packageId).orElseThrow());
 		assertTrue(reopenedPlanner.planPending(packageId).isEmpty());
+		assertEquals(1, count(reopened, "SELECT COUNT(*) FROM contribution_intake_packages"));
+		assertEquals(1, count(reopened, "SELECT COUNT(*) FROM contribution_intake_proposals"));
 		assertEquals("Contributor work awaiting reconciliation", questionTextForCode(reopened, "2"));
 		reopened.verifySchema();
 		reopened.verifyIntegrity();
@@ -2965,26 +3031,30 @@ class ContributionArchiveInspectorTest {
 	@Test
 	void masterReviewKeepsCancelledAssignmentReturnHeld() throws Exception {
 		Fixture fixture = fixture();
-		Path archive = publish(fixture, "Late contributor Question", "review-late-return.examwork");
+		Path archive = publish(fixture, "Historical late contributor Question", "review-late-return.examwork");
 		new WorkAssignmentLedger(fixture.master()).closeWithoutReturn(fixture.assignmentId(),
 				"Cancelled before contribution was received");
+		UUID packageId = recordHistoricalHeldReturn(fixture.master(), archive);
 		MasterContributionIntake intake = new MasterContributionIntake(fixture.master());
-		var received = intake.receive(archive);
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.received().status());
+		var received = intake.find(packageId).orElseThrow();
+		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE, received.status());
 		MasterContributionReviewPlanner planner = new MasterContributionReviewPlanner(fixture.master());
-		var firstReview = planner.plan(received.received().packageId());
+		var firstReview = planner.plan(packageId);
 		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
 				firstReview.assessments().getFirst().status());
+		assertTrue(planner.planPending(packageId).isEmpty());
 
-		// Repeated inspection must not promote a cancelled return.
-		var repeated = intake.receive(archive);
-		assertTrue(repeated.duplicate());
-		var secondReview = planner.plan(received.received().packageId());
-		assertEquals(MasterContributionReviewPlanner.ReviewStatus.HELD_LINEAGE,
-				secondReview.assessments().getFirst().status());
-		assertEquals(MasterContributionIntake.IntakeStatus.HELD_LINEAGE,
-				intake.find(received.received().packageId()).orElseThrow().status());
+		// Historical evidence remains readable, but redelivery must not
+		// promote the cancelled return into an actionable submission.
+		assertThrows(PackageFormatException.class, () -> intake.receive(archive));
+		var secondReview = planner.plan(packageId);
+		assertEquals(firstReview.assessments(), secondReview.assessments());
+		assertEquals(received, intake.find(packageId).orElseThrow());
+		assertTrue(planner.planPending(packageId).isEmpty());
+		assertEquals(1, count(fixture.master(), "SELECT COUNT(*) FROM contribution_intake_packages"));
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
+		assertNull(questionTextForCode(fixture.master(), "2"));
+		fixture.master().verifyIntegrity();
 	}
 
 	@Test
@@ -4905,6 +4975,129 @@ class ContributionArchiveInspectorTest {
 				InputStream input = zip.getInputStream(zip.getEntry(name))) {
 			return input.readAllBytes();
 		}
+	}
+
+	private UUID recordHistoricalHeldReturn(SqliteDatabase database, Path archive) throws Exception {
+		var inspected = new ContributionArchiveInspector(database).inspect(archive);
+		var manifest = inspected.manifest();
+		var assignment = inspected.assignment();
+		UUID packageId = manifest.packageId();
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				try (PreparedStatement statement = connection.prepareStatement("""
+						INSERT INTO contribution_intake_packages (
+						    package_id,
+						    assignment_id,
+						    return_number,
+						    previous_package_id,
+						    baseline_snapshot_id,
+						    master_installation_id,
+						    contributor_id,
+						    origin_installation_id,
+						    archive_sha256,
+						    intake_status,
+						    received_at
+						)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'HELD_LINEAGE', ?)
+						""")) {
+					statement.setString(1, packageId.toString());
+					statement.setString(2, assignment.assignmentId().toString());
+					statement.setInt(3, inspected.returnNumber());
+					statement.setString(4,
+							inspected.previousPackageId() == null ? null : inspected.previousPackageId().toString());
+					statement.setString(5, assignment.baselineSnapshotId().toString());
+					statement.setString(6, assignment.masterInstallationId().toString());
+					statement.setString(7, assignment.contributorId().toString());
+					statement.setString(8, manifest.originInstallationId().toString());
+					statement.setString(9, inspected.archiveSha256());
+					statement.setString(10, manifest.createdAt().toString());
+					assertEquals(1, statement.executeUpdate());
+				}
+				try (PreparedStatement statement = connection.prepareStatement("""
+						INSERT INTO contribution_intake_proposals (
+						    package_id,
+						    record_type,
+						    record_id,
+						    proposed_revision_id,
+						    baseline_revision_id,
+						    record_jsonl
+						)
+						VALUES (?, ?, ?, ?, ?, ?)
+						""")) {
+					for (ExchangeRecord record : inspected.changes()) {
+						statement.setString(1, packageId.toString());
+						statement.setString(2, record.recordType());
+						statement.setString(3, record.recordId().toString());
+						statement.setString(4, record.revisionId().toString());
+						statement.setString(5,
+								record.baselineRevisionId() == null ? null : record.baselineRevisionId().toString());
+						statement.setBytes(6, encode(List.of(record)));
+						assertEquals(1, statement.executeUpdate());
+					}
+				}
+				connection.commit();
+			} catch (Exception | Error failure) {
+				try {
+					connection.rollback();
+				} catch (SQLException rollbackFailure) {
+					failure.addSuppressed(rollbackFailure);
+				}
+				throw failure;
+			}
+		}
+		return packageId;
+	}
+
+	private Path reidentifyContribution(Path original, boolean subsequentReturn) throws Exception {
+		ExamWorkManifest manifest = new ExamWorkArchiveValidator().validate(original, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		Map<String, byte[]> contents = new HashMap<>();
+		try (ZipFile zip = ZipFile.builder().setPath(original).get()) {
+			for (Entry entry : manifest.entries()) {
+				try (InputStream input = zip.getInputStream(zip.getEntry(entry.path()))) {
+					contents.put(entry.path(), input.readAllBytes());
+				}
+			}
+		}
+		String contextPath = "records/contribution-context.jsonl";
+		ExchangeRecord originalContext = new ExamWorkJsonlCodec()
+				.readRecords(new ByteArrayInputStream(contents.get(contextPath))).getFirst();
+		UUID replacementId = UUID.randomUUID();
+		ObjectNode values = (ObjectNode) originalContext.values();
+		values.put("package_id", replacementId.toString());
+		if (subsequentReturn) {
+			values.put("return_number", 2);
+			values.put("previous_return_package_id", manifest.packageId().toString());
+		} else {
+			values.put("return_number", 1);
+			values.putNull("previous_return_package_id");
+		}
+		ExchangeRecord replacementContext = new ExchangeRecord(originalContext.recordVersion(),
+				originalContext.recordType(), replacementId, replacementId, null, values);
+		contents.put(contextPath, encode(List.of(replacementContext)));
+
+		// Rebuild the manifest and entry digests so the resulting archive
+		// remains structurally valid despite its different return identity.
+		List<Entry> entries = manifest.entries().stream().map(entry -> new Entry(entry.path(), entry.role(),
+				contents.get(entry.path()).length, HexFormat.of().formatHex(digest(contents.get(entry.path())))))
+				.toList();
+		ExamWorkManifest replacement = new ExamWorkManifest(manifest.formatVersion(), replacementId,
+				manifest.packageType(), manifest.createdAt(), manifest.originInstallationId(),
+				manifest.intendedMasterInstallationId(), manifest.subjectId(), manifest.subjectName(),
+				manifest.assignmentId(), manifest.baselineSnapshotId(), manifest.producerApplicationVersion(),
+				manifest.minimumReaderApplicationVersion(), manifest.producerSchemaVersion(),
+				manifest.minimumReaderSchemaVersion(), manifest.scope(), entries);
+		Map<String, EntrySource> sources = new HashMap<>();
+		for (Map.Entry<String, byte[]> entry : contents.entrySet()) {
+			byte[] bytes = entry.getValue();
+			sources.put(entry.getKey(), () -> new ByteArrayInputStream(bytes));
+		}
+		Path destination = directory.resolve("competing-return-" + replacementId + ".examwork");
+		try (OutputStream output = Files.newOutputStream(destination)) {
+			new ExamWorkArchiveWriter().write(replacement, sources, output);
+		}
+		return destination;
 	}
 
 	private Path repackage(Path original, String modifiedPath, byte[] replacement) throws Exception {
