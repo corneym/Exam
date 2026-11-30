@@ -3921,6 +3921,12 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private boolean isWorkPackageImportBusy() {
+		return packageImportInProgress || contributorAssignmentInstallationRequest != 0
+				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
+				|| (applicationBusyOverlay != null && applicationBusyOverlay.isBusy());
+	}
+
 	private String legacyPaperCode(String bookletName) {
 		return switch (bookletName) {
 		case "MCQ booklet", "MCQ" -> "MCQ";
@@ -4392,6 +4398,10 @@ public class QuestionBankApplication extends Application {
 		ButtonType result = dialog.showAndWait().orElse(ButtonType.CANCEL);
 		if (result != MasterContributionReviewDialog.MERGE || openingGeneration != protectedOperationGeneration) {
 			packageImportInProgress = false;
+
+			// Cancelling review does not close the assignment. Resolve
+			// fresh eligibility so the same archive can be imported again.
+			updateProtectedOperationActions();
 			return;
 		}
 		Path backupDirectory = config.dataRoot().resolve("backups").resolve("pre-import").toAbsolutePath().normalize();
@@ -6451,10 +6461,17 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showImportWorkPackage(Stage primaryStage, ApplicationConfig config, ExamWorkPackageType expectedType) {
-		if (packageImportInProgress || contributorAssignmentInstallationRequest != 0
-				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
-				|| applicationBusyOverlay.isBusy()) {
+		if (isWorkPackageImportBusy()) {
 			return;
+		}
+		if (expectedType == ExamWorkPackageType.CONTRIBUTION) {
+
+			// Availability may have changed since the Import menu was
+			// displayed. Recheck before opening the native file chooser.
+			updateProtectedOperationActions();
+			if (contributionImportMenuItem == null || contributionImportMenuItem.isDisable()) {
+				return;
+			}
 		}
 		if (!allowWorkingSubjectChange()) {
 			return;
@@ -8537,13 +8554,12 @@ public class QuestionBankApplication extends Application {
 
 	private void startWorkPackageImport(Stage primaryStage, ApplicationConfig config, Path archive,
 			ExamWorkPackageType expectedType) {
-		if (packageImportInProgress || contributorAssignmentInstallationRequest != 0
-				|| contributorAssignmentIssuanceRunning || contributionExportRunning || contributorRemovalRunning
-				|| applicationBusyOverlay.isBusy()) {
+		if (isWorkPackageImportBusy()) {
 			return;
 		}
 		String title = WorkPackageImportRoute.title(expectedType);
 		packageImportInProgress = true;
+		updateProtectedOperationActions();
 		Task<ExamWorkManifest> task = new ApplicationBackgroundTask<>(() -> {
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 
@@ -8570,6 +8586,7 @@ public class QuestionBankApplication extends Application {
 				case SUBJECT_SNAPSHOT -> startLiveSubjectSnapshotReview(primaryStage, config, archive);
 				case WORK_ASSIGNMENT -> {
 					packageImportInProgress = false;
+					updateProtectedOperationActions();
 					confirmContributorAssignmentInstallation(primaryStage, config, archive);
 				}
 				case CONTRIBUTION -> startCoordinatorContributionReview(primaryStage, config, archive);
@@ -8578,6 +8595,7 @@ public class QuestionBankApplication extends Application {
 				}
 			} catch (RuntimeException failure) {
 				packageImportInProgress = false;
+				updateProtectedOperationActions();
 				showAlert(Alert.AlertType.ERROR, title, "The selected workflow could not be started.",
 						failureMessage(failure));
 			}
@@ -8585,6 +8603,7 @@ public class QuestionBankApplication extends Application {
 		task.setOnFailed(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, "Invalid Work Package",
 					"The selected package could not be validated for this import.",
 					failureMessage(task.getException()));
@@ -8592,6 +8611,7 @@ public class QuestionBankApplication extends Application {
 		task.setOnCancelled(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 		});
 		Thread worker = new Thread(task, "examwork-package-inspection");
 		worker.setDaemon(true);
@@ -8601,6 +8621,7 @@ public class QuestionBankApplication extends Application {
 		} catch (RuntimeException failure) {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, title, "The package inspection could not be started.",
 					failureMessage(failure));
 		}
@@ -8669,13 +8690,19 @@ public class QuestionBankApplication extends Application {
 		boolean incorporation = false;
 		if (workingSubject != null && applicationConfig != null) {
 			try {
-				var scope = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()))
-						.resolve(workingSubject);
+				var resolver = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()));
+				var scope = resolver.resolve(workingSubject);
 				output = scope.permitsOutput();
-				incorporation = scope.permitsContributionIncorporation();
+
+				// Coordinator context alone is insufficient. At least
+				// one locally authoritative assignment must remain active
+				// and available for a Contribution.
+				incorporation = scope.permitsContributionIncorporation() && activeAssignmentContext == null
+						&& !isWorkPackageImportBusy() && resolver.hasOutstandingCoordinatorAssignments();
 			} catch (SQLException | RuntimeException failure) {
 
-				// Unknown authority never enables protected actions.
+				// Unknown authority or assignment eligibility never
+				// enables Contribution import.
 			}
 		}
 		if (revisionExportMenuItem != null) {

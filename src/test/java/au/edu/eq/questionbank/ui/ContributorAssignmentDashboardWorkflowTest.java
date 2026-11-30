@@ -64,22 +64,28 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.audit.BookletCorpusStatus;
 import au.edu.eq.questionbank.service.audit.ExamCorpusStatus;
 import au.edu.eq.questionbank.service.audit.QuestionCorpusWorkItem;
+import au.edu.eq.questionbank.service.workpackage.ContributionExporter;
 import au.edu.eq.questionbank.service.workpackage.ContributionSnapshotReader;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkPackageType;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributionReturnLedger;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportCoordinator;
 import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotExporter;
+import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotIntakePreview;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentExporter;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentInstallationCoordinator;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentIssuanceService;
+import au.edu.eq.questionbank.service.workpackage.WorkAssignmentLedger;
 import au.edu.eq.questionbank.ui.audit.CorpusDashboardPane;
 import au.edu.eq.questionbank.ui.capture.AnswerCapturePane;
 import au.edu.eq.questionbank.ui.capture.QuestionCapturePane;
+import au.edu.eq.questionbank.ui.curriculum.CurriculumSelectorPane;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.concurrent.Worker;
+import javafx.event.Event;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
@@ -93,6 +99,7 @@ import javafx.scene.control.MenuBar;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 
@@ -327,6 +334,185 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertEquals(assignmentId, sessions().active().orElseThrow().assignmentId());
 		assertFalse(contribution.isDisable());
 		assertTrue(snapshot.isDisable());
+	}
+
+	@Test
+	void contributionImportAvailabilityTracksCoordinatorLifecycle(FxRobot robot) throws Exception {
+		awaitAssignedDashboard(robot);
+		Path root = assignmentArchive.getParent();
+		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
+		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
+		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
+		WorkAssignmentLedger ledger = new WorkAssignmentLedger(master);
+		var issued = ledger.find(assignmentId).orElseThrow();
+		var session = sessions().active().orElseThrow();
+
+		// The contributor installation must not enable coordinator import.
+		awaitContributionImportState(true);
+		Subject workerSubject = new Subject(session.subjectLocalId(), "Biology");
+		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(worker);
+		var syllabus = curriculum.findVersionsForSubject(workerSubject).stream().filter(SyllabusVersion::isCurrent)
+				.findFirst().orElseThrow();
+		var classification = curriculum.findReviewNodes(syllabus).stream()
+				.filter(node -> node.getLevel() == CurriculumLevel.DESCRIPTOR).findFirst().orElseThrow();
+		SqliteExamWriter workerExams = new SqliteExamWriter(worker);
+		Exam workerExam = workerExams.findExamsForSubject(workerSubject).stream()
+				.filter(exam -> exam.getId() == session.examLocalId()).findFirst().orElseThrow();
+		ExamBooklet booklet = workerExams.findExamBooklets(workerExam).stream()
+				.filter(candidate -> "Paper 1".equals(candidate.getName())).findFirst().orElseThrow();
+
+		// Capture real contributor work using the production persistence
+		// service so the incoming archive can be merged normally.
+		new SqliteQuestionCaptureService(worker)
+				.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW, booklet,
+						null, "Q2", 1, List.of(new QuestionRegion(booklet, 1, 0.10, 0.30, 0.70, 0.12)), classification,
+						QuestionResponseType.MULTIPLE_CHOICE, null, null, false));
+		Path archive = root.resolve("coordinator-import-test.examwork");
+		new ContributionExporter(worker, new ManagedDataLayout(contributor.dataRoot())).export(assignmentId, archive);
+		assertTrue(Files.isRegularFile(archive));
+		Subject masterSubject = new Subject(1, "Biology");
+		Exam masterExam = new Exam(31, masterSubject, new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+
+		// Restart the application against the authoritative coordinator.
+		restartForContributionImportTest(robot, coordinator, masterSubject);
+		awaitAssignedDashboard(robot);
+		awaitContributionImportState(false);
+		assertEquals(WorkAssignmentLedger.State.ACTIVE, ledger.find(assignmentId).orElseThrow().state());
+
+		// A missing Working Subject must retain the existing context
+		// restriction even though an assignment is outstanding.
+		robot.interact(() -> field("curriculumSelectorPane", CurriculumSelectorPane.class).selectSubject(null));
+		awaitContributionImportState(true);
+		robot.interact(
+				() -> field("curriculumSelectorPane", CurriculumSelectorPane.class).selectSubject(masterSubject));
+		awaitAssignedDashboard(robot);
+		awaitContributionImportState(false);
+
+		// Exercise the actual menu refresh callback while the application
+		// is logically busy, independently of pointer hit-testing.
+		robot.interact(() -> {
+			long request = busyOverlay().begin("Testing import restrictions");
+			assertTrue(request > 0);
+			try {
+				refreshContributionImportMenu();
+				assertTrue(field("contributionImportMenuItem", MenuItem.class).isDisable());
+			} finally {
+				busyOverlay().finish(request);
+				refreshContributionImportMenu();
+			}
+			assertFalse(field("contributionImportMenuItem", MenuItem.class).isDisable());
+		});
+
+		// Enter the real import workflow immediately after file selection.
+		// The OS-native chooser is deliberately outside the test boundary.
+		Platform.runLater(() -> invoke("startWorkPackageImport",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class, ExamWorkPackageType.class },
+				primaryStage, coordinator, archive, ExamWorkPackageType.CONTRIBUTION));
+		DialogPane firstReview = awaitDialog(robot, "Review Contribution");
+		robot.interact(() -> {
+			assertTrue(field("packageImportInProgress", Boolean.class));
+			assertTrue(field("contributionImportMenuItem", MenuItem.class).isDisable());
+			((ButtonBase) firstReview.lookupButton(ButtonType.CANCEL)).fire();
+		});
+
+		// Cancelling review must restore eligibility without another
+		// assignment being issued.
+		awaitContributionImportState(false);
+		assertEquals(WorkAssignmentLedger.State.ACTIVE, ledger.find(assignmentId).orElseThrow().state());
+		assertTrue(new SqliteQuestionRepository(master).findAll().stream()
+				.noneMatch(question -> "Q2".equals(question.getQuestionCode())));
+
+		// Reopen the same archive and approve the pending review.
+		Platform.runLater(() -> invoke("startWorkPackageImport",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class, ExamWorkPackageType.class },
+				primaryStage, coordinator, archive, ExamWorkPackageType.CONTRIBUTION));
+		DialogPane secondReview = awaitDialog(robot, "Review Contribution");
+		robot.interact(() -> {
+			ButtonBase merge = (ButtonBase) secondReview.lookupButton(MasterContributionReviewDialog.MERGE);
+			assertFalse(merge.isDisabled());
+			merge.fire();
+		});
+		acknowledgeDialog(robot, "Contribution Merged", "The contribution has been merged successfully.");
+		assertEquals(WorkAssignmentLedger.State.COMPLETE, ledger.find(assignmentId).orElseThrow().state());
+		assertTrue(new SqliteQuestionRepository(master).findAll().stream()
+				.anyMatch(question -> "Q2".equals(question.getQuestionCode())));
+
+		// Completion of the last outstanding assignment must disable
+		// import without requiring the application to be restarted.
+		awaitContributionImportState(true);
+		UUID replacementId = UUID.randomUUID();
+		var request = new WorkAssignmentExporter.Request(masterExam, replacementId, issued.contributorId(),
+				issued.contributorName(), false, root.resolve("replacement-coordinator-assignment.examwork"));
+		Platform.runLater(() -> invoke("startContributorAssignmentIssuance",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, WorkAssignmentExporter.Request.class },
+				primaryStage, coordinator, request));
+		acknowledgeDialog(robot, "Contributor Assignment Created", "The assignment has been issued.");
+		assertEquals(WorkAssignmentLedger.State.ACTIVE, ledger.find(replacementId).orElseThrow().state());
+		awaitContributionImportState(false);
+
+		// Exercise the production cancellation workflow and its
+		// automatic Dashboard and protected-action refresh.
+		Platform.runLater(() -> invoke("showCloseContributorAssignment", new Class<?>[] { Exam.class }, masterExam));
+		DialogPane explanation = awaitDialog(robot, "Close Work Package");
+		robot.interact(() -> {
+			TextField reason = (TextField) explanation.lookup(".text-field");
+			reason.setText("Cancel replacement assignment during regression test");
+			((ButtonBase) explanation.lookupButton(ButtonType.OK)).fire();
+		});
+		DialogPane confirmation = awaitDialog(robot, "Close Work Package");
+		robot.interact(() -> {
+			assertEquals("Unlock this Exam without importing work?", confirmation.getHeaderText());
+			ButtonType closeType = confirmation.getButtonTypes().stream()
+					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OK_DONE).findFirst().orElseThrow();
+			((ButtonBase) confirmation.lookupButton(closeType)).fire();
+		});
+		acknowledgeDialog(robot, "Work Package Closed", "The assignment has been cancelled.");
+		assertEquals(WorkAssignmentLedger.State.CANCELLED, ledger.find(replacementId).orElseThrow().state());
+		awaitContributionImportState(true);
+		master.verifyIntegrity();
+	}
+
+	@Test
+	void contributionImportRemainsUnavailableInEmptyAndHodInstallations(FxRobot robot) throws Exception {
+		awaitAssignedDashboard(robot);
+		Path root = assignmentArchive.getParent();
+		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
+		ApplicationConfig hod = ApplicationConfig.fromDataRoot(root.resolve("hod"));
+		Files.createDirectories(hod.dataRoot());
+		SqliteDatabase hodDatabase = new SqliteDatabase(hod.databasePath());
+		hodDatabase.initialiseSchema();
+
+		// An empty installation has neither a Working Subject nor an
+		// outstanding locally issued assignment.
+		restartForContributionImportTest(robot, hod, null);
+		robot.interact(() -> {
+			assertNull(field("workingSubject", Subject.class));
+			assertTrue(field("contributionImportMenuItem", MenuItem.class).isDisable());
+		});
+		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
+		Path snapshot = root.resolve("hod-import-menu-snapshot.examwork");
+		new SubjectSnapshotExporter(master, new ManagedDataLayout(coordinator.dataRoot())).export(1L, snapshot);
+		var preview = new SubjectSnapshotIntakePreview(hodDatabase).inspect(snapshot);
+		assertTrue(new SubjectImportCoordinator(hod).executeNewSubject(preview, snapshot).applied());
+		Subject importedSubject = new SqliteQuestionRepository(hodDatabase).findAll().getFirst().getExam().getSubject();
+
+		// A populated HoD installation must remain ineligible even
+		// when its originating coordinator has an outstanding assignment.
+		restartForContributionImportTest(robot, hod, importedSubject);
+		awaitAssignedDashboard(robot);
+		awaitContributionImportState(true);
+		robot.interact(() -> {
+			assertEquals(importedSubject, field("workingSubject", Subject.class));
+			refreshContributionImportMenu();
+			assertTrue(field("contributionImportMenuItem", MenuItem.class).isDisable());
+
+			// Read-only examination output remains available in HoD
+			// context; the new import restriction must not disable it.
+			assertFalse(field("revisionExportMenuItem", MenuItem.class).isDisable());
+			assertFalse(field("scormExportMenuItem", MenuItem.class).isDisable());
+			assertFalse(field("examBuilderMenuItem", MenuItem.class).isDisable());
+		});
+		hodDatabase.verifyIntegrity();
 	}
 
 	@Test
@@ -1203,6 +1389,14 @@ class ContributorAssignmentDashboardWorkflowTest {
 		});
 	}
 
+	private void awaitContributionImportState(boolean disabled) throws Exception {
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			MenuItem item = field("contributionImportMenuItem", MenuItem.class);
+			return item != null && item.isDisable() == disabled && !field("packageImportInProgress", Boolean.class)
+					&& !field("contributorAssignmentIssuanceRunning", Boolean.class);
+		}).get());
+	}
+
 	@SuppressWarnings("unchecked")
 	private void awaitDashboardExam(FxRobot robot, long examId, int expectedBookletCount) throws Exception {
 		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
@@ -1559,6 +1753,15 @@ class ContributorAssignmentDashboardWorkflowTest {
 				() -> new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive));
 	}
 
+	private void refreshContributionImportMenu() {
+		MenuItem item = field("contributionImportMenuItem", MenuItem.class);
+		Menu menu = item.getParentMenu();
+
+		// Invoke the actual menu-showing callback. No mouse interaction
+		// is required to test the availability policy.
+		menu.getOnShowing().handle(new Event(Menu.ON_SHOWING));
+	}
+
 	private void removeSelectedAssignment(FxRobot robot) throws Exception {
 		Button remove = field("assignmentRemoveButton", Button.class);
 		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
@@ -1574,6 +1777,22 @@ class ContributorAssignmentDashboardWorkflowTest {
 			((ButtonBase) confirmation.lookupButton(removeType)).fire();
 		});
 		acknowledgeDialog(robot, "Work Package Removed", "The unchanged assignment was removed");
+	}
+
+	private void restartForContributionImportTest(FxRobot robot, ApplicationConfig config, Subject subject) {
+		robot.interact(() -> {
+			try {
+				application.stop();
+				application = new QuestionBankApplication();
+				invoke("startApplication", new Class<?>[] { Stage.class, ApplicationConfig.class }, primaryStage,
+						config);
+				if (subject != null) {
+					field("curriculumSelectorPane", CurriculumSelectorPane.class).selectSubject(subject);
+				}
+			} catch (Exception failure) {
+				throw new IllegalStateException(failure);
+			}
+		});
 	}
 
 	private SqliteContributorAssignmentSessionRepository sessions() {
