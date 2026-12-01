@@ -3683,6 +3683,39 @@ class ContributionArchiveInspectorTest {
 		fixture.contributor().verifyIntegrity();
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "Teacher Resources/contribution.examwork", "Teacher's Resources/contribution.examwork",
+			"Teacher Resources/contributor's return.examwork", "Teacher's Resources/contributor's return.examwork" })
+	void publishesContributionWithApostropheInDestination(String relativePath) throws Exception {
+		Fixture fixture = fixture();
+		Path destination = directory.resolve(relativePath);
+		Files.createDirectories(destination.getParent());
+
+		// Create genuine contributor work and publish through the normal export
+		// service.
+		Path archive = publish(fixture, "Contributor Question", relativePath);
+		assertEquals(destination, archive);
+		assertTrue(Files.isRegularFile(destination));
+		ExamWorkManifest manifest = new ExamWorkArchiveValidator().validate(destination, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertEquals(fixture.assignmentId(), manifest.assignmentId());
+
+		// Verify that the coordinator can inspect the published contribution.
+		var inspected = new ContributionArchiveInspector(fixture.master()).inspect(destination);
+		assertEquals(fixture.assignmentId(), inspected.assignment().assignmentId());
+		assertEquals(1, inspected.returnNumber());
+		assertEquals(1, inspected.changes().size());
+		assertEquals("QUESTION", inspected.changes().getFirst().recordType());
+
+		// Successful publication must record the terminal contribution return.
+		var returned = new SqliteContributionReturnLedger(fixture.contributor()).findLatest(fixture.assignmentId())
+				.orElseThrow();
+		assertEquals(1, returned.returnNumber());
+		try (var entries = Files.list(destination.getParent())) {
+			assertEquals(List.of(destination), entries.toList());
+		}
+	}
+
 	@Test
 	void publishesOneFinalContributionWithoutCoordinatorAcknowledgement() throws Exception {
 		Fixture fixture = fixture();

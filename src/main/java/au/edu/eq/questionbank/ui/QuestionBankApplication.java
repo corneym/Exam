@@ -133,9 +133,9 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteCoordinatorExamLockReposit
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
 import au.edu.eq.questionbank.service.audit.BookletApplicabilityReviewService;
-import au.edu.eq.questionbank.service.audit.ExamCorpusAuditService;
 import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshot;
 import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshotLoader;
+import au.edu.eq.questionbank.service.audit.ExamCorpusAuditService;
 import au.edu.eq.questionbank.service.audit.ExamLifecycleService;
 import au.edu.eq.questionbank.service.backup.ApplicationRestartService;
 import au.edu.eq.questionbank.service.backup.AutomaticBackupRetention;
@@ -399,7 +399,6 @@ public class QuestionBankApplication extends Application {
 	// Controls and initial workflow state (initialisation order retained).
 	private final QuestionExtractor questionExtractor = new QuestionExtractor();
 	private final PdfWorkspacePane pdfWorkspace = new PdfWorkspacePane();
-	private double captureDividerPosition = INITIAL_WORKSPACE_DIVIDER_POSITION;
 	private final CaptureSelectionState captureSelectionState = new CaptureSelectionState();
 	private Runnable applicationExitAction = Platform::exit;
 	private final Label activeExamBookletLabel = new Label("No Exam booklet selected");
@@ -1096,6 +1095,42 @@ public class QuestionBankApplication extends Application {
 		return Map.copyOf(labels);
 	}
 
+	private boolean canActivateExamAssetsCapture(ExamBooklet booklet) throws SQLException {
+		Exam exam = booklet.getExam();
+		if (examAssetsPane == null || examAssetsPane.isInspectionOnly() || workspaceModeHost == null
+				|| !workspaceModeHost.getChildren().contains(examAssetsPane) || workingSubject == null
+				|| exam.getSubject().getId() != workingSubject.getId()) {
+			return false;
+		}
+		SqliteDatabase database = new SqliteDatabase(applicationConfig.databasePath());
+		ContributorCorpusScope scope = new ContributorCorpusScopeResolver(database).resolve(workingSubject);
+		if (!scope.includes(exam)) {
+			return false;
+		}
+		if (scope.context() != ContributorCorpusScope.Context.COORDINATOR
+				&& scope.context() != ContributorCorpusScope.Context.CONTRIBUTOR) {
+			return false;
+		}
+		SqliteExamWriter writer = new SqliteExamWriter(database);
+
+		// Use persisted lifecycle rather than the potentially older
+		// Exam object held by the selected JavaFX control.
+		Exam persistedExam = writer.findExamsForSubject(workingSubject).stream()
+				.filter(candidate -> candidate.getId() == exam.getId()).findFirst().orElse(null);
+		if (persistedExam == null || persistedExam.isComplete()) {
+			return false;
+		}
+		if (scope.context() == ContributorCorpusScope.Context.COORDINATOR
+				&& new SqliteCoordinatorExamLockRepository(database).find(exam.getId()).isPresent()) {
+			return false;
+		}
+
+		// A previously displayed booklet may have been removed
+		// since the workspace snapshot was published.
+		return writer.findExamBooklets(persistedExam).stream()
+				.anyMatch(candidate -> candidate.getId() == booklet.getId());
+	}
+
 	private void cancelPendingLegacyQuestionImport() {
 
 		// User cancellation abandons the pending workbook transaction but may also need
@@ -1526,15 +1561,6 @@ public class QuestionBankApplication extends Application {
 			showAlert(Alert.AlertType.WARNING, "Restore Backup",
 					"Temporary restore files could not be completely removed.", exception.getMessage());
 		}
-	}
-
-	private void closeViewerPdf() {
-
-		// Viewer closing is now a generic PDF operation. Exam-booklet planning is owned
-		// directly by Exam/Assets rather than being triggered indirectly when an old
-		// modal inspection session closes.
-		pdfWorkspace.closeViewerPdf();
-		setViewerMode(false);
 	}
 
 	private void completeContributorAssignmentInstallation(long request,
@@ -2448,10 +2474,7 @@ public class QuestionBankApplication extends Application {
 	/** Builds the primary File menu for documents and application maintenance. */
 	private Menu createFileMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu fileMenu = createMenu("_File");
-		Menu openMenu = createMenu("_Open");
-		openMenu.getItems().add(createMenuItem("_PDF...", () -> openViewerPdf(primaryStage, config)));
-		fileMenu.getItems().setAll(openMenu, createMenuItem("_Close PDF", this::closeViewerPdf),
-				new SeparatorMenuItem(), createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
+		fileMenu.getItems().setAll(createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
 				createMenuItem("_Restore Backup...", () -> restoreBackup(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("Op_tions...", () -> showOptions(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
@@ -3494,6 +3517,9 @@ public class QuestionBankApplication extends Application {
 		if (name == null || name.isBlank()) {
 			throw new IllegalArgumentException("Answer booklet name must not be blank");
 		}
+		if (examAssetsPane.isInspectionOnly()) {
+			throw new IllegalStateException("Exam asset inspection is read-only");
+		}
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
 		SqliteExamWriter writer = new SqliteExamWriter(database);
 
@@ -3501,8 +3527,7 @@ public class QuestionBankApplication extends Application {
 		// bytes already managed as a Question booklet or another Answer asset.
 		String sourceHash = requireNewManagedPdfContent(sourcePath, writer, "Answer booklet");
 		PdfStore pdfStore = createExamPdfStore(config);
-		Path storedPath = new CoordinatorExamPdfImportService(pdfStore, writer).importPdf(sourcePath,
-				exam.getSubject().getName(), exam.getProvider().getName(), exam.getYear(), exam.getName());
+		Path storedPath = new CoordinatorExamPdfImportService(pdfStore, writer).importPdf(sourcePath, exam);
 		String storedHash = new SourceDocumentHashService().sha256(storedPath);
 		if (!sourceHash.equals(storedHash)) {
 
@@ -3651,12 +3676,14 @@ public class QuestionBankApplication extends Application {
 		if (answerFile != null && answerFile.getExam().getId() != exam.getId()) {
 			throw new IllegalArgumentException("Selected Answer booklet belongs to another Exam");
 		}
+		if (examAssetsPane.isInspectionOnly()) {
+			throw new IllegalStateException("Exam asset inspection is read-only");
+		}
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
 		SqliteExamWriter writer = new SqliteExamWriter(database);
 		String sourceHash = requireNewManagedPdfContent(sourcePath, writer, "Question booklet");
 		PdfStore pdfStore = createExamPdfStore(config);
-		Path storedPath = new CoordinatorExamPdfImportService(pdfStore, writer).importPdf(sourcePath,
-				exam.getSubject().getName(), exam.getProvider().getName(), exam.getYear(), exam.getName());
+		Path storedPath = new CoordinatorExamPdfImportService(pdfStore, writer).importPdf(sourcePath, exam);
 		String storedHash = new SourceDocumentHashService().sha256(storedPath);
 		if (!sourceHash.equals(storedHash)) {
 			throw new IOException("Question booklet PDF changed while being copied");
@@ -3851,6 +3878,14 @@ public class QuestionBankApplication extends Application {
 
 	private boolean isRegionSelectionAvailable(PdfWorkspacePane.DocumentMode documentMode) {
 		if (documentMode == PdfWorkspacePane.DocumentMode.VIEWER) {
+			return false;
+		}
+
+		// Exam / Assets is not a capture workspace. A previously active
+		// managed PDF may still exist, but its presence must not permit
+		// region selection during asset management or inspection.
+		if (examAssetsPane != null && workspaceModeHost != null
+				&& workspaceModeHost.getChildren().contains(examAssetsPane)) {
 			return false;
 		}
 		if (documentMode == PdfWorkspacePane.DocumentMode.ANSWER) {
@@ -4200,16 +4235,6 @@ public class QuestionBankApplication extends Application {
 			curriculumSelectorPane.setClassificationControlsDisabled(false);
 		}
 		questionCapturePane.clearForNewPdf();
-	}
-
-	private void openViewerPdf(Stage primaryStage, ApplicationConfig config) {
-		PdfFilePicker picker = new PdfFilePicker(config.pdfDataRoot());
-		Path selectedPath = picker.chooseAnyPdf(primaryStage, "Open PDF");
-		if (selectedPath == null) {
-			return;
-		}
-		pdfWorkspace.openViewerPdf(selectedPath);
-		setViewerMode(true);
 	}
 
 	private Function<Subject, ContributorCorpusScope> outputScopeLookup(ApplicationConfig config) {
@@ -5130,6 +5155,12 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 
+		// Release the temporary asset viewer without discarding an
+		// independently open managed Exam or Answer capture session.
+		if (pdfWorkspace.getDisplayedDocument() == PdfWorkspacePane.DocumentMode.VIEWER) {
+			pdfWorkspace.closeViewerPdf();
+		}
+
 		// Consume both presentations of the same navigation session before beginning
 		// the asynchronous Dashboard refresh.
 		examAssetsPane.clearCorpusDashboardReturnHandler();
@@ -5355,29 +5386,6 @@ public class QuestionBankApplication extends Application {
 		corpusDashboardCaptureReturnHandler = handler;
 		returnToCorpusDashboardButton.setVisible(true);
 		returnToCorpusDashboardButton.setManaged(true);
-	}
-
-	private void setViewerMode(boolean viewerMode) {
-		if (viewerMode) {
-			if (workspaceSplitPane.getItems().contains(workspacePreviewPane)) {
-				if (!workspaceSplitPane.getDividers().isEmpty()) {
-
-					// Preserve the teacher's Capture/PDF divider position while the left
-					// workspace is temporarily hidden in PDF-only viewer mode.
-					captureDividerPosition = workspaceSplitPane.getDividers().getFirst().getPosition();
-				}
-				workspaceSplitPane.getItems().remove(workspacePreviewPane);
-			}
-			return;
-		}
-		if (workspaceSplitPane.getItems().contains(workspacePreviewPane)) {
-			return;
-		}
-
-		// Restore the complete fixed-header left workspace rather than only a scrolling
-		// child within it.
-		workspaceSplitPane.getItems().add(0, workspacePreviewPane);
-		Platform.runLater(() -> workspaceSplitPane.setDividerPositions(captureDividerPosition));
 	}
 
 	private void setWorkspaceMode(Node content) {
@@ -6062,8 +6070,11 @@ public class QuestionBankApplication extends Application {
 			try {
 				configureExamAssetsAuthority();
 				examAssetsPane.clearCorpusDashboardReturnHandler();
+
+				// The destination determines management or inspection mode
+				// from persisted Exam lifecycle and freshly established authority.
 				measureExamAssetsPersistence("examAssets.open.selected", navigation.id(),
-						() -> examAssetsPane.showForCorrection(workingSubject, exam.getId(),
+						() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(),
 								booklet == null ? null : Long.valueOf(booklet.getId())));
 				bindExamAssetsDashboardReturn(returnHandler);
 				setWorkspaceMode(examAssetsPane);
@@ -7527,6 +7538,12 @@ public class QuestionBankApplication extends Application {
 		Task<List<Question>> task = new ApplicationBackgroundTask<>(() -> List.copyOf(questionRepository.findAll()));
 		task.setOnSucceeded(_ -> {
 			try {
+
+				// Authority may have changed during the asynchronous PDF
+				// loading and corpus preparation.
+				if (!canActivateExamAssetsCapture(booklet)) {
+					throw new IllegalStateException("Question booklet capture is no longer permitted");
+				}
 				Subject subject = booklet.getExam().getSubject();
 				examMetadataPane.activateExistingBooklet(booklet, storedPath);
 				List<Question> questions = task.getValue();
@@ -7534,16 +7551,15 @@ public class QuestionBankApplication extends Application {
 				answerCapturePane.setWorkingSubject(subject, questions);
 				examAssetsPane.clearCorpusDashboardReturnHandler();
 
-				// This generic workspace transition clears any
-				// previous queue scope.
+				// This generic workspace transition clears any previous queue scope.
 				showCaptureWorkspaceMode();
 
-				// Establish the new booklet scope AFTER the generic
-				// transition, using its persisted booklet identity.
+				// Establish the new booklet scope AFTER the generic transition,
+				// using its persisted booklet identity.
 				questionCapturePane.setImportedQuestionBookletScope(booklet);
 				questionCapturePane.startNewQuestionCapture();
 				hideWorkspaceBusy();
-			} catch (RuntimeException exception) {
+			} catch (SQLException | RuntimeException exception) {
 				failExamAssetsQuestionCaptureRefresh(exception);
 			}
 		});
@@ -8502,17 +8518,17 @@ public class QuestionBankApplication extends Application {
 		if (config == null) {
 			throw new NullPointerException("config");
 		}
-		if (!allowExamAssetInspection(booklet.getExam())) {
-			return;
-		}
-		if (!allowExamImportConfirmation()) {
-			return;
-		}
-		Path storedPath = resolveQuestionBookletCapturePath(booklet, config);
-		if (storedPath == null) {
-			return;
-		}
 		try {
+			if (!canActivateExamAssetsCapture(booklet)) {
+				return;
+			}
+			if (!allowExamImportConfirmation()) {
+				return;
+			}
+			Path storedPath = resolveQuestionBookletCapturePath(booklet, config);
+			if (storedPath == null) {
+				return;
+			}
 			if (pdfWorkspace.getDisplayedDocument() == PdfWorkspacePane.DocumentMode.VIEWER) {
 
 				// A temporary Exam/Assets preview must not remain underneath the capture
@@ -8535,7 +8551,7 @@ public class QuestionBankApplication extends Application {
 				}
 				startExamAssetsQuestionCaptureRefresh(booklet, storedPath);
 			});
-		} catch (RuntimeException exception) {
+		} catch (SQLException | RuntimeException exception) {
 			hideWorkspaceBusy();
 			showAlert(Alert.AlertType.ERROR, "Open Exam for Capture",
 					"The selected Question booklet could not be opened.", failureMessage(exception));

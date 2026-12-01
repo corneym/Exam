@@ -138,6 +138,8 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 		Button issue = field(dashboard, "createContributorAssignmentButton", Button.class);
 		Button close = field(dashboard, "closeContributorAssignmentButton", Button.class);
 		Button manage = field(dashboard, "manageExamAssetsButton", Button.class);
+		Button captureQuestions = field(dashboard, "captureQuestionsButton", Button.class);
+		Button captureAnswers = field(dashboard, "captureAnswersButton", Button.class);
 		robot.interact(() -> {
 			exams.getSelectionModel().selectFirst();
 			booklets.getSelectionModel().selectFirst();
@@ -158,8 +160,14 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 			invoke(application, "refreshCorpusDashboardHome", new Class<?>[] { long.class }, -1L);
 			return null;
 		}).get();
+
+		// Published assignment authority permits read-only asset inspection while
+		// continuing to prohibit coordinator capture and a second assignment.
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> evaluateOnFx(robot, () -> issue.isDisabled() && !close.isDisabled() && manage.isDisabled()));
+				() -> evaluateOnFx(robot,
+						() -> issue.isDisabled() && !close.isDisabled() && !manage.isDisabled()
+								&& "View Exam / Assets".equals(manage.getText()) && captureQuestions.isDisabled()
+								&& captureAnswers.isDisabled()));
 		assertSame(dashboard, field(application, "corpusDashboardPane", CorpusDashboardPane.class));
 		PseudoClass assigned = PseudoClass.getPseudoClass("exam-assigned");
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
@@ -182,7 +190,8 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 			return null;
 		}).get();
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> evaluateOnFx(robot, () -> !issue.isDisabled() && close.isDisabled() && !manage.isDisabled()));
+				() -> evaluateOnFx(robot, () -> !issue.isDisabled() && close.isDisabled() && !manage.isDisabled()
+						&& "Manage Exam / Assets".equals(manage.getText()) && !captureQuestions.isDisabled()));
 		assertSame(dashboard, field(application, "corpusDashboardPane", CorpusDashboardPane.class));
 		assertTrue(evaluateOnFx(robot,
 				() -> exams.lookupAll(".table-row-cell").stream().filter(TableRow.class::isInstance)

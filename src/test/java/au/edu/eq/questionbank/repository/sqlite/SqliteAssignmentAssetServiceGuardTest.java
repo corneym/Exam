@@ -60,12 +60,14 @@ class SqliteAssignmentAssetServiceGuardTest {
 	void normalModeAllowsCoordinatorWritePreflight() throws Exception {
 		Fixture fixture = fixture("ordinary-mode");
 		SqliteExamWriter exams = new SqliteExamWriter(fixture.database());
-		assertThrows(IllegalStateException.class, exams::requireCoordinatorStructureEdit);
+		assertThrows(IllegalStateException.class, () -> exams.requireCoordinatorStructureEdit());
 		new SqliteContributorAssignmentSessionRepository(fixture.database()).clearActive();
 
 		// Exiting assignment mode restores ordinary editing
 		// without deleting the stored assignment session.
-		assertDoesNotThrow(exams::requireCoordinatorStructureEdit);
+		assertDoesNotThrow(() -> {
+			exams.requireCoordinatorStructureEdit();
+		});
 		assertEquals("Original managed PDF", Files.readString(fixture.managedPdf()));
 		fixture.database().verifyIntegrity();
 	}

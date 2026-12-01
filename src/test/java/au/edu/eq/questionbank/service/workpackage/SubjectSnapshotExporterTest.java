@@ -40,6 +40,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.pdfbox.Loader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.ManagedDataLayout;
@@ -704,6 +706,87 @@ class SubjectSnapshotExporterTest {
 				SqliteDatabase.latestSchemaVersion()));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "Teacher Resources/biology.examwork", "Teacher's Resources/biology.examwork",
+			"Teacher Resources/teacher's biology.examwork", "Teacher's Resources/teacher's biology.examwork" })
+	void exportsSubjectSnapshotWithApostropheInDestination(String relativePath) throws Exception {
+		Fixture fixture = createFixture("subject-destination");
+		seedCompleteSubject(fixture);
+		Path archive = fixture.exportDirectory().resolve(relativePath);
+		Files.createDirectories(archive.getParent());
+		ExamWorkManifest manifest = exporter(fixture).export(1, archive);
+		assertTrue(Files.isRegularFile(archive));
+		assertEquals(ExamWorkPackageType.SUBJECT_SNAPSHOT, manifest.packageType());
+		assertEquals(manifest, new ExamWorkArchiveValidator().validate(archive, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion()));
+
+		// Verify that the complete Subject graph survives publication.
+		List<ExchangeRecord> records = readRecords(archive);
+		assertEquals(22, records.size());
+		assertEquals(1, count(records, "SUBJECT"));
+		assertEquals(2, count(records, "EXAM_BOOKLET"));
+		assertEquals(1, count(records, "QUESTION"));
+		assertEquals(1, count(records, "ANSWER"));
+
+		// No temporary export files should remain beside the published archive.
+		try (var entries = Files.list(archive.getParent())) {
+			assertEquals(List.of(archive), entries.toList());
+		}
+	}
+
+	@Test
+	void failedAssignmentWithApostropheInDestinationPreservesCoordinatorState() throws Exception {
+		Fixture fixture = createAssignmentFixture("failed-apostrophe-assignment");
+		Path destination = Files.createDirectories(fixture.exportDirectory().resolve("Teacher's Resources"));
+		Path archive = destination.resolve("contributor's assignment.examwork");
+		WorkAssignmentExporter.Request request = assignmentRequest(archive, true);
+		WorkAssignmentIssuanceService issuer = new WorkAssignmentIssuanceService(fixture.database(), fixture.layout());
+		WorkAssignmentLedger ledger = new WorkAssignmentLedger(fixture.database());
+		UUID examPortableId = new SqlitePortableIdentityRepository(fixture.database())
+				.requireByLocalId(EntityType.EXAM, request.exam().getId()).portableId();
+
+		// An existing destination must never be overwritten.
+		byte[] original = "Existing package".getBytes(StandardCharsets.UTF_8);
+		Files.write(archive, original);
+		assertThrows(IOException.class, () -> issuer.issue(request));
+		assertArrayEquals(original, Files.readAllBytes(archive));
+		assertTrue(ledger.find(request.assignmentId()).isEmpty());
+		assertTrue(ledger.findActiveForExam(examPortableId).isEmpty());
+		Files.delete(archive);
+
+		// An invalid extension must still be rejected.
+		Path invalidExtension = destination.resolve("contributor's assignment.zip");
+		assertThrows(IllegalArgumentException.class, () -> issuer.issue(assignmentRequest(invalidExtension, true)));
+		assertFalse(Files.exists(invalidExtension));
+
+		// Export into the managed Subjects directory must remain prohibited.
+		Path managedDestination = Files
+				.createDirectories(fixture.layout().subjectsRoot().resolve("Teacher's Resources"))
+				.resolve("contributor's assignment.examwork");
+		assertThrows(IOException.class, () -> issuer.issue(assignmentRequest(managedDestination, true)));
+		assertFalse(Files.exists(managedDestination));
+
+		// Force a failure after temporary staging has been established.
+		Files.delete(fixture.layout().resolve("subjects/Biology/exams/answers.pdf"));
+		assertThrows(IOException.class, () -> issuer.issue(request));
+		assertFalse(Files.exists(archive));
+		try (var entries = Files.list(destination)) {
+			assertEquals(0L, entries.count());
+		}
+
+		// Failed issuance must leave neither a registered assignment nor an Exam lock.
+		assertTrue(ledger.find(request.assignmentId()).isEmpty());
+		assertTrue(ledger.findActiveForExam(examPortableId).isEmpty());
+
+		// Confirm that the coordinator can still modify the Exam.
+		execute(fixture.database(), """
+				UPDATE exams
+				SET exam_name = 'Coordinator remains editable'
+				WHERE id = 31
+				""");
+		fixture.database().verifyIntegrity();
+	}
+
 	@Test
 	void failedIssueLeavesNoPublishedArchive() throws Exception {
 		Fixture fixture = createAssignmentFixture("failed-issue");
@@ -820,6 +903,39 @@ class SubjectSnapshotExporterTest {
 		assertArrayEquals(baseline.records(), retained.records());
 		assertArrayEquals(baseline.assets(), retained.assets());
 		assertEquals(WorkAssignmentLedger.State.CANCELLED, ledger.find(issued.assignmentId()).orElseThrow().state());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "Teacher Resources/assignment.examwork", "Teacher's Resources/assignment.examwork",
+			"Teacher Resources/contributor's assignment.examwork",
+			"Teacher's Resources/contributor's assignment.examwork" })
+	void issuesAssignmentWithApostropheInDestination(String relativePath) throws Exception {
+		Fixture fixture = createAssignmentFixture("assignment-destination");
+		Path archive = fixture.exportDirectory().resolve(relativePath);
+		Files.createDirectories(archive.getParent());
+		WorkAssignmentExporter.Request request = assignmentRequest(archive, true);
+		WorkAssignmentLedger.Assignment issued = new WorkAssignmentIssuanceService(fixture.database(), fixture.layout())
+				.issue(request);
+
+		// Verify the archive exists at the exact requested destination.
+		assertTrue(Files.isRegularFile(archive));
+		ExamWorkManifest manifest = new ExamWorkArchiveValidator().validate(archive, ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		assertEquals(ExamWorkPackageType.WORK_ASSIGNMENT, manifest.packageType());
+		assertEquals(request.assignmentId(), manifest.assignmentId());
+		assertEquals(request.assignmentId(), issued.assignmentId());
+		assertEquals(WorkAssignmentLedger.State.ACTIVE, issued.state());
+
+		// Verify that publication also established the authoritative assignment state.
+		WorkAssignmentLedger ledger = new WorkAssignmentLedger(fixture.database());
+		assertEquals(WorkAssignmentLedger.State.ACTIVE, ledger.find(issued.assignmentId()).orElseThrow().state());
+		assertEquals(issued.assignmentId(),
+				ledger.findActiveForExam(issued.examPortableId()).orElseThrow().assignmentId());
+
+		// Successful publication must remove temporary staging files.
+		try (var entries = Files.list(archive.getParent())) {
+			assertEquals(List.of(archive), entries.toList());
+		}
 	}
 
 	/**

@@ -48,6 +48,31 @@ class HelpResourcesTest {
 	}
 
 	@Test
+	void examAssetHelpDescribesManagedReadOnlyInspection() throws IOException {
+		String gettingStarted = readResource("getting-started.html").replaceAll("\\s+", " ");
+		String dashboard = readResource("corpus-dashboard.html").replaceAll("\\s+", " ");
+		String assets = readResource("exam-assets.html").replaceAll("\\s+", " ");
+
+		// Retired standalone PDF menu commands must not be advertised.
+		assertFalse(gettingStarted.contains("File → Open → PDF"));
+		assertFalse(gettingStarted.contains("File → Close PDF"));
+		assertFalse(gettingStarted.contains("PDF viewing, backup"));
+
+		// Maintained Help must explain both authorised asset entry modes.
+		for (String html : new String[] { gettingStarted, dashboard, assets }) {
+			assertTrue(html.contains("Manage Exam / Assets"));
+			assertTrue(html.contains("View Exam / Assets"));
+		}
+		assertTrue(dashboard.contains("Add Exam"));
+		assertTrue(assets.contains("Read-only inspection"));
+		assertTrue(assets.contains("Question-to-Answer booklet associations"));
+		assertTrue(assets.contains("managed PDF"));
+		assertTrue(assets.contains("capture activation are unavailable during inspection"));
+		assertTrue(assets.contains("Return to Corpus Dashboard"));
+		assertTrue(assets.contains("Capture actions on the Corpus Dashboard"));
+	}
+
+	@Test
 	void gettingStartedHelpOmitsRetiredExamMenu() throws IOException {
 		String html = readResource("getting-started.html");
 

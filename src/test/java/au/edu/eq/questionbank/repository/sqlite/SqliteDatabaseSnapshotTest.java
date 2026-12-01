@@ -16,11 +16,48 @@ import java.sql.Statement;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SqliteDatabaseSnapshotTest {
 
 	@TempDir
 	Path tempDir;
+
+	@ParameterizedTest
+	@ValueSource(strings = { "Teacher Resources/snapshot.db", "Teacher's Resources/snapshot.db",
+			"Teacher Resources/teacher's snapshot.db", "Teacher's Resources/teacher's snapshot.db" })
+	void createsAndReopensSnapshotWithApostrophesInPath(String relativePath) throws Exception {
+		Path databasePath = tempDir.resolve("questionbank.db");
+		Path snapshotPath = tempDir.resolve(relativePath);
+		SqliteDatabase database = new SqliteDatabase(databasePath);
+		database.initialiseSchema();
+		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
+			statement.executeUpdate("""
+					INSERT INTO subjects (subject_name)
+					VALUES ('Chemistry')
+					""");
+		}
+		Files.createDirectories(snapshotPath.getParent());
+
+		// Exercise the same snapshot creation and validation boundary as package
+		// export.
+		database.createConsistentSnapshot(snapshotPath);
+		assertTrue(Files.isRegularFile(snapshotPath));
+
+		// Verify that the snapshot can also be reopened through the read-only boundary.
+		SqliteDatabase snapshot = SqliteDatabase.readOnly(snapshotPath);
+		assertEquals(SqliteDatabase.latestSchemaVersion(), snapshot.schemaVersion());
+		try (Connection connection = snapshot.openConnection();
+				Statement statement = connection.createStatement();
+				ResultSet result = statement.executeQuery("SELECT subject_name FROM subjects")) {
+			assertTrue(result.next());
+			assertEquals("Chemistry", result.getString("subject_name"));
+			assertFalse(result.next());
+		}
+		assertFalse(Files.exists(snapshotPath.resolveSibling(snapshotPath.getFileName() + "-wal")));
+		assertFalse(Files.exists(snapshotPath.resolveSibling(snapshotPath.getFileName() + "-shm")));
+	}
 
 	@Test
 	void createsValidatedSnapshotPreservingQuestionAndCurriculumData() throws Exception {

@@ -1,6 +1,7 @@
 package au.edu.eq.questionbank.repository.assessment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.model.AnswerFile;
+import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamBooklet;
 import au.edu.eq.questionbank.model.ExamCaptureState;
 import au.edu.eq.questionbank.model.QuestionRegion;
@@ -27,6 +29,7 @@ import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
+import au.edu.eq.questionbank.pdf.PdfStore;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumAuthoringRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumAuthoringWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumLifecycleRepository;
@@ -39,6 +42,7 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger.PackageEntry;
 import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger.PackageOutcome;
 import au.edu.eq.questionbank.service.curriculum.CurriculumDraftLoader;
+import au.edu.eq.questionbank.service.document.CoordinatorExamPdfImportService;
 import au.edu.eq.questionbank.service.workpackage.ExamAssignmentPreflight;
 import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotExporter;
 
@@ -49,6 +53,58 @@ class SqliteImportedSubjectWriteBoundaryTest {
 
 	@TempDir
 	Path directory;
+
+	@Test
+	void importedSubjectRejectsManagedExamPdfPublication() throws Exception {
+		Fixture fixture = fixture();
+		Exam exam = fixture.booklet().getExam();
+		Path source = directory.resolve("new-booklet.pdf");
+		Files.writeString(source, "%PDF-1.4\nNew booklet\n%%EOF");
+		ManagedDataLayout layout = new ManagedDataLayout(fixture.managedRoot());
+		Path destination = layout.examDirectory(exam.getSubject().getName(), exam.getProvider().getName(),
+				exam.getYear(), exam.getName()).resolve(source.getFileName());
+		SqliteExamWriter writer = new SqliteExamWriter(fixture.database());
+		SqliteAnswerWriter answers = new SqliteAnswerWriter(fixture.database(), writer);
+		CoordinatorExamPdfImportService service = new CoordinatorExamPdfImportService(new PdfStore(layout), writer);
+		var beforeBooklets = writer.findExamBooklets(exam);
+		var beforeAnswers = answers.findAnswerFiles(exam);
+		assertFalse(Files.exists(destination));
+		assertThrows(IllegalStateException.class, () -> service.importPdf(source, exam));
+
+		// Refusal must occur before publishing managed PDF bytes.
+		assertFalse(Files.exists(destination));
+		assertEquals("%PDF-1.4\nNew booklet\n%%EOF", Files.readString(source));
+		var afterBooklets = writer.findExamBooklets(exam);
+		var afterAnswers = answers.findAnswerFiles(exam);
+
+		// Compare persisted identities and metadata rather than Java object identity.
+		assertEquals(beforeBooklets.size(), afterBooklets.size());
+		assertEquals(beforeAnswers.size(), afterAnswers.size());
+		for (int i = 0; i < beforeBooklets.size(); i++) {
+			ExamBooklet before = beforeBooklets.get(i);
+			ExamBooklet after = afterBooklets.get(i);
+			assertEquals(before.getId(), after.getId());
+			assertEquals(before.getExam().getId(), after.getExam().getId());
+			assertEquals(before.getName(), after.getName());
+			assertEquals(before.getQuestionFormat(), after.getQuestionFormat());
+			assertEquals(before.getExpectedQuestionCount(), after.getExpectedQuestionCount());
+			assertEquals(before.getSourceDocument().getId(), after.getSourceDocument().getId());
+			assertEquals(before.getSourceDocument().getRelativePath(), after.getSourceDocument().getRelativePath());
+			assertEquals(before.getSourceDocument().getContentSha256(), after.getSourceDocument().getContentSha256());
+		}
+		for (int i = 0; i < beforeAnswers.size(); i++) {
+			AnswerFile before = beforeAnswers.get(i);
+			AnswerFile after = afterAnswers.get(i);
+			assertEquals(before.getId(), after.getId());
+			assertEquals(before.getExam().getId(), after.getExam().getId());
+			assertEquals(before.getName(), after.getName());
+			assertEquals(before.hasAnswerExplanations(), after.hasAnswerExplanations());
+			assertEquals(before.getSourceDocument().getId(), after.getSourceDocument().getId());
+			assertEquals(before.getSourceDocument().getRelativePath(), after.getSourceDocument().getRelativePath());
+			assertEquals(before.getSourceDocument().getContentSha256(), after.getSourceDocument().getContentSha256());
+		}
+		fixture.database().verifyIntegrity();
+	}
 
 	@Test
 	void importedSubjectRejectsOrdinaryAssessmentAndCurriculumWrites() throws Exception {
@@ -66,7 +122,7 @@ class SqliteImportedSubjectWriteBoundaryTest {
 		assertThrows(IllegalStateException.class,
 				() -> curriculum.insertUnit(inconsistentVersion, "3", "Forged local unit", 1));
 		SyllabusVersion localVersion = curriculum.insertSyllabusVersion(localSubject, "2026", true);
-		Unit importedUnit = (Unit) fixture.currentSubtopic().getParent().getParent();
+		Unit importedUnit = fixture.currentSubtopic().getParent().getParent();
 		Unit inconsistentParent = new Unit(importedUnit.getId(), localVersion, importedUnit.getCode(),
 				importedUnit.getName(), importedUnit.getDisplayOrder());
 		assertThrows(IllegalStateException.class,
