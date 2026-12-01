@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.ui.exam;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -12,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +47,8 @@ import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
+import javafx.event.ActionEvent;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
@@ -76,36 +80,9 @@ class ExamAssetsPanePreviewTest {
 	private PdfWorkspacePane pdfWorkspace;
 	private Stage stage;
 	private final AtomicBoolean questionChooserSawClearedPreview = new AtomicBoolean();
-
-	@AfterEach
-	void closePdfWorkspace() throws Exception {
-		pdfWorkspace.close();
-	}
-
-	@Test
-	void addActionsClearEitherDisplayedAssetWithoutChangingPersistence(FxRobot robot) throws Exception {
-		Path questionPreview = createPdf("question-preview.pdf");
-		Path answerPreview = createPdf("answer-preview.pdf");
-
-		// Exercise every Question/Answer preview-to-add combination. The chooser
-		// returns null so each action also proves that cancellation does not restore
-		// the
-		// old preview or start a structural transaction.
-		assertAddClearsPreview(robot, questionPreview, "#exam-assets-add-question-booklet",
-				questionChooserSawClearedPreview);
-		assertAddClearsPreview(robot, answerPreview, "#exam-assets-add-question-booklet",
-				questionChooserSawClearedPreview);
-		assertAddClearsPreview(robot, questionPreview, "#exam-assets-add-answer-booklet",
-				answerChooserSawClearedPreview);
-		assertAddClearsPreview(robot, answerPreview, "#exam-assets-add-answer-booklet", answerChooserSawClearedPreview);
-
-		// The clear operation must not delete, replace or unassign any saved asset.
-		assertEquals(1, examWriter.findExamBooklets(exam).size());
-		assertEquals(booklet.getId(), examWriter.findExamBooklets(exam).getFirst().getId());
-		assertEquals(1, answerWriter.findAnswerFiles(exam).size());
-		assertNotNull(answerWriter.findAnswerFile(booklet));
-		assertEquals(answerFile.getId(), answerWriter.findAnswerFile(booklet).getId());
-	}
+	private final AtomicInteger answerDeletionRequests = new AtomicInteger();
+	private final AtomicInteger captureRequests = new AtomicInteger();
+	private final AtomicInteger questionDeletionRequests = new AtomicInteger();
 
 	@Test
 	void addActionInvalidatesPendingLoadAndAllowsLaterPreview(FxRobot robot) throws Exception {
@@ -141,80 +118,33 @@ class ExamAssetsPanePreviewTest {
 	}
 
 	@Test
-	void newExamClearsQuestionAndAnswerPreviewsAndCancellationDoesNotRestoreThem(FxRobot robot) throws Exception {
-		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
-		Button cancel = robot.lookup("#exam-assets-new-exam-cancel").queryAs(Button.class);
-		for (String name : List.of("question-preview.pdf", "answer-preview.pdf")) {
-			Path preview = createPdf(name);
-			robot.interact(() -> pdfWorkspace.openViewerPdf(preview));
-			assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
-			robot.interact(add::fire);
-			assertPdfWorkspaceCleared();
-			assertNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
-			robot.interact(cancel::fire);
-			assertPdfWorkspaceCleared();
-			assertTrue(Files.exists(preview));
-			robot.interact(() -> pdfWorkspace.openViewerPdf(preview));
-			assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
-		}
-		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
+	void addActionsClearEitherDisplayedAssetWithoutChangingPersistence(FxRobot robot) throws Exception {
+		Path questionPreview = createPdf("question-preview.pdf");
+		Path answerPreview = createPdf("answer-preview.pdf");
+
+		// Exercise every Question/Answer preview-to-add combination. The chooser
+		// returns null so each action also proves that cancellation does not restore
+		// the
+		// old preview or start a structural transaction.
+		assertAddClearsPreview(robot, questionPreview, "#exam-assets-add-question-booklet",
+				questionChooserSawClearedPreview);
+		assertAddClearsPreview(robot, answerPreview, "#exam-assets-add-question-booklet",
+				questionChooserSawClearedPreview);
+		assertAddClearsPreview(robot, questionPreview, "#exam-assets-add-answer-booklet",
+				answerChooserSawClearedPreview);
+		assertAddClearsPreview(robot, answerPreview, "#exam-assets-add-answer-booklet", answerChooserSawClearedPreview);
+
+		// The clear operation must not delete, replace or unassign any saved asset.
+		assertEquals(1, examWriter.findExamBooklets(exam).size());
 		assertEquals(booklet.getId(), examWriter.findExamBooklets(exam).getFirst().getId());
+		assertEquals(1, answerWriter.findAnswerFiles(exam).size());
+		assertNotNull(answerWriter.findAnswerFile(booklet));
 		assertEquals(answerFile.getId(), answerWriter.findAnswerFile(booklet).getId());
 	}
 
-	@Test
-	void newExamInvalidatesPendingPreviewBeforeCancellationAndAllowsLaterSelection(FxRobot robot) throws Exception {
-		Path stale = createPdf("pending-new-exam.pdf");
-		CountDownLatch completed = new CountDownLatch(1);
-		AtomicReference<Throwable> failure = new AtomicReference<>();
-		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
-		Button cancel = robot.lookup("#exam-assets-new-exam-cancel").queryAs(Button.class);
-		robot.interact(() -> {
-			pdfWorkspace.openAnswerPdfAsync(stale, result -> {
-				failure.set(result);
-				completed.countDown();
-			});
-
-			// The worker cannot publish between these actions in the same FX turn.
-			add.fire();
-			cancel.fire();
-		});
-		assertTrue(completed.await(10, TimeUnit.SECONDS));
-		assertInstanceOf(CancellationException.class, failure.get());
-		assertPdfWorkspaceCleared();
-		robot.interact(() -> pdfWorkspace.openViewerPdf(stale));
-		assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
-	}
-
-	@Test
-	void legacyModeDoesNotEnterOrdinaryCreationOrClearItsPreview(FxRobot robot) throws Exception {
-		Path preview = createPdf("legacy-mode.pdf");
-		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
-		CheckBox legacy = robot.lookup("#exam-assets-legacy-import").queryAs(CheckBox.class);
-		robot.interact(() -> {
-			pdfWorkspace.openViewerPdf(preview);
-			legacy.fire();
-			add.fire();
-		});
-		assertEquals(1, legacyImportRequests.get());
-		assertEquals(PdfWorkspacePane.DocumentMode.VIEWER, pdfWorkspace.getDisplayedDocument());
-		assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
-		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
-	}
-
-	@Test
-	@SuppressWarnings("unchecked")
-	void exactCorpusAuthorityFiltersExamSelectionAndRejectsDirectOpening(FxRobot robot) throws Exception {
-		Exam otherExam = new Exam(999, workingSubject, exam.getProvider(), 2025, "Inaccessible assignment");
-		robot.interact(() -> {
-			examAssetsPane.setStructureAuthority(true, Set.of(), null, Set.of(exam.getId()));
-			examAssetsPane.applySubjectSnapshot(
-					new ExamAssetsPane.SubjectSnapshot(workingSubject, List.of(exam, otherExam), null));
-		});
-		ComboBox<Exam> exams = robot.lookup("#exam-assets-exam").queryAs(ComboBox.class);
-		assertEquals(List.of(exam), exams.getItems());
-		assertThrows(IllegalArgumentException.class,
-				() -> examAssetsPane.showForCorrection(workingSubject, otherExam.getId(), null));
+	@AfterEach
+	void closePdfWorkspace() throws Exception {
+		pdfWorkspace.close();
 	}
 
 	@Test
@@ -297,6 +227,389 @@ class ExamAssetsPanePreviewTest {
 		assertTrue(state.getWidth() + 0.5 >= state.prefWidth(-1));
 	}
 
+	@Test
+	@SuppressWarnings("unchecked")
+	void dashboardSelectionPreservesInspectionWhenChangingExam(FxRobot robot) throws Exception {
+		Exam otherExam = examWriter.insertExam(workingSubject, exam.getProvider(), 2025, "Other editable assessment");
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(false, Set.of(exam.getId()), null,
+					Set.of(exam.getId(), otherExam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			Node root = stage.getScene().getRoot();
+			ComboBox<Exam> selector = (ComboBox<Exam>) root.lookup("#exam-assets-exam");
+			Button edit = (Button) root.lookup("#exam-assets-edit");
+			Button add = (Button) root.lookup("#exam-assets-add-new-exam");
+			Label inspection = (Label) root.lookup("#exam-assets-inspection-status");
+			assertEquals(exam.getId(), selector.getValue().getId());
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(inspection.isVisible());
+
+			// Selecting another visible Exam must not implicitly upgrade
+			// an inspection-only session to editable management.
+			Exam editable = selector.getItems().stream().filter(candidate -> candidate.getId() == otherExam.getId())
+					.findFirst().orElseThrow();
+			selector.getSelectionModel().select(editable);
+			assertEquals(otherExam.getId(), selector.getValue().getId());
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(inspection.isVisible());
+			assertEquals("Read-only inspection — Return to Dashboard to manage an editable Exam", inspection.getText());
+
+			// Explicit authorised Dashboard entry may begin management.
+			assertDoesNotThrow(() -> examAssetsPane.showForDashboardSelection(workingSubject, otherExam.getId(), null));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(inspection.isVisible());
+			assertFalse(inspection.isManaged());
+		});
+	}
+
+	@Test
+	void dashboardSelectionUsesCurrentAuthorityForEntryMode(FxRobot robot) {
+		robot.interact(() -> {
+			Node root = stage.getScene().getRoot();
+			Button edit = (Button) root.lookup("#exam-assets-edit");
+			Button add = (Button) root.lookup("#exam-assets-add-new-exam");
+			Button capture = (Button) root.lookup("#exam-assets-use-selected-booklet");
+			Label inspection = (Label) root.lookup("#exam-assets-inspection-status");
+
+			// An editable coordinator Exam opens in management mode.
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(capture.isDisabled());
+			assertFalse(inspection.isVisible());
+			assertFalse(inspection.isManaged());
+
+			// The same Exam becomes inspection-only while an outstanding
+			// coordinator assignment protects its structure.
+			examAssetsPane.setStructureAuthority(false, Set.of(exam.getId()), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertTrue(inspection.isVisible());
+			assertTrue(inspection.isManaged());
+			assertEquals("Read-only inspection — Outstanding contributor assignment", inspection.getText());
+
+			// Imported Subject authority also selects inspection mode.
+			examAssetsPane.setStructureAuthority(true, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertEquals("Read-only inspection — Subject is read-only", inspection.getText());
+
+			// Contributor capture authority must not be exercised through
+			// the Dashboard's asset inspection entry.
+			examAssetsPane.setStructureAuthority(true, Set.of(), exam.getId(), Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertEquals("Read-only inspection — Contributor assignment", inspection.getText());
+			capture.getOnAction().handle(new ActionEvent());
+			assertEquals(0, captureRequests.get());
+
+			// Fresh ordinary authority must override the previous
+			// inspection session rather than inheriting its restriction.
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(capture.isDisabled());
+			assertFalse(inspection.isVisible());
+			assertFalse(inspection.isManaged());
+			capture.fire();
+			assertEquals(1, captureRequests.get());
+		});
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void exactCorpusAuthorityFiltersExamSelectionAndRejectsDirectOpening(FxRobot robot) throws Exception {
+		Exam otherExam = new Exam(999, workingSubject, exam.getProvider(), 2025, "Inaccessible assignment");
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(true, Set.of(), null, Set.of(exam.getId()));
+			examAssetsPane.applySubjectSnapshot(
+					new ExamAssetsPane.SubjectSnapshot(workingSubject, List.of(exam, otherExam), null));
+		});
+		ComboBox<Exam> exams = robot.lookup("#exam-assets-exam").queryAs(ComboBox.class);
+		assertEquals(List.of(exam), exams.getItems());
+		assertThrows(IllegalArgumentException.class,
+				() -> examAssetsPane.showForCorrection(workingSubject, otherExam.getId(), null));
+	}
+
+	@Test
+	void inspectionDoesNotModifyMetadataSuggestions(FxRobot robot) throws Exception {
+		ExamMetadataOptionsRepository options = new ExamMetadataOptionsRepository();
+
+		// Use unique values so the regression does not depend on preferences
+		// retained from earlier test executions or ordinary application use.
+		String suffix = UUID.randomUUID().toString();
+		String providerName = "Inspection provider " + suffix;
+		String assessmentName = "Inspection assessment " + suffix;
+		ExamProvider provider = examWriter.insertExamProvider(providerName);
+		Exam inspectionExam = examWriter.insertExam(workingSubject, provider, 2025, assessmentName);
+		try {
+			assertFalse(options.getProviders().contains(providerName));
+			assertFalse(options.getAssessments().contains(assessmentName));
+			robot.interact(() -> {
+				assertDoesNotThrow(
+						() -> examAssetsPane.showForInspection(workingSubject, inspectionExam.getId(), null));
+				Node root = stage.getScene().getRoot();
+				ComboBox<?> providerField = (ComboBox<?>) root.lookup("#exam-assets-provider");
+				ComboBox<?> assessmentField = (ComboBox<?>) root.lookup("#exam-assets-assessment");
+
+				// Persisted values remain visible without becoming saved suggestions.
+				assertEquals(providerName, providerField.getValue());
+				assertEquals(assessmentName, assessmentField.getValue());
+			});
+			assertFalse(options.getProviders().contains(providerName));
+			assertFalse(options.getAssessments().contains(assessmentName));
+
+			// Ordinary management must retain its existing behaviour of making
+			// encountered persisted metadata reusable.
+			robot.interact(() -> assertDoesNotThrow(
+					() -> examAssetsPane.showForCorrection(workingSubject, inspectionExam.getId(), null)));
+			assertTrue(options.getProviders().contains(providerName));
+			assertTrue(options.getAssessments().contains(assessmentName));
+			robot.interact(() -> {
+				assertDoesNotThrow(
+						() -> examAssetsPane.showForInspection(workingSubject, inspectionExam.getId(), null));
+				Node root = stage.getScene().getRoot();
+				ComboBox<?> providerField = (ComboBox<?>) root.lookup("#exam-assets-provider");
+				ComboBox<?> assessmentField = (ComboBox<?>) root.lookup("#exam-assets-assessment");
+
+				// Direct context-menu action invocation must not bypass
+				// the inspection-session restriction.
+				providerField.getContextMenu().getItems().getFirst().getOnAction().handle(new ActionEvent());
+				assessmentField.getContextMenu().getItems().getFirst().getOnAction().handle(new ActionEvent());
+			});
+			assertTrue(options.getProviders().contains(providerName));
+			assertTrue(options.getAssessments().contains(assessmentName));
+		} finally {
+			options.removeProvider(providerName);
+			options.removeAssessment(assessmentName);
+		}
+	}
+
+	@Test
+	void inspectionModeDoesNotRemoveOrdinaryContributorCaptureAuthority(FxRobot robot) {
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(true, Set.of(), exam.getId(), Set.of(exam.getId()));
+			assertDoesNotThrow(() -> examAssetsPane.showForCorrection(workingSubject, exam.getId(), booklet.getId()));
+			Node root = stage.getScene().getRoot();
+			Button capture = (Button) root.lookup("#exam-assets-use-selected-booklet");
+			Button edit = (Button) root.lookup("#exam-assets-edit");
+
+			// Contributors possess capture authority without structural authority.
+			assertFalse(capture.isDisabled());
+			assertTrue(edit.isDisabled());
+			capture.fire();
+			assertEquals(1, captureRequests.get());
+			assertDoesNotThrow(() -> examAssetsPane.showForInspection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(capture.isDisabled());
+			assertTrue(edit.isDisabled());
+			capture.getOnAction().handle(new ActionEvent());
+			assertEquals(1, captureRequests.get());
+
+			// An ordinary authorised entry restores capture permission,
+			// but not structural ownership.
+			assertDoesNotThrow(() -> examAssetsPane.showForCorrection(workingSubject, exam.getId(), booklet.getId()));
+			assertFalse(capture.isDisabled());
+			assertTrue(edit.isDisabled());
+			capture.fire();
+			assertEquals(2, captureRequests.get());
+		});
+	}
+
+	@Test
+	void inspectionModePreventsStructuralChangesAndCaptureActivation(FxRobot robot) throws Exception {
+		AtomicInteger returnRequests = new AtomicInteger();
+		robot.interact(() -> {
+
+			// Even a locally authoritative coordinator must remain read-only
+			// when explicitly entering an inspection session.
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(() -> examAssetsPane.showForInspection(workingSubject, exam.getId(), booklet.getId()));
+			examAssetsPane.setCorpusDashboardReturnHandler(returnRequests::incrementAndGet);
+		});
+		robot.interact(() -> {
+			Node root = stage.getScene().getRoot();
+			List<String> protectedControls = List.of("#exam-assets-edit", "#exam-assets-add-new-exam",
+					"#exam-assets-legacy-import", "#exam-assets-add-question-booklet",
+					"#exam-assets-add-answer-booklet", "#exam-assets-provider", "#exam-assets-year",
+					"#exam-assets-assessment", "#exam-assets-expected-question-booklets",
+					"#exam-assets-expected-answer-booklets", "#exam-assets-question-edit-" + booklet.getId(),
+					"#exam-assets-question-delete-" + booklet.getId(), "#exam-assets-question-save-" + booklet.getId(),
+					"#exam-assets-question-name-" + booklet.getId(),
+					"#exam-assets-question-expected-" + booklet.getId(),
+					"#exam-assets-question-answer-" + booklet.getId(),
+					"#exam-assets-question-format-mcq-" + booklet.getId(),
+					"#exam-assets-question-format-written-" + booklet.getId(),
+					"#exam-assets-question-format-both-" + booklet.getId(),
+					"#exam-assets-answer-delete-" + answerFile.getId(),
+					"#exam-assets-answer-explanations-" + answerFile.getId(), "#exam-assets-use-selected-booklet");
+			for (String selector : protectedControls) {
+				Node control = root.lookup(selector);
+				assertNotNull(control, selector);
+				assertTrue(control.isDisabled(), selector);
+			}
+
+			// The persisted Answer association remains visible.
+			ComboBox<?> association = (ComboBox<?>) root.lookup("#exam-assets-question-answer-" + booklet.getId());
+			assertNotNull(association.getValue());
+			assertEquals(answerFile.getName(), association.getValue().toString());
+
+			// Inspection retains both PDF entry points and booklet selection.
+			assertFalse(root.lookup("#exam-assets-question-view-" + booklet.getId()).isDisabled());
+			assertFalse(root.lookup("#exam-assets-answer-view-" + answerFile.getId()).isDisabled());
+			assertFalse(root.lookup("#exam-assets-question-select-" + booklet.getId()).isDisabled());
+			Button capture = (Button) root.lookup("#exam-assets-use-selected-booklet");
+			Button questionDelete = (Button) root.lookup("#exam-assets-question-delete-" + booklet.getId());
+			Button answerDelete = (Button) root.lookup("#exam-assets-answer-delete-" + answerFile.getId());
+			capture.fire();
+			questionDelete.fire();
+			answerDelete.fire();
+
+			// Direct handler invocation proves that disabled controls are not
+			// the sole protection against capture or deletion.
+			capture.getOnAction().handle(new ActionEvent());
+			questionDelete.getOnAction().handle(new ActionEvent());
+			answerDelete.getOnAction().handle(new ActionEvent());
+			assertEquals(0, captureRequests.get());
+			assertEquals(0, questionDeletionRequests.get());
+			assertEquals(0, answerDeletionRequests.get());
+			Button returnButton = (Button) root.lookup("#exam-assets-return-dashboard");
+			assertFalse(returnButton.isDisabled());
+			returnButton.fire();
+			assertEquals(1, returnRequests.get());
+		});
+		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
+		assertEquals(1, examWriter.findExamBooklets(exam).size());
+		assertEquals(1, answerWriter.findAnswerFiles(exam).size());
+		assertEquals(answerFile.getId(), answerWriter.findAnswerFile(booklet).getId());
+	}
+
+	@Test
+	void inspectionRejectsBookletOutsideSelectedExam(FxRobot robot) throws Exception {
+		Exam otherExam = examWriter.insertExam(workingSubject, exam.getProvider(), 2025, "Other assessment");
+		SourceDocument otherSource = examWriter.insertSourceDocument("subjects/Chemistry/other-question.pdf");
+		ExamBooklet otherBooklet = examWriter.insertExamBooklet(otherExam, otherSource, "Other Paper",
+				ExamBookletQuestionFormat.WRITTEN_RESPONSE, 5);
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId(), otherExam.getId()));
+			assertThrows(IllegalArgumentException.class,
+					() -> examAssetsPane.showForInspection(workingSubject, exam.getId(), otherBooklet.getId()));
+			assertFalse(examAssetsPane.hasPendingStructuralWork());
+			assertDoesNotThrow(() -> examAssetsPane.showForInspection(workingSubject, exam.getId(), booklet.getId()));
+			Node root = stage.getScene().getRoot();
+			ComboBox<?> selector = (ComboBox<?>) root.lookup("#exam-assets-exam");
+			assertEquals(exam.getId(), ((Exam) selector.getValue()).getId());
+			assertNotNull(root.lookup("#exam-assets-question-view-" + booklet.getId()));
+			assertNull(root.lookup("#exam-assets-question-view-" + otherBooklet.getId()));
+		});
+	}
+
+	@Test
+	void legacyModeDoesNotEnterOrdinaryCreationOrClearItsPreview(FxRobot robot) throws Exception {
+		Path preview = createPdf("legacy-mode.pdf");
+		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
+		CheckBox legacy = robot.lookup("#exam-assets-legacy-import").queryAs(CheckBox.class);
+		robot.interact(() -> {
+			pdfWorkspace.openViewerPdf(preview);
+			legacy.fire();
+			add.fire();
+		});
+		assertEquals(1, legacyImportRequests.get());
+		assertEquals(PdfWorkspacePane.DocumentMode.VIEWER, pdfWorkspace.getDisplayedDocument());
+		assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
+		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
+	}
+
+	@Test
+	void newExamClearsQuestionAndAnswerPreviewsAndCancellationDoesNotRestoreThem(FxRobot robot) throws Exception {
+		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
+		Button cancel = robot.lookup("#exam-assets-new-exam-cancel").queryAs(Button.class);
+		for (String name : List.of("question-preview.pdf", "answer-preview.pdf")) {
+			Path preview = createPdf(name);
+			robot.interact(() -> pdfWorkspace.openViewerPdf(preview));
+			assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
+			robot.interact(add::fire);
+			assertPdfWorkspaceCleared();
+			assertNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
+			robot.interact(cancel::fire);
+			assertPdfWorkspaceCleared();
+			assertTrue(Files.exists(preview));
+			robot.interact(() -> pdfWorkspace.openViewerPdf(preview));
+			assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
+		}
+		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
+		assertEquals(booklet.getId(), examWriter.findExamBooklets(exam).getFirst().getId());
+		assertEquals(answerFile.getId(), answerWriter.findAnswerFile(booklet).getId());
+	}
+
+	@Test
+	void newExamInvalidatesPendingPreviewBeforeCancellationAndAllowsLaterSelection(FxRobot robot) throws Exception {
+		Path stale = createPdf("pending-new-exam.pdf");
+		CountDownLatch completed = new CountDownLatch(1);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
+		Button cancel = robot.lookup("#exam-assets-new-exam-cancel").queryAs(Button.class);
+		robot.interact(() -> {
+			pdfWorkspace.openAnswerPdfAsync(stale, result -> {
+				failure.set(result);
+				completed.countDown();
+			});
+
+			// The worker cannot publish between these actions in the same FX turn.
+			add.fire();
+			cancel.fire();
+		});
+		assertTrue(completed.await(10, TimeUnit.SECONDS));
+		assertInstanceOf(CancellationException.class, failure.get());
+		assertPdfWorkspaceCleared();
+		robot.interact(() -> pdfWorkspace.openViewerPdf(stale));
+		assertNotNull(robot.lookup("#pdf-page-view").queryAs(ImageView.class).getImage());
+	}
+
+	@Test
+	void ordinaryManagementEntryClearsInspectionOnlyRestriction(FxRobot robot) {
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(() -> examAssetsPane.showForInspection(workingSubject, exam.getId(), booklet.getId()));
+			Node root = stage.getScene().getRoot();
+			Button edit = (Button) root.lookup("#exam-assets-edit");
+			Button add = (Button) root.lookup("#exam-assets-add-new-exam");
+			Button capture = (Button) root.lookup("#exam-assets-use-selected-booklet");
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertDoesNotThrow(() -> examAssetsPane.showForCorrection(workingSubject, exam.getId(), booklet.getId()));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(capture.isDisabled());
+			capture.fire();
+			assertEquals(1, captureRequests.get());
+
+			// General Exam / Assets entry must also end inspection-only mode.
+			assertDoesNotThrow(() -> examAssetsPane.showForInspection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(add.isDisabled());
+			assertDoesNotThrow(() -> examAssetsPane.refresh(workingSubject));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+		});
+	}
+
 	@Start
 	void start(Stage stage) throws Exception {
 		this.stage = stage;
@@ -315,12 +628,9 @@ class ExamAssetsPanePreviewTest {
 		answerFile = answerWriter.findOrCreateAnswerFile(booklet, "Marking guide", "subjects/Chemistry/answer.pdf");
 		pdfWorkspace = new PdfWorkspacePane();
 		examAssetsPane = new ExamAssetsPane(examWriter, answerWriter, new ExamMetadataOptionsRepository(),
-				(currentExam, _, _, _) -> currentExam, _ -> {
-				}, _ -> {
-				}, _ -> {
-				}, _ -> {
-				}, pdfWorkspace::clearDocuments, () -> null, _ -> {
-				}, _ -> {
+				(currentExam, _, _, _) -> currentExam, _ -> questionDeletionRequests.incrementAndGet(), _ -> {
+				}, _ -> answerDeletionRequests.incrementAndGet(), _ -> {
+				}, pdfWorkspace::clearDocuments, () -> null, _ -> captureRequests.incrementAndGet(), _ -> {
 				}, () -> {
 					answerChooserSawClearedPreview.set(pdfWorkspaceCleared());
 					return null;

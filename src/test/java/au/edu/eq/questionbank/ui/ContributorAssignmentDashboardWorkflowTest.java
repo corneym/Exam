@@ -97,6 +97,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.RadioButton;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
@@ -534,9 +535,9 @@ class ContributorAssignmentDashboardWorkflowTest {
 		Path beforePath = Files.createTempDirectory("exam-assets-before-").resolve("snapshot.db");
 		database.createConsistentSnapshot(beforePath);
 		var before = new ContributionSnapshotReader(beforePath).read(assignmentId);
-		Button inspect = robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
+		Button inspect = awaitAssignedAssetInspection(robot);
 		assertFalse(inspect.isDisabled());
-		assertEquals("Inspect Exam / Assets", inspect.getText());
+		assertEquals("View Exam / Assets", inspect.getText());
 		fireExamAssetsAction(inspect, "Open Exam Assets");
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
 				() -> WaitForAsyncUtils
@@ -551,11 +552,15 @@ class ContributorAssignmentDashboardWorkflowTest {
 			assertEquals(1, examBox.getItems().size());
 			assertEquals(exam.getId(), examBox.getValue().getId());
 			assertTrue(examBox.isDisabled(), "Assignment scope must remain fixed");
+			Label inspection = (Label) root.lookup("#exam-assets-inspection-status");
+			assertNotNull(inspection);
+			assertTrue(inspection.isVisible());
+			assertEquals("Read-only inspection — Contributor assignment", inspection.getText());
 			List<String> protectedControls = List.of("#exam-assets-edit", "#exam-assets-add-new-exam",
 					"#exam-assets-add-question-booklet", "#exam-assets-add-answer-booklet",
 					"#exam-assets-legacy-import", "#exam-assets-provider", "#exam-assets-year",
 					"#exam-assets-assessment", "#exam-assets-expected-question-booklets",
-					"#exam-assets-expected-answer-booklets");
+					"#exam-assets-expected-answer-booklets", "#exam-assets-use-selected-booklet");
 			for (String selector : protectedControls) {
 				Node control = root.lookup(selector);
 				assertNotNull(control, selector);
@@ -581,6 +586,14 @@ class ContributorAssignmentDashboardWorkflowTest {
 			}
 			assertTrue(root.lookup("#exam-assets-answer-delete-" + answerFile.getId()).isDisabled());
 			assertTrue(root.lookup("#exam-assets-answer-explanations-" + answerFile.getId()).isDisabled());
+
+			// Even explicitly selecting an issued booklet must not
+			// restore capture authority within the inspection session.
+			RadioButton selection = (RadioButton) root
+					.lookup("#exam-assets-question-select-" + booklets.getFirst().getId());
+			selection.setSelected(true);
+			assertTrue(selection.isSelected());
+			assertTrue(root.lookup("#exam-assets-use-selected-booklet").isDisabled());
 		});
 		PdfWorkspacePane pdfWorkspace = field("pdfWorkspace", PdfWorkspacePane.class);
 
@@ -606,6 +619,7 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertFalse(returnButton.isDisabled());
 		fireExamAssetsAction(returnButton, "Return to Dashboard");
 		awaitAssignedDashboard(robot);
+		awaitAssignedAssetInspection(robot);
 		assertEquals(assignmentId, sessions().active().orElseThrow().assignmentId());
 		Path afterPath = beforePath.resolveSibling("after.db");
 		database.createConsistentSnapshot(afterPath);
@@ -912,9 +926,9 @@ class ContributorAssignmentDashboardWorkflowTest {
 		var identity = new SqlitePortableIdentityRepository(contributorDatabase).requireByLocalId(EntityType.EXAM,
 				installedExam.getId());
 		assertEquals(session.examPortableId(), identity.portableId());
-		Button inspect = robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
+		Button inspect = awaitAssignedAssetInspection(robot);
 		assertFalse(inspect.isDisabled());
-		assertEquals("Inspect Exam / Assets", inspect.getText());
+		assertEquals("View Exam / Assets", inspect.getText());
 		assertTrue(robot.lookup("#corpus-dashboard-create-contributor-assignment").queryButton().isDisabled());
 		ComboBox<SqliteContributorAssignmentSessionRepository.Session> assignments = robot
 				.lookup("#corpus-dashboard-assignment-selector").queryAs(ComboBox.class);
@@ -946,9 +960,9 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertEquals(assignmentId,
 				new SqliteContributorAssignmentSessionRepository(new SqliteDatabase(contributor.databasePath()))
 						.active().orElseThrow().assignmentId());
-		Button restoredInspect = robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
+		Button restoredInspect = awaitAssignedAssetInspection(robot);
 		assertFalse(restoredInspect.isDisabled());
-		assertEquals("Inspect Exam / Assets", restoredInspect.getText());
+		assertEquals("View Exam / Assets", restoredInspect.getText());
 	}
 
 	@Test
@@ -1374,6 +1388,18 @@ class ContributorAssignmentDashboardWorkflowTest {
 			assertFalse(busyOverlay().getChildren().getFirst().isDisabled());
 			assertEquals(0L, field("contributorAssignmentInstallationRequest", Long.class));
 		});
+	}
+
+	private Button awaitAssignedAssetInspection(FxRobot robot) throws Exception {
+
+		// A populated Exam table alone does not establish that the
+		// asynchronous authority publication has completed.
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			Node control = primaryStage.getScene().getRoot().lookup("#corpus-dashboard-manage-exam-assets");
+			return control instanceof Button button && !button.isDisabled()
+					&& "View Exam / Assets".equals(button.getText());
+		}).get(3, TimeUnit.SECONDS));
+		return robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
 	}
 
 	private void awaitAssignedDashboard(FxRobot robot) throws Exception {

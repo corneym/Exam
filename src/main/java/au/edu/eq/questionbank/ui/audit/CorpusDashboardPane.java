@@ -204,6 +204,7 @@ public final class CorpusDashboardPane extends VBox {
 	private Set<Long> contributorBaselineQuestionIds = Set.of();
 	private StackPane curriculumSection;
 	private Set<Long> contributorBaselineAnswerIds = Set.of();
+	private boolean authorityRefreshPending;
 
 	/**
 	 * Creates a Subject-scoped operational Dashboard from one persistence snapshot.
@@ -278,7 +279,7 @@ public final class CorpusDashboardPane extends VBox {
 			throw new IllegalArgumentException("Assignment Exam ID must be positive");
 		}
 		setDisable(true);
-		setReadOnlyContext(coordinatorExamLocks, true);
+		restrictUntilAuthorityRefresh();
 		assignmentExamId = examId;
 		contributorBaselineQuestionIds = Set.of();
 		contributorBaselineAnswerIds = Set.of();
@@ -415,15 +416,16 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	/**
-	 * Temporarily restricts Dashboard mutations while fresh authority information
+	 * Temporarily restricts Dashboard operations while fresh authority information
 	 * is being acquired.
 	 *
 	 * <p>
-	 * The existing assignment indicators and displayed data remain visible. A
-	 * subsequently published authority snapshot restores the permitted operations.
+	 * The existing assignment indicators and displayed data remain visible. Exam
+	 * asset navigation remains unavailable until a replacement authority snapshot
+	 * has been published.
 	 */
 	public void restrictUntilAuthorityRefresh() {
-		setReadOnlyContext(coordinatorExamLocks, true);
+		applyReadOnlyContext(coordinatorExamLocks, true, true);
 	}
 
 	/**
@@ -829,49 +831,20 @@ public final class CorpusDashboardPane extends VBox {
 	/**
 	 * Applies authoritative read-only presentation to the Dashboard.
 	 *
+	 * <p>
 	 * Active coordinator assignments are recorded by Exam ID. Imported Subjects are
 	 * read-only throughout their Exam hierarchy. Searching, inspection, filtering
-	 * and navigation remain available.
+	 * and navigation remain subject to the applicable authority.
+	 *
+	 * Publishing this context completes any pending authority refresh.
 	 *
 	 * @param lockedExams     active Exam IDs mapped to contributor names
-	 * @param subjectReadOnly whether the Subject is externally authoritative or
-	 *                        temporarily restricted
-	 * @throws NullPointerException     if the map contains null values
+	 * @param subjectReadOnly whether the Subject is externally authoritative
+	 * @throws NullPointerException     if the map or any entry contains null values
 	 * @throws IllegalArgumentException if an Exam ID or name is invalid
 	 */
 	public void setReadOnlyContext(Map<Long, String> lockedExams, boolean subjectReadOnly) {
-		Objects.requireNonNull(lockedExams, "lockedExams");
-		for (Map.Entry<Long, String> entry : lockedExams.entrySet()) {
-			Long examId = Objects.requireNonNull(entry.getKey(), "examId");
-			String contributor = Objects.requireNonNull(entry.getValue(), "contributor");
-			if (examId < 1 || contributor.isBlank()) {
-				throw new IllegalArgumentException("Invalid assigned Exam details");
-			}
-		}
-		boolean locksChanged = !coordinatorExamLocks.equals(lockedExams);
-		coordinatorExamLocks = Map.copyOf(lockedExams);
-		importedSubjectReadOnly = subjectReadOnly;
-		addCurriculumButton.setDisable(importedSubjectReadOnly || assignmentExamId != null);
-		updateAddExamActionState();
-		refreshCurriculumMappingSummary();
-
-		// Only repaint assignment-dependent table cells when
-		// the durable lock information has actually changed.
-		if (locksChanged) {
-			examTable.refresh();
-		}
-		refreshExamRowStyles();
-		bookletTable.refresh();
-		updateCaptureActionState();
-		updateExamAssetsActionState();
-		updateExamLifecycleActionState();
-		updateBulkActionState();
-		updateQuestionActionState();
-		List<Question> outstanding = missingDescriptorQuestionsShown();
-		assignQuestionWorkDescriptorsButton
-				.setDisable(importedSubjectReadOnly || assignmentExamId != null || isSelectedExamReadOnly()
-						|| outstanding.isEmpty() || outstanding.stream().anyMatch(this::isQuestionReadOnly));
-		updateSelectedExamSummary(examTable.getSelectionModel().getSelectedItem());
+		applyReadOnlyContext(lockedExams, subjectReadOnly, false);
 	}
 
 	void replaceData(List<ExamCorpusStatus> updatedStatuses, List<Question> updatedQuestions) {
@@ -954,6 +927,45 @@ public final class CorpusDashboardPane extends VBox {
 		subjectWideQuestionWork = true;
 		uncapturedQuestionFilterActive = false;
 		refreshDashboard();
+	}
+
+	private void applyReadOnlyContext(Map<Long, String> lockedExams, boolean subjectReadOnly, boolean refreshPending) {
+		Objects.requireNonNull(lockedExams, "lockedExams");
+		for (Map.Entry<Long, String> entry : lockedExams.entrySet()) {
+			Long examId = Objects.requireNonNull(entry.getKey(), "examId");
+			String contributor = Objects.requireNonNull(entry.getValue(), "contributor");
+			if (examId < 1 || contributor.isBlank()) {
+				throw new IllegalArgumentException("Invalid assigned Exam details");
+			}
+		}
+		boolean locksChanged = !coordinatorExamLocks.equals(lockedExams);
+		coordinatorExamLocks = Map.copyOf(lockedExams);
+
+		// Temporary authority restrictions must remain distinguishable from
+		// a successfully resolved read-only Subject.
+		authorityRefreshPending = refreshPending;
+		importedSubjectReadOnly = subjectReadOnly;
+		addCurriculumButton.setDisable(importedSubjectReadOnly || assignmentExamId != null);
+		updateAddExamActionState();
+		refreshCurriculumMappingSummary();
+
+		// Only repaint assignment-dependent table cells when
+		// the durable lock information has actually changed.
+		if (locksChanged) {
+			examTable.refresh();
+		}
+		refreshExamRowStyles();
+		bookletTable.refresh();
+		updateCaptureActionState();
+		updateExamAssetsActionState();
+		updateExamLifecycleActionState();
+		updateBulkActionState();
+		updateQuestionActionState();
+		List<Question> outstanding = missingDescriptorQuestionsShown();
+		assignQuestionWorkDescriptorsButton
+				.setDisable(importedSubjectReadOnly || assignmentExamId != null || isSelectedExamReadOnly()
+						|| outstanding.isEmpty() || outstanding.stream().anyMatch(this::isQuestionReadOnly));
+		updateSelectedExamSummary(examTable.getSelectionModel().getSelectedItem());
 	}
 
 	private void applyUncapturedQuestionFilter() {
@@ -1097,8 +1109,12 @@ public final class CorpusDashboardPane extends VBox {
 		examEmptyStateRow.setId("corpus-dashboard-exam-empty-state");
 		examEmptyStateRow.setAlignment(Pos.CENTER_LEFT);
 		examEmptyStateScroll = createHorizontalScrollRow("corpus-dashboard-empty-exam-scroll", examEmptyStateRow);
-		HBox selectedExamTitleRow = new HBox(SPACING, manageExamAssetsButton, createContributorAssignmentButton,
-				closeContributorAssignmentButton, inspectExamQuestionsButton, examLifecycleButton);
+
+		// Exam creation must remain independently accessible even when
+		// every existing Exam is restricted to read-only inspection.
+		HBox selectedExamTitleRow = new HBox(SPACING, manageExamAssetsButton, createAddExamToExistingCorpusButton(),
+				createContributorAssignmentButton, closeContributorAssignmentButton, inspectExamQuestionsButton,
+				examLifecycleButton);
 		selectedExamTitleRow.setAlignment(Pos.CENTER_LEFT);
 		ScrollPane examActionsScroll = createHorizontalScrollRow("corpus-dashboard-exam-actions-scroll",
 				selectedExamTitleRow);
@@ -1854,6 +1870,26 @@ public final class CorpusDashboardPane extends VBox {
 				.setTooltip(new Tooltip("Show answered MCQs still missing required explanation regions."));
 	}
 
+	private Button createAddExamToExistingCorpusButton() {
+		Button button = new Button("Add Exam");
+		button.setId("corpus-dashboard-add-exam-existing");
+		button.setMinWidth(Region.USE_PREF_SIZE);
+		button.setTooltip(new Tooltip("Add an Exam to the current Subject."));
+
+		// Both Dashboard creation entry points share the existing
+		// curriculum and Subject authority decision.
+		button.disableProperty().bind(addExamButton.disableProperty());
+		button.setOnAction(_ -> {
+			if (authorityRefreshPending || button.isDisabled()) {
+				return;
+			}
+
+			// Reuse the existing application-owned Exam creation workflow.
+			addExamHandler.run();
+		});
+		return button;
+	}
+
 	private TableCell<BookletCorpusStatus, Boolean> createApplicabilityReviewCell() {
 		return new TableCell<>() {
 
@@ -2206,7 +2242,10 @@ public final class CorpusDashboardPane extends VBox {
 
 	private void manageSelectedExamAssets() {
 		ExamCorpusStatus selectedExam = examTable.getSelectionModel().getSelectedItem();
-		if (selectedExam == null) {
+
+		// Recheck navigation availability at the action boundary rather than
+		// relying exclusively on normal JavaFX button activation.
+		if (authorityRefreshPending || manageExamAssetsButton.isDisabled() || selectedExam == null) {
 			return;
 		}
 		BookletCorpusStatus selectedBooklet = bookletTable.getSelectionModel().getSelectedItem();
@@ -2763,10 +2802,18 @@ public final class CorpusDashboardPane extends VBox {
 		boolean complete = selected && selectedExam.declaredCaptureState() == ExamCaptureState.COMPLETE;
 		boolean coordinatorContext = assignmentExamId == null;
 
-		// Contributors may inspect the assigned Exam structure.
-		// The destination workspace enforces read-only authority.
-		manageExamAssetsButton.setText(coordinatorContext ? "Manage Exam / Assets" : "Inspect Exam / Assets");
-		manageExamAssetsButton.setDisable(!selected || locked);
+		// Read-only authority changes the permitted workspace mode,
+		// rather than preventing inspection of authorised Exam assets.
+		boolean inspection = importedSubjectReadOnly || !coordinatorContext || locked || complete;
+		manageExamAssetsButton.setText(inspection ? "View Exam / Assets" : "Manage Exam / Assets");
+		boolean outsideAssignment = selected && assignmentExamId != null
+				&& selectedExam.exam().getId() != assignmentExamId.longValue();
+
+		// Inspection is available only for a valid selection whose
+		// current corpus authority has been established.
+		manageExamAssetsButton.setDisable(authorityRefreshPending || !selected || outsideAssignment);
+
+		// Inspection does not grant assignment creation or lifecycle authority.
 		createContributorAssignmentButton.setDisable(!selected || !coordinatorContext || locked || complete);
 		boolean hasActiveLock = selected && coordinatorExamLocks.containsKey(selectedExam.exam().getId());
 		closeContributorAssignmentButton.setDisable(!coordinatorContext || importedSubjectReadOnly || !hasActiveLock);
