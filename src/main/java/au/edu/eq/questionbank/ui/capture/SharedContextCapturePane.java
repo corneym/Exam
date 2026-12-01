@@ -19,6 +19,7 @@ import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
 import au.edu.eq.questionbank.pdf.PdfSession;
 import au.edu.eq.questionbank.pdf.QuestionExtractor;
 import au.edu.eq.questionbank.repository.assessment.SharedQuestionContextRepository;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.beans.binding.Bindings;
 import javafx.embed.swing.SwingFXUtils;
@@ -86,7 +87,8 @@ public final class SharedContextCapturePane extends VBox {
 	private final Button pasteClipboardButton = new Button("Add From Clipboard");
 
 	// Save and cancel controls.
-	private final Button saveContextButton = new Button("Save Context");
+	private final Button saveContextButton = SaveShortcut.create("Save Context", this, this::isCaptureMode,
+			this::canSaveSharedContextWithShortcut);
 	private final Button cancelContextButton = new Button("Cancel");
 	private final VBox newContextBox = new VBox(COMPACT_SPACING);
 	private final SharedContextCaptureDraft pendingContent = new SharedContextCaptureDraft();
@@ -710,6 +712,14 @@ public final class SharedContextCapturePane extends VBox {
 		leaveCaptureMode();
 		clearContextEditState();
 		statusLabel.setText("No shared context selected");
+	}
+
+	private boolean canSaveSharedContextWithShortcut() {
+
+		// Match the existing manual Save prerequisites without opening
+		// an incomplete-capture warning from a keyboard shortcut.
+		return currentSelection == null && !contextLabelField.getText().isBlank() && !pendingContent.isEmpty()
+				&& bookletSupplier.get() != null;
 	}
 
 	private void clearContextEditState() {

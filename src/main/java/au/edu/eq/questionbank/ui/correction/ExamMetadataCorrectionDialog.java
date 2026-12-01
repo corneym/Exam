@@ -1,10 +1,10 @@
 package au.edu.eq.questionbank.ui.correction;
 
 import au.edu.eq.questionbank.model.Exam;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import javafx.beans.binding.Bindings;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
-import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
@@ -28,7 +28,7 @@ public final class ExamMetadataCorrectionDialog
 	private final TextField providerField = new TextField();
 	private final TextField yearField = new TextField();
 	private final TextField assessmentField = new TextField();
-	private final ButtonType saveButtonType = new ButtonType("Save Exam", ButtonBar.ButtonData.OK_DONE);
+	private final ButtonType saveButtonType = SaveShortcut.dialogButton(getDialogPane(), "Save Exam");
 
 	/**
 	 * Creates an Exam metadata correction dialog.

@@ -53,6 +53,7 @@ import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.KeyCode;
 import javafx.scene.paint.Color;
 import javafx.stage.Stage;
 
@@ -270,6 +271,25 @@ class SharedContextCapturePaneTest {
 		assertEquals(1, saved.size());
 		assertEquals("Image-only context", saved.getFirst().getLabel());
 		assertTrue(saved.getFirst().getRegions().isEmpty());
+		assertEquals(List.of(new ImageSharedContextContentPart(png)), saved.getFirst().getContentParts());
+	}
+
+	@Test
+	void ctrlSSavesCompletedSharedContext(FxRobot robot) throws Exception {
+		byte[] png = testPngBytes();
+		robot.interact(() -> {
+			((Button) pane.lookup("#new-shared-context")).fire();
+			TextField label = (TextField) pane.lookup("#shared-context-label");
+			label.setText("Keyboard saved context");
+			assertTrue(pane.acceptClipboardPng(png));
+			label.requestFocus();
+		});
+		WaitForAsyncUtils.waitForFxEvents();
+		robot.press(KeyCode.CONTROL, KeyCode.S).release(KeyCode.S, KeyCode.CONTROL);
+		WaitForAsyncUtils.waitForFxEvents();
+		List<SharedQuestionContext> saved = repository.findByBooklet(booklet);
+		assertEquals(1, saved.size());
+		assertEquals("Keyboard saved context", saved.getFirst().getLabel());
 		assertEquals(List.of(new ImageSharedContextContentPart(png)), saved.getFirst().getContentParts());
 	}
 

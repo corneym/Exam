@@ -17,6 +17,7 @@ import au.edu.eq.questionbank.service.curriculum.CurriculumDraftNumberingService
 import au.edu.eq.questionbank.service.curriculum.CurriculumDraftTextExporter;
 import au.edu.eq.questionbank.service.curriculum.CurriculumLifecycleService;
 import au.edu.eq.questionbank.service.curriculum.CurriculumSourcePdfService;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import au.edu.eq.questionbank.ui.pdf.PdfFilePicker;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.geometry.Insets;
@@ -28,10 +29,10 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.Tooltip;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
-import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -102,7 +103,7 @@ public final class CurriculumAuthoringPane extends BorderPane implements AutoClo
 	private final TextArea validationArea = new TextArea();
 	private final Label statusLabel = new Label();
 	private final Button browseButton = new Button("Browse...");
-	private final Button saveButton = new Button("Save");
+	private final Button saveButton = SaveShortcut.create("Save", this);
 	private final Button finaliseButton = new Button("Mark Final");
 	private final Button reopenButton = new Button("Reopen for editing");
 	private final Label lifecycleLabel = new Label();
@@ -183,6 +184,46 @@ public final class CurriculumAuthoringPane extends BorderPane implements AutoClo
 		pdfWorkspace.close();
 	}
 
+	/**
+	 * Returns whether persistent authoring state contains unapplied or unsaved
+	 * work.
+	 *
+	 * @return {@code true} when closing requires save protection
+	 */
+	public boolean hasUnsavedChanges() {
+		return isPersistentMode() && (dirty || hasPendingEditorText());
+	}
+
+	/**
+	 * Returns whether this persistent pane represents a syllabus version.
+	 * <p>
+	 * Final views are included because they can be reopened for editing in place.
+	 *
+	 * @param syllabusVersionId persistent syllabus-version identifier
+	 * @return {@code true} when this pane owns that syllabus version
+	 */
+	public boolean isForSyllabus(long syllabusVersionId) {
+		return isPersistentMode() && authoringSession.syllabusVersion().getId() == syllabusVersionId;
+	}
+
+	/**
+	 * Applies pending editor text and persists the current authoring session.
+	 *
+	 * @throws IllegalStateException if the pane is transient or the curriculum is
+	 *                               final
+	 */
+	public void saveCurriculum() {
+		requirePersistentMode();
+		if (!isEditable()) {
+			throw new IllegalStateException("Final curriculum must be reopened before saving");
+		}
+		applyPendingEditorText();
+		authoringWriter.save(authoringSession);
+		dirty = false;
+		refreshLifecycleState();
+		statusLabel.setText("Curriculum saved.");
+	}
+
 	Path attachSyllabusPdf(Path sourcePdf) throws IOException {
 		requirePersistentMode();
 		if (!isEditable()) {
@@ -215,28 +256,6 @@ public final class CurriculumAuthoringPane extends BorderPane implements AutoClo
 	}
 
 	/**
-	 * Returns whether persistent authoring state contains unapplied or unsaved
-	 * work.
-	 *
-	 * @return {@code true} when closing requires save protection
-	 */
-	public boolean hasUnsavedChanges() {
-		return isPersistentMode() && (dirty || hasPendingEditorText());
-	}
-
-	/**
-	 * Returns whether this persistent pane represents a syllabus version.
-	 * <p>
-	 * Final views are included because they can be reopened for editing in place.
-	 *
-	 * @param syllabusVersionId persistent syllabus-version identifier
-	 * @return {@code true} when this pane owns that syllabus version
-	 */
-	public boolean isForSyllabus(long syllabusVersionId) {
-		return isPersistentMode() && authoringSession.syllabusVersion().getId() == syllabusVersionId;
-	}
-
-	/**
 	 * Opens an authoritative syllabus PDF.
 	 *
 	 * @param path syllabus PDF
@@ -257,24 +276,6 @@ public final class CurriculumAuthoringPane extends BorderPane implements AutoClo
 		dirty = false;
 		refreshLifecycleState();
 		statusLabel.setText("Curriculum reopened for editing.");
-	}
-
-	/**
-	 * Applies pending editor text and persists the current authoring session.
-	 *
-	 * @throws IllegalStateException if the pane is transient or the curriculum is
-	 *                               final
-	 */
-	public void saveCurriculum() {
-		requirePersistentMode();
-		if (!isEditable()) {
-			throw new IllegalStateException("Final curriculum must be reopened before saving");
-		}
-		applyPendingEditorText();
-		authoringWriter.save(authoringSession);
-		dirty = false;
-		refreshLifecycleState();
-		statusLabel.setText("Curriculum saved.");
 	}
 
 	/**
@@ -459,40 +460,6 @@ public final class CurriculumAuthoringPane extends BorderPane implements AutoClo
 		setCenter(workspaceSplit);
 	}
 
-	private VBox createTextCaptureBox() {
-		Label captureInstruction = new Label(
-				"Highlight wording below, select its parent in the curriculum tree, " + "then choose the node type.");
-		captureInstruction.setWrapText(true);
-		HBox captureButtons = new HBox(CONTROL_SPACING, addUnitButton, addTopicButton, addSubtopicButton,
-				addDescriptorButton);
-		VBox textCaptureBox = new VBox(CONTROL_SPACING, new Label("Current page text"), captureInstruction,
-				pageTextArea, captureButtons, contextLabel);
-		textCaptureBox.setPadding(new Insets(SOURCE_PADDING));
-		VBox.setVgrow(pageTextArea, Priority.ALWAYS);
-		return textCaptureBox;
-	}
-
-	private VBox createDraftTreeBox() {
-		GridPane selectedDetails = new GridPane();
-		selectedDetails.setHgap(SECTION_SPACING);
-		selectedDetails.setVgap(CONTROL_SPACING);
-		selectedDetails.add(new Label("Level:"), 0, 0);
-		selectedDetails.add(selectedLevelValue, 1, 0);
-		selectedDetails.add(new Label("Code:"), 0, 1);
-		selectedDetails.add(selectedCodeValue, 1, 1);
-		selectedDetails.add(new Label("Source page:"), 0, 2);
-		selectedDetails.add(selectedPageValue, 1, 2);
-		HBox correctionButtons = new HBox(CONTROL_SPACING, updateTextButton, moveUpButton, moveDownButton,
-				deleteButton);
-		HBox persistenceButtons = new HBox(CONTROL_SPACING, saveButton, finaliseButton, reopenButton);
-		VBox treeBox = new VBox(SECTION_SPACING, lifecycleLabel, persistenceButtons, new Label("Draft curriculum"),
-				draftTree, new Label("Selected node"), selectedDetails, editTextArea, correctionButtons,
-				new Label("Validation"), validationArea, statusLabel);
-		treeBox.setPadding(new Insets(TREE_PADDING));
-		VBox.setVgrow(draftTree, Priority.ALWAYS);
-		return treeBox;
-	}
-
 	private void configurePdfArea() {
 		pageTextArea.setId("syllabus-page-text");
 		pageTextArea.setEditable(false);
@@ -581,6 +548,40 @@ public final class CurriculumAuthoringPane extends BorderPane implements AutoClo
 		rebuildTree(null);
 		refreshValidation();
 		statusLabel.setText("Deleted " + removed.size() + (removed.size() == 1 ? " node." : " nodes."));
+	}
+
+	private VBox createDraftTreeBox() {
+		GridPane selectedDetails = new GridPane();
+		selectedDetails.setHgap(SECTION_SPACING);
+		selectedDetails.setVgap(CONTROL_SPACING);
+		selectedDetails.add(new Label("Level:"), 0, 0);
+		selectedDetails.add(selectedLevelValue, 1, 0);
+		selectedDetails.add(new Label("Code:"), 0, 1);
+		selectedDetails.add(selectedCodeValue, 1, 1);
+		selectedDetails.add(new Label("Source page:"), 0, 2);
+		selectedDetails.add(selectedPageValue, 1, 2);
+		HBox correctionButtons = new HBox(CONTROL_SPACING, updateTextButton, moveUpButton, moveDownButton,
+				deleteButton);
+		HBox persistenceButtons = new HBox(CONTROL_SPACING, saveButton, finaliseButton, reopenButton);
+		VBox treeBox = new VBox(SECTION_SPACING, lifecycleLabel, persistenceButtons, new Label("Draft curriculum"),
+				draftTree, new Label("Selected node"), selectedDetails, editTextArea, correctionButtons,
+				new Label("Validation"), validationArea, statusLabel);
+		treeBox.setPadding(new Insets(TREE_PADDING));
+		VBox.setVgrow(draftTree, Priority.ALWAYS);
+		return treeBox;
+	}
+
+	private VBox createTextCaptureBox() {
+		Label captureInstruction = new Label(
+				"Highlight wording below, select its parent in the curriculum tree, " + "then choose the node type.");
+		captureInstruction.setWrapText(true);
+		HBox captureButtons = new HBox(CONTROL_SPACING, addUnitButton, addTopicButton, addSubtopicButton,
+				addDescriptorButton);
+		VBox textCaptureBox = new VBox(CONTROL_SPACING, new Label("Current page text"), captureInstruction,
+				pageTextArea, captureButtons, contextLabel);
+		textCaptureBox.setPadding(new Insets(SOURCE_PADDING));
+		VBox.setVgrow(pageTextArea, Priority.ALWAYS);
+		return textCaptureBox;
 	}
 
 	private CurriculumDraftNode currentNode(long draftId) {

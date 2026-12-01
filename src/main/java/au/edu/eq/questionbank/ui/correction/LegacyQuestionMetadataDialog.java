@@ -3,10 +3,10 @@ package au.edu.eq.questionbank.ui.correction;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.QuestionResponseType;
 import au.edu.eq.questionbank.model.SyllabusVersion;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import javafx.beans.binding.Bindings;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
-import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
@@ -34,7 +34,7 @@ public final class LegacyQuestionMetadataDialog
 	private final TextField marksField = new TextField();
 	private final ComboBox<QuestionResponseType> responseTypeBox = new ComboBox<>();
 	private final CheckBox sharedContextRequiredCheckBox = new CheckBox("Legacy shared-context capture required");
-	private final ButtonType saveButtonType = new ButtonType("Save Metadata", ButtonBar.ButtonData.OK_DONE);
+	private final ButtonType saveButtonType = SaveShortcut.dialogButton(getDialogPane(), "Save Metadata");
 
 	/**
 	 * Creates the legacy metadata editor.

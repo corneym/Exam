@@ -25,6 +25,7 @@ import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.ExamMetadataOptionsRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import javafx.beans.binding.Bindings;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
@@ -138,7 +139,7 @@ public final class ExamAssetsPane extends VBox {
 	private final VBox answerBookletsBox = new VBox(ROW_SPACING);
 	private final Button editExamButton = new Button("Edit");
 	private final Button cancelButton = new Button("Cancel");
-	private final Button saveButton = new Button("Save");
+	private final Button saveButton = SaveShortcut.create("Save", this, () -> this.editingExamDetails, () -> true);
 	private final ToggleGroup questionBookletSelectionGroup = new ToggleGroup();
 	private final Button useSelectedBookletButton = new Button("Use Selected Booklet for Capture");
 
@@ -170,7 +171,8 @@ public final class ExamAssetsPane extends VBox {
 	private final Button addNewExamButton = new Button("+");
 	private final Button clearNewExamButton = new Button("Clear");
 	private final Button cancelNewExamButton = new Button("Cancel");
-	private final Button saveNewExamButton = new Button("Save Exam");
+	private final Button saveNewExamButton = SaveShortcut.create("Save Exam", this, () -> this.creatingNewExam,
+			() -> true);
 	private final Button returnToCorpusDashboardButton = new Button("Return to Corpus Dashboard");
 	private Long assignedInspectionExamId;
 	private Set<Long> visibleExamIds;
@@ -2687,7 +2689,8 @@ public final class ExamAssetsPane extends VBox {
 		private final RadioButton bothButton = new RadioButton("Both");
 		private final TextField expectedField = new TextField();
 		private final Button cancelButton = new Button("Cancel");
-		private final Button saveButton = new Button("Save");
+		private final Button saveButton = SaveShortcut.create("Save", null, () -> pendingQuestionBookletEditor == this,
+				() -> true);
 		private final ComboBox<AnswerAssignmentChoice> answerField = new ComboBox<>();
 
 		private PendingQuestionBookletEditor(Exam exam, Path sourcePath) {
@@ -2901,7 +2904,8 @@ public final class ExamAssetsPane extends VBox {
 		private final TextField nameField = new TextField();
 		private final CheckBox explanationsField = new CheckBox("Contains answer explanations");
 		private final Button cancelButton = new Button("Cancel");
-		private final Button saveButton = new Button("Save");
+		private final Button saveButton = SaveShortcut.create("Save", null, () -> pendingAnswerBookletEditor == this,
+				() -> true);
 
 		private PendingAnswerBookletEditor(Exam exam, Path sourcePath) {
 			this.exam = exam;
@@ -3006,11 +3010,12 @@ public final class ExamAssetsPane extends VBox {
 		private final Button viewButton = new Button("View");
 		private final Button editButton = new Button("Edit");
 		private final Button cancelButton = new Button("Cancel");
-		private final Button saveButton = new Button("Save");
+		private final Button saveButton = SaveShortcut.create("Save", null, () -> this.editing, () -> true);
 		private final ComboBox<AnswerAssignmentChoice> answerField = new ComboBox<>();
 		private final Button deleteButton = new Button("Delete");
 		private final ComboBox<String> legacyPaperField = new ComboBox<>();
-		private final Button legacyPaperSaveButton = new Button("Save Paper Link");
+		private final Button legacyPaperSaveButton = SaveShortcut.create("Save Paper Link", null,
+				() -> !this.legacyPaperField.isDisabled(), () -> true);
 		private final HBox legacyPaperRow = new HBox(SPACING, new Label("Legacy Paper"), legacyPaperField,
 				legacyPaperSaveButton);
 

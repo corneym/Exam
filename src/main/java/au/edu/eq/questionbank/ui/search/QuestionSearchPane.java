@@ -33,6 +33,7 @@ import au.edu.eq.questionbank.service.retrieval.QuestionPreviewService;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalResult;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import au.edu.eq.questionbank.ui.curriculum.DescriptorComboBoxSupport;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
@@ -184,7 +185,7 @@ public class QuestionSearchPane extends BorderPane {
 	// The containing Dialog owns the Save/Cancel decision because it owns modal
 	// warnings and persistence errors.
 	private BooleanSupplier classificationNavigationGuard = () -> false;
-	private final Button saveClassificationButton = new Button("Save");
+	private final Button saveClassificationButton = SaveShortcut.create("Save", this);
 
 	// Revision-output applicability is loaded independently from Search results.
 	// In All Questions scope the selected Question requires a separate
@@ -519,16 +520,16 @@ public class QuestionSearchPane extends BorderPane {
 		return scope == null || scope.includesAnswer(question);
 	}
 
+	boolean isClassificationDirty() {
+		return classificationDirty.get();
+	}
+
 	boolean isQuestionVisible(Question question) {
 		if (question == null) {
 			return false;
 		}
 		ContributorCorpusScope scope = resolveCorpusScope();
 		return scope == null || scope.includes(question);
-	}
-
-	boolean isClassificationDirty() {
-		return classificationDirty.get();
 	}
 
 	boolean isSelectedQuestionReadOnly() {
@@ -2382,6 +2383,14 @@ public class QuestionSearchPane extends BorderPane {
 		return false;
 	}
 
+	private void requireVisible(Question question) {
+		Objects.requireNonNull(question, "question");
+		ContributorCorpusScope scope = resolveCorpusScope();
+		if (scope != null && !scope.includes(question)) {
+			throw new IllegalStateException("The selected Question is outside the current corpus authority");
+		}
+	}
+
 	private void reselectEditedQuestion(List<QuestionSearchResult> results) {
 		if (searchNarrowing.isDescriptorAssignmentQueue()) {
 			long editedId = questionIdToReselect;
@@ -2464,6 +2473,18 @@ public class QuestionSearchPane extends BorderPane {
 
 	private void resetUnitBox() {
 		resetSearchHierarchyBox(unitBox, "Select unit");
+	}
+
+	private ContributorCorpusScope resolveCorpusScope() {
+		if (corpusScopeSupplier == null) {
+			return null;
+		}
+		ContributorCorpusScope scope = Objects.requireNonNull(corpusScopeSupplier.get(),
+				"corpusScopeSupplier returned null");
+		if (scope.subjectId() != workingSubject.getId()) {
+			throw new IllegalStateException("Question Search authority belongs to another Working Subject");
+		}
+		return scope;
 	}
 
 	private QuestionClassificationPath resolveDescriptorClassification(CurriculumNode descriptor) {
@@ -2551,6 +2572,22 @@ public class QuestionSearchPane extends BorderPane {
 		}
 	}
 
+	private boolean retainVisibleSelection(Question question) {
+		try {
+			if (isQuestionVisible(question)) {
+				return true;
+			}
+		} catch (RuntimeException failure) {
+
+			// Unavailable authority must fail closed, just like an excluded Question.
+		}
+		clearResults();
+		clearPreview();
+		clearSelectedClassification();
+		statusLabel.setText("Question access changed. Search again in the current Work Assignment.");
+		return false;
+	}
+
 	private List<QuestionSearchResult> retrieveCurrentSyllabus(Function<Long, List<QuestionRetrievalResult>> loader,
 			PerformanceOperation parentOperation) {
 		List<QuestionRetrievalResult> retrieved;
@@ -2575,57 +2612,6 @@ public class QuestionSearchPane extends BorderPane {
 				throw failure;
 			}
 		}
-	}
-
-	private ContributorCorpusScope resolveCorpusScope() {
-		if (corpusScopeSupplier == null) {
-			return null;
-		}
-		ContributorCorpusScope scope = Objects.requireNonNull(corpusScopeSupplier.get(),
-				"corpusScopeSupplier returned null");
-		if (scope.subjectId() != workingSubject.getId()) {
-			throw new IllegalStateException("Question Search authority belongs to another Working Subject");
-		}
-		return scope;
-	}
-
-	private void requireVisible(Question question) {
-		Objects.requireNonNull(question, "question");
-		ContributorCorpusScope scope = resolveCorpusScope();
-		if (scope != null && !scope.includes(question)) {
-			throw new IllegalStateException("The selected Question is outside the current corpus authority");
-		}
-	}
-
-	private boolean retainVisibleSelection(Question question) {
-		try {
-			if (isQuestionVisible(question)) {
-				return true;
-			}
-		} catch (RuntimeException failure) {
-
-			// Unavailable authority must fail closed, just like an excluded Question.
-		}
-		clearResults();
-		clearPreview();
-		clearSelectedClassification();
-		statusLabel.setText("Question access changed. Search again in the current Work Assignment.");
-		return false;
-	}
-
-	private List<QuestionSearchResult> visibleResults(List<QuestionSearchResult> results) {
-		Objects.requireNonNull(results, "results");
-		ContributorCorpusScope scope = resolveCorpusScope();
-		if (scope == null) {
-			return results;
-		}
-		return results.stream().filter(result -> scope.includes(result.question())).toList();
-	}
-
-	private List<Question> visibleQuestions(List<Question> questions) {
-		Objects.requireNonNull(questions, "questions");
-		ContributorCorpusScope scope = resolveCorpusScope();
-		return scope == null ? questions : scope.selectQuestions(questions);
 	}
 
 	private boolean sameMetadataConstraints(QuestionSearchMetadataFilter first, QuestionSearchMetadataFilter second) {
@@ -3201,6 +3187,21 @@ public class QuestionSearchPane extends BorderPane {
 		} else {
 			statusLabel.setText(resultCount + " questions found.");
 		}
+	}
+
+	private List<Question> visibleQuestions(List<Question> questions) {
+		Objects.requireNonNull(questions, "questions");
+		ContributorCorpusScope scope = resolveCorpusScope();
+		return scope == null ? questions : scope.selectQuestions(questions);
+	}
+
+	private List<QuestionSearchResult> visibleResults(List<QuestionSearchResult> results) {
+		Objects.requireNonNull(results, "results");
+		ContributorCorpusScope scope = resolveCorpusScope();
+		if (scope == null) {
+			return results;
+		}
+		return results.stream().filter(result -> scope.includes(result.question())).toList();
 	}
 
 	private enum MetadataField {

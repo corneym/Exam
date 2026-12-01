@@ -867,6 +867,34 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
+	void ctrlSSavesCapturedQuestion(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot);
+		TextField questionCode = lookup(robot, "#question-code", TextField.class);
+		TextField marks = lookup(robot, "#question-marks", TextField.class);
+		robot.interact(() -> {
+			questionCode.setText("27");
+			marks.setText("2");
+		});
+		dragRegionOnDisplayedPage(robot);
+		fireControl(robot, "#add-question-region");
+		Button save = lookup(robot, "#save-question", Button.class);
+		assertFalse(save.isDisabled());
+		robot.interact(questionCode::requestFocus);
+		WaitForAsyncUtils.waitForFxEvents();
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
+
+		// Exercise the actual keyboard shortcut from a metadata field,
+		// not from the Save button itself.
+		robot.press(KeyCode.CONTROL, KeyCode.S).release(KeyCode.S, KeyCode.CONTROL);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> repository.findAll().stream().anyMatch(question -> "27".equals(question.getQuestionCode())));
+		WaitForAsyncUtils.waitForFxEvents();
+		Question saved = repository.findAll().stream().filter(question -> "27".equals(question.getQuestionCode()))
+				.findFirst().orElseThrow();
+		assertEquals(1, saved.getRegions().size());
+	}
+
+	@Test
 	void curriculumSubjectBecomesWorkingSubjectForBothCaptureQueues(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
 		@SuppressWarnings("unchecked")

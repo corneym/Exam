@@ -38,6 +38,7 @@ import au.edu.eq.questionbank.pdf.QuestionExtractor;
 import au.edu.eq.questionbank.repository.assessment.QuestionRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.service.document.SourceDocumentHashService;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import au.edu.eq.questionbank.ui.pdf.SelectedPdf;
 import javafx.application.Platform;
@@ -149,7 +150,7 @@ public final class AnswerCapturePane extends VBox {
 	private final ScrollPane answerRegionsScrollPane = new ScrollPane(answerRegionListBox);
 
 	// Save and edit controls.
-	private final Button saveAnswerButton = new Button("Save");
+	private final Button saveAnswerButton = SaveShortcut.create("Save", this);
 	private final Button cancelAnswerEditButton = new Button("Cancel");
 	private final List<AnswerRegion> pendingAnswerRegions = new ArrayList<>();
 
