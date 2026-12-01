@@ -884,21 +884,36 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void dashboardHomeMenusRemoveRedundantNavigation(FxRobot robot) throws Exception {
 		MenuBar menuBar = lookup(robot, ".menu-bar", MenuBar.class);
+		robot.interact(() -> {
 
-		// Exam management remains available through the Dashboard.
-		assertEquals(List.of("_File", "_Curriculum", "_Questions", "_Import", "E_xport", "_Help"),
-				menuBar.getMenus().stream().map(Menu::getText).toList());
-		Menu questionMenu = menuBar.getMenus().stream().filter(menu -> "_Questions".equals(menu.getText())).findFirst()
-				.orElseThrow();
+			// Exam management remains available through the Dashboard.
+			assertEquals(List.of("_File", "_Curriculum", "_Questions", "_Import", "E_xport", "_Help"),
+					menuBar.getMenus().stream().map(Menu::getText).toList());
+			Menu fileMenu = menuBar.getMenus().stream().filter(menu -> "_File".equals(menu.getText())).findFirst()
+					.orElseThrow();
 
-		// Search and Exam Builder are specialised workflows.
-		// Neither duplicates Dashboard navigation.
-		assertEquals(3, questionMenu.getItems().size());
-		assertEquals("_Search...", questionMenu.getItems().getFirst().getText());
-		assertTrue(questionMenu.getItems().get(1) instanceof SeparatorMenuItem);
-		assertEquals("_Exam Builder...", questionMenu.getItems().getLast().getText());
-		assertEquals("questions-exam-builder", questionMenu.getItems().getLast().getId());
-		assertFalse(questionMenu.getItems().stream().anyMatch(item -> "question-corpus-audit".equals(item.getId())));
+			// Standalone PDF navigation has been retired without removing
+			// backup, restore, options or application lifecycle commands.
+			assertEquals(List.of("_Backup Now...", "_Restore Backup...", "Op_tions...", "E_xit"),
+					fileMenu.getItems().stream().filter(item -> !(item instanceof SeparatorMenuItem))
+							.map(item -> item.getText()).toList());
+			assertFalse(fileMenu.getItems().stream().anyMatch(item -> item instanceof Menu));
+			assertEquals(6, fileMenu.getItems().size());
+			assertTrue(fileMenu.getItems().get(2) instanceof SeparatorMenuItem);
+			assertTrue(fileMenu.getItems().get(4) instanceof SeparatorMenuItem);
+			Menu questionMenu = menuBar.getMenus().stream().filter(menu -> "_Questions".equals(menu.getText()))
+					.findFirst().orElseThrow();
+
+			// Search and Exam Builder are specialised workflows.
+			// Neither duplicates Dashboard navigation.
+			assertEquals(3, questionMenu.getItems().size());
+			assertEquals("_Search...", questionMenu.getItems().getFirst().getText());
+			assertTrue(questionMenu.getItems().get(1) instanceof SeparatorMenuItem);
+			assertEquals("_Exam Builder...", questionMenu.getItems().getLast().getText());
+			assertEquals("questions-exam-builder", questionMenu.getItems().getLast().getId());
+			assertFalse(
+					questionMenu.getItems().stream().anyMatch(item -> "question-corpus-audit".equals(item.getId())));
+		});
 	}
 
 	@Test

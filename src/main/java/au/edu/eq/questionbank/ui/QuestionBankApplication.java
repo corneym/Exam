@@ -398,7 +398,6 @@ public class QuestionBankApplication extends Application {
 	// Controls and initial workflow state (initialisation order retained).
 	private final QuestionExtractor questionExtractor = new QuestionExtractor();
 	private final PdfWorkspacePane pdfWorkspace = new PdfWorkspacePane();
-	private double captureDividerPosition = INITIAL_WORKSPACE_DIVIDER_POSITION;
 	private final CaptureSelectionState captureSelectionState = new CaptureSelectionState();
 	private Runnable applicationExitAction = Platform::exit;
 	private final Label activeExamBookletLabel = new Label("No Exam booklet selected");
@@ -1560,15 +1559,6 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
-	private void closeViewerPdf() {
-
-		// Viewer closing is now a generic PDF operation. Exam-booklet planning is owned
-		// directly by Exam/Assets rather than being triggered indirectly when an old
-		// modal inspection session closes.
-		pdfWorkspace.closeViewerPdf();
-		setViewerMode(false);
-	}
-
 	private void completeContributorAssignmentInstallation(long request,
 			WorkAssignmentInstallationCoordinator.Result result, Throwable failure) {
 		if (!applicationBusyOverlay.owns(request)) {
@@ -2480,10 +2470,7 @@ public class QuestionBankApplication extends Application {
 	/** Builds the primary File menu for documents and application maintenance. */
 	private Menu createFileMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu fileMenu = createMenu("_File");
-		Menu openMenu = createMenu("_Open");
-		openMenu.getItems().add(createMenuItem("_PDF...", () -> openViewerPdf(primaryStage, config)));
-		fileMenu.getItems().setAll(openMenu, createMenuItem("_Close PDF", this::closeViewerPdf),
-				new SeparatorMenuItem(), createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
+		fileMenu.getItems().setAll(createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
 				createMenuItem("_Restore Backup...", () -> restoreBackup(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("Op_tions...", () -> showOptions(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
@@ -4229,16 +4216,6 @@ public class QuestionBankApplication extends Application {
 		questionCapturePane.clearForNewPdf();
 	}
 
-	private void openViewerPdf(Stage primaryStage, ApplicationConfig config) {
-		PdfFilePicker picker = new PdfFilePicker(config.pdfDataRoot());
-		Path selectedPath = picker.chooseAnyPdf(primaryStage, "Open PDF");
-		if (selectedPath == null) {
-			return;
-		}
-		pdfWorkspace.openViewerPdf(selectedPath);
-		setViewerMode(true);
-	}
-
 	private Function<Subject, ContributorCorpusScope> outputScopeLookup(ApplicationConfig config) {
 		long generation = protectedOperationGeneration;
 		ContributorCorpusScopeResolver resolver = new ContributorCorpusScopeResolver(
@@ -5382,29 +5359,6 @@ public class QuestionBankApplication extends Application {
 		corpusDashboardCaptureReturnHandler = handler;
 		returnToCorpusDashboardButton.setVisible(true);
 		returnToCorpusDashboardButton.setManaged(true);
-	}
-
-	private void setViewerMode(boolean viewerMode) {
-		if (viewerMode) {
-			if (workspaceSplitPane.getItems().contains(workspacePreviewPane)) {
-				if (!workspaceSplitPane.getDividers().isEmpty()) {
-
-					// Preserve the teacher's Capture/PDF divider position while the left
-					// workspace is temporarily hidden in PDF-only viewer mode.
-					captureDividerPosition = workspaceSplitPane.getDividers().getFirst().getPosition();
-				}
-				workspaceSplitPane.getItems().remove(workspacePreviewPane);
-			}
-			return;
-		}
-		if (workspaceSplitPane.getItems().contains(workspacePreviewPane)) {
-			return;
-		}
-
-		// Restore the complete fixed-header left workspace rather than only a scrolling
-		// child within it.
-		workspaceSplitPane.getItems().add(0, workspacePreviewPane);
-		Platform.runLater(() -> workspaceSplitPane.setDividerPositions(captureDividerPosition));
 	}
 
 	private void setWorkspaceMode(Node content) {

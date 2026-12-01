@@ -507,8 +507,8 @@ class PdfWorkspacePaneAsyncTest {
 		robot.interact(() -> {
 			pane.openViewerPdf(inspectionPath);
 
-			// Simulate the specialised booklet-inspection workflow enabling its
-			// completion action.
+			// Simulate the specialised booklet-inspection workflow enabling
+			// its completion action.
 			pane.showViewerCompletionAction("Finish Inspection", () -> {
 			});
 		});
@@ -516,8 +516,8 @@ class PdfWorkspacePaneAsyncTest {
 		assertTrue(finishInspection.isManaged());
 		robot.interact(() -> pane.openViewerPdf(ordinaryViewerPath));
 
-		// Every ordinary viewer session resets workflow-specific actions. A
-		// Finish Inspection button must never leak into File > Open PDF viewing.
+		// Workflow-specific completion actions must not leak into
+		// subsequent ordinary managed PDF inspection.
 		assertFalse(finishInspection.isVisible());
 		assertFalse(finishInspection.isManaged());
 	}
