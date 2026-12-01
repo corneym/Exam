@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.ui.audit;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -2472,71 +2473,75 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void refreshExamTable(Long preferredExamId, Long preferredBookletId) {
-		updateExamEmptyState();
-		List<ExamCorpusStatus> filtered = filteredExamStatuses();
-		refreshingExamTable = true;
-		try {
-			examTable.getItems().setAll(filtered);
-			if (subjectWideQuestionWork) {
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.selection.exams")) {
+			updateExamEmptyState();
+			List<ExamCorpusStatus> filtered = filteredExamStatuses();
+			refreshingExamTable = true;
+			try {
+				examTable.getItems().setAll(filtered);
+				if (subjectWideQuestionWork) {
 
-				// Subject-wide Question Work has no selected Exam.
+					// Subject-wide Question Work has no selected Exam.
+					examTable.getSelectionModel().clearSelection();
+					clearSelectedExam();
+					return;
+				}
+				ExamCorpusStatus preferred = preferredExamId == null ? null
+						: filtered.stream().filter(status -> status.exam().getId() == preferredExamId.longValue())
+								.findFirst().orElse(null);
+				if (preferred != null) {
+					examTable.getSelectionModel().select(preferred);
+					showSelectedExam(preferred, preferredBookletId);
+					return;
+				}
+				if (!filtered.isEmpty()) {
+					ExamCorpusStatus first = filtered.getFirst();
+					examTable.getSelectionModel().select(first);
+
+					// Rebuild the Booklet presentation explicitly even when
+					// JavaFX retains the same selected table index.
+					showSelectedExam(first, null);
+					return;
+				}
 				examTable.getSelectionModel().clearSelection();
 				clearSelectedExam();
-				return;
+			} finally {
+				refreshingExamTable = false;
 			}
-			ExamCorpusStatus preferred = preferredExamId == null ? null
-					: filtered.stream().filter(status -> status.exam().getId() == preferredExamId.longValue())
-							.findFirst().orElse(null);
-			if (preferred != null) {
-				examTable.getSelectionModel().select(preferred);
-				showSelectedExam(preferred, preferredBookletId);
-				return;
-			}
-			if (!filtered.isEmpty()) {
-				ExamCorpusStatus first = filtered.getFirst();
-				examTable.getSelectionModel().select(first);
-
-				// Rebuild the Booklet presentation explicitly even when
-				// JavaFX retains the same selected table index.
-				showSelectedExam(first, null);
-				return;
-			}
-			examTable.getSelectionModel().clearSelection();
-			clearSelectedExam();
-		} finally {
-			refreshingExamTable = false;
 		}
 	}
 
 	private void refreshQuestionWork() {
-		List<QuestionCorpusWorkItem> workItems;
-		if (subjectWideQuestionWork) {
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.selection.questions")) {
+			List<QuestionCorpusWorkItem> workItems;
+			if (subjectWideQuestionWork) {
 
-			// The exact same Subject and structural scope supplies both
-			// the headline count and its displayed Question records.
-			workItems = summaryFilteredQuestionWork();
-		} else if (mcqExplanationFilterActive) {
-			workItems = missingMcqExplanationWorkItems(questionsForSelectedScope());
-		} else {
+				// The exact same Subject and structural scope supplies both
+				// the headline count and its displayed Question records.
+				workItems = summaryFilteredQuestionWork();
+			} else if (mcqExplanationFilterActive) {
+				workItems = missingMcqExplanationWorkItems(questionsForSelectedScope());
+			} else {
 
-			// An explicit Exam/booklet selection narrows Question Work
-			// without discarding the requested completeness filter.
-			workItems = QuestionCorpusQueue.build(questionsForSelectedScope(), questionWorkFilter());
+				// An explicit Exam/booklet selection narrows Question Work
+				// without discarding the requested completeness filter.
+				workItems = QuestionCorpusQueue.build(questionsForSelectedScope(), questionWorkFilter());
+			}
+			questionTable.getItems().setAll(workItems);
+			questionTable.sort();
+
+			// Never carry a previous row selection into a different scope,
+			// where the same row index could represent another Question.
+			questionTable.getSelectionModel().clearSelection();
+			questionResultCountLabel.setText(String.format("Showing %d Questions", workItems.size()));
+			List<Question> missingDescriptors = missingDescriptorQuestionsShown();
+			assignQuestionWorkDescriptorsButton.setDisable(importedSubjectReadOnly || assignmentExamId != null
+					|| isSelectedExamReadOnly() || missingDescriptors.isEmpty()
+					|| missingDescriptors.stream().anyMatch(this::isQuestionReadOnly));
+			updateBulkActionState();
+			updateCaptureActionState();
+			updateQuestionActionState();
 		}
-		questionTable.getItems().setAll(workItems);
-		questionTable.sort();
-
-		// Never carry a previous row selection into a different scope,
-		// where the same row index could represent another Question.
-		questionTable.getSelectionModel().clearSelection();
-		questionResultCountLabel.setText(String.format("Showing %d Questions", workItems.size()));
-		List<Question> missingDescriptors = missingDescriptorQuestionsShown();
-		assignQuestionWorkDescriptorsButton.setDisable(importedSubjectReadOnly || assignmentExamId != null
-				|| isSelectedExamReadOnly() || missingDescriptors.isEmpty()
-				|| missingDescriptors.stream().anyMatch(this::isQuestionReadOnly));
-		updateBulkActionState();
-		updateCaptureActionState();
-		updateQuestionActionState();
 	}
 
 	private void refreshSummaryControls() {
@@ -2773,26 +2778,28 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void updateCaptureActionState() {
-		BookletCorpusStatus selected = bookletTable.getSelectionModel().getSelectedItem();
-		if (importedSubjectReadOnly || isSelectedExamReadOnly()) {
-			assignDescriptorsButton.setDisable(true);
-			captureQuestionsButton.setDisable(true);
-			captureAnswersButton.setDisable(true);
-			captureMcqExplanationsButton.setDisable(true);
-			return;
-		}
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.eligibility.booklet")) {
+			BookletCorpusStatus selected = bookletTable.getSelectionModel().getSelectedItem();
+			if (importedSubjectReadOnly || isSelectedExamReadOnly()) {
+				assignDescriptorsButton.setDisable(true);
+				captureQuestionsButton.setDisable(true);
+				captureAnswersButton.setDisable(true);
+				captureMcqExplanationsButton.setDisable(true);
+				return;
+			}
 
-		// Workers cannot bulk-correct the classifications of issued Questions.
-		// They can classify new work in the ordinary capture workspace.
-		assignDescriptorsButton.setDisable(
-				assignmentExamId != null || selected == null || selected.questionsWithoutDescriptorCount() == 0);
-		Question existingQuestionWork = firstQuestionCaptureWorkQuestion(selected);
-		boolean questionCaptureAvailable = selected != null && selected.questionPdfAvailable()
-				&& (existingQuestionWork != null || !selected.booklet().getExam().isComplete());
-		captureQuestionsButton.setDisable(!questionCaptureAvailable);
-		captureAnswersButton.setDisable(selected == null || firstMissingAnswerQuestion() == null);
-		captureMcqExplanationsButton
-				.setDisable(selected == null || firstMissingMcqExplanationQuestion(selected) == null);
+			// Workers cannot bulk-correct the classifications of issued Questions.
+			// They can classify new work in the ordinary capture workspace.
+			assignDescriptorsButton.setDisable(
+					assignmentExamId != null || selected == null || selected.questionsWithoutDescriptorCount() == 0);
+			Question existingQuestionWork = firstQuestionCaptureWorkQuestion(selected);
+			boolean questionCaptureAvailable = selected != null && selected.questionPdfAvailable()
+					&& (existingQuestionWork != null || !selected.booklet().getExam().isComplete());
+			captureQuestionsButton.setDisable(!questionCaptureAvailable);
+			captureAnswersButton.setDisable(selected == null || firstMissingAnswerQuestion() == null);
+			captureMcqExplanationsButton
+					.setDisable(selected == null || firstMissingMcqExplanationQuestion(selected) == null);
+		}
 	}
 
 	private void updateExamAssetsActionState() {
@@ -2896,29 +2903,31 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void updateQuestionActionState() {
-		QuestionCorpusWorkItem selected = singleSelectedQuestionWorkItem();
-		if (selected == null || importedSubjectReadOnly || isSelectedExamReadOnly()) {
-			completeSelectedQuestionButton.setDisable(true);
-			completeSelectedAnswerButton.setText("Complete Selected Answer");
-			completeSelectedAnswerButton.setDisable(true);
-			return;
-		}
-		Question question = selected.question();
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.eligibility.question")) {
+			QuestionCorpusWorkItem selected = singleSelectedQuestionWorkItem();
+			if (selected == null || importedSubjectReadOnly || isSelectedExamReadOnly()) {
+				completeSelectedQuestionButton.setDisable(true);
+				completeSelectedAnswerButton.setText("Complete Selected Answer");
+				completeSelectedAnswerButton.setDisable(true);
+				return;
+			}
+			Question question = selected.question();
 
-		// Evaluate Question and Answer permissions separately.
-		completeSelectedQuestionButton
-				.setDisable(isQuestionReadOnly(question) || !canCompleteSelectedQuestion(selected));
-		if (isMissingMcqExplanation(question)) {
-			completeSelectedAnswerButton.setText("Capture Explanation");
-			completeSelectedAnswerButton
-					.setTooltip(new Tooltip("Capture the missing MCQ explanation " + "for the selected Question."));
-			completeSelectedAnswerButton.setDisable(!canCaptureAnswer(question));
-		} else {
-			completeSelectedAnswerButton.setText("Complete Selected Answer");
-			completeSelectedAnswerButton
-					.setTooltip(new Tooltip("Complete the missing Answer " + "for the selected Question."));
-			completeSelectedAnswerButton
-					.setDisable(!canCaptureAnswer(question) || !canCompleteSelectedAnswer(selected));
+			// Evaluate Question and Answer permissions separately.
+			completeSelectedQuestionButton
+					.setDisable(isQuestionReadOnly(question) || !canCompleteSelectedQuestion(selected));
+			if (isMissingMcqExplanation(question)) {
+				completeSelectedAnswerButton.setText("Capture Explanation");
+				completeSelectedAnswerButton
+						.setTooltip(new Tooltip("Capture the missing MCQ explanation " + "for the selected Question."));
+				completeSelectedAnswerButton.setDisable(!canCaptureAnswer(question));
+			} else {
+				completeSelectedAnswerButton.setText("Complete Selected Answer");
+				completeSelectedAnswerButton
+						.setTooltip(new Tooltip("Complete the missing Answer " + "for the selected Question."));
+				completeSelectedAnswerButton
+						.setDisable(!canCaptureAnswer(question) || !canCompleteSelectedAnswer(selected));
+			}
 		}
 	}
 

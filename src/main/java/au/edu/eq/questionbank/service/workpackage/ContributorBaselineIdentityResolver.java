@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.service.workpackage;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -51,10 +52,15 @@ public final class ContributorBaselineIdentityResolver {
 		Objects.requireNonNull(assignmentId, "assignmentId");
 		Objects.requireNonNull(type, "type");
 		byte[] baseline = contributorAssignments.readBaseline(assignmentId).records();
-		List<ExchangeRecord> records = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(baseline));
+		List<ExchangeRecord> records;
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.baseline.decode")) {
+			records = new ExamWorkJsonlCodec().readRecords(new ByteArrayInputStream(baseline));
+			diagnostic.resultCount(records.size());
+		}
 		var session = contributorAssignments.find(assignmentId)
 				.orElseThrow(() -> new SQLException("Assignment session is missing"));
-		try (var connection = database.openConnection()) {
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.baseline.projection");
+				var connection = database.openConnection()) {
 			records = new AssignmentIdentityProjection(connection, session.masterInstallationId(), records)
 					.canonicalRecords(records);
 		}

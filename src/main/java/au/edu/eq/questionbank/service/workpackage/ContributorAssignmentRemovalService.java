@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.service.workpackage;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -213,11 +214,15 @@ public final class ContributorAssignmentRemovalService {
 		Path directory = Files.createTempDirectory("examwork-assignment-removal-");
 		Path snapshotPath = directory.resolve("contributor-snapshot.db");
 		try {
-			database.createConsistentSnapshot(snapshotPath);
-			var snapshot = new ContributionSnapshotReader(snapshotPath).read(assignmentId);
-			if (!snapshot.delta().candidates().isEmpty()) {
-				throw new IllegalStateException("This assignment contains saved work and cannot be removed. "
-						+ "Export the contribution and send it to the coordinator.");
+			try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.snapshot")) {
+				database.createConsistentSnapshot(snapshotPath);
+			}
+			try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.delta")) {
+				var snapshot = new ContributionSnapshotReader(snapshotPath).read(assignmentId);
+				if (!snapshot.delta().candidates().isEmpty()) {
+					throw new IllegalStateException("This assignment contains saved work and cannot be removed. "
+							+ "Export the contribution and send it to the coordinator.");
+				}
 			}
 		} catch (PackageFormatException failure) {
 			throw new IllegalStateException(
