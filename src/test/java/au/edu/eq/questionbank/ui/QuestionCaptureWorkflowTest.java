@@ -1182,6 +1182,11 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void importedCaptureAppearsOnlyWhenCurrentContextHasWork(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
+
+		// This test exercises the generic Subject-level queue. Exam/Assets establishes
+		// booklet scope, so enter ordinary Capture through its production navigation
+		// boundary before creating the queued work.
+		showCaptureWorkspaceForTest();
 		ToggleButton importedAction = lookup(robot, "#capture-mode-imported", ToggleButton.class);
 		Node importedControls = lookup(robot, "#legacy-question-capture", Node.class);
 

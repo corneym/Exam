@@ -18,7 +18,7 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
  * live data is validated. If installation fails, automatic rollback is
  * attempted from the safety backup.
  */
-public final class DefaultRestoreExecutor implements RestoreExecutor {
+public final class DefaultRestoreExecutor {
 
 	// Workflow configuration and collaborators.
 	private final BackupService backupService;
@@ -61,7 +61,22 @@ public final class DefaultRestoreExecutor implements RestoreExecutor {
 		this.restoreService = restoreService;
 	}
 
-	@Override
+	/**
+	 * Applies a prepared restore after first creating a full safety backup of the
+	 * current data.
+	 * <p>
+	 * Active resources are closed only after the safety backup succeeds. A failed
+	 * installation attempts to recover the previous live data from that backup.
+	 *
+	 * @param preparation validated and staged restore
+	 * @param resources   active application resources that must be closed before
+	 *                    replacement
+	 * @return the installed manifest and pre-restore safety-backup location
+	 * @throws NullPointerException if either argument is {@code null}
+	 * @throws RestoreException     if the safety backup, resource closure,
+	 *                              installation, validation or automatic rollback
+	 *                              cannot be completed safely
+	 */
 	public RestoreResult applyRestore(RestorePreparation preparation, AutoCloseable resources) throws RestoreException {
 		if (preparation == null) {
 			throw new NullPointerException("preparation");

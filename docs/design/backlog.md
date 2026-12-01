@@ -1,10 +1,14 @@
 # Exam Question Bank Backlog
 
-> Based on the 26 November 2026 Sprint 24 checkpoint, with #301/#303/#317 status reconciled on 30 November 2026. GitHub Issues and the development Project are authoritative for live state, sprint assignment and priority. This document preserves deferred design intent; it is not a parallel issue register.
+> Based on the 26 November 2026 Sprint 24 checkpoint, with #317/#318/#340 and completed #305/#306 status reconciled on 1 December 2026. GitHub Issues and the development Project are authoritative for live state, sprint assignment and priority. This document preserves deferred design intent; it is not a parallel issue register.
 
 ## Completed implementation — not backlog
 
-Contributor disposal/independent replacement assignments (#301) and operational-context browsing/output scope (#303) are implemented and closed. The remaining obsolete exchange infrastructure has been removed under #317, whose implementation is CI-verified but not yet merged or closed. See the [roadmap](../development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) for status and the [Sprint 24 record](sprint-24-offline-exchange.md) for historical evidence; these are not new backlog tasks.
+Contributor disposal/independent replacement assignments (#301) and operational-context browsing/output scope (#303) are implemented and closed. The remaining obsolete exchange infrastructure has been removed under #317, which is merged and closed. See the [roadmap](../development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) for status and the [Sprint 24 record](sprint-24-offline-exchange.md) for historical evidence; these are not new backlog tasks.
+
+## Retained and deferred architecture
+
+The final #318 implementation batch extracts synchronous Dashboard snapshot assembly and shared baseline identity resolution. Remaining HTML/SCORM lifecycle consolidation (C318-08) is deliberately deferred to the concrete PDF revision output design in [#341](https://github.com/corneym/Exam/issues/341); it is not an unfinished #318 batch. Retain `PerformanceHistoryTransfer` (C318-09) for measurement-driven #302 consideration. Retain the safety-tested Question/Answer PDF replacement workflows (C318-10) pending a separate product decision on access through Exam/Assets. Do not remove these retained paths or introduce generic export orchestration solely to reduce line counts.
 
 ## Deferred Sprint 24 findings
 
@@ -14,8 +18,6 @@ The maintainer explicitly accepted these remaining limitations for the initial r
 | --- | --- |
 | [#302](https://github.com/corneym/Exam/issues/302) | Measure and correct delayed Dashboard capture-control activation (D23). |
 | [#304](https://github.com/corneym/Exam/issues/304) | Read-only Exam asset/PDF inspection, remove redundant standalone PDF menu routes (D25/D28). |
-| [#305](https://github.com/corneym/Exam/issues/305) | Consistent Subject Snapshot export spinner (D26). |
-| [#306](https://github.com/corneym/Exam/issues/306) | Import Contribution menu availability based on active coordinator assignments (D27). |
 | [#307](https://github.com/corneym/Exam/issues/307) | Mixed-Exam MCQ Answer/Explanation capture and reporting (D29). |
 | [#308](https://github.com/corneym/Exam/issues/308) | Human-readable Subject refresh review (D30). |
 | [#309](https://github.com/corneym/Exam/issues/309) | Safe cleanup of successfully imported package archives (D31). |

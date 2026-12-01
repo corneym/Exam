@@ -25,8 +25,8 @@ import org.testfx.api.FxRobot;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
-import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.ManagedDataLayout;
+import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.CurriculumLevel;
 import au.edu.eq.questionbank.model.Descriptor;
 import au.edu.eq.questionbank.model.Exam;
@@ -39,6 +39,7 @@ import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.pdf.PdfStore;
+import au.edu.eq.questionbank.repository.assessment.BookletApplicabilityReviewRepository;
 import au.edu.eq.questionbank.repository.assessment.QuestionRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
@@ -47,6 +48,7 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.audit.BookletCorpusStatus;
+import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshotLoader;
 import au.edu.eq.questionbank.service.audit.ExamCorpusAuditService;
 import au.edu.eq.questionbank.service.audit.ExamCorpusStatus;
 import au.edu.eq.questionbank.service.audit.QuestionCorpusWorkItem;
@@ -420,13 +422,10 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 	}
 
 	private Object loadDashboardSnapshot(ExamCorpusAuditService auditService, Subject subject) throws Exception {
-
-		// Invoke the actual production snapshot builder.
-		// It performs persistence work and does not need
-		// to access JavaFX controls.
-		return invoke(application, "loadCorpusDashboardSnapshot",
-				new Class<?>[] { ApplicationConfig.class, ExamCorpusAuditService.class, Subject.class, long.class },
-				applicationConfig, auditService, subject, 0L);
+		return new CorpusDashboardSnapshotLoader(new SqliteDatabase(applicationConfig.databasePath()),
+				field(application, "questionRepository", QuestionRepository.class), auditService,
+				field(application, "bookletApplicabilityReviewRepository", BookletApplicabilityReviewRepository.class),
+				field(application, "performanceRecorder", PerformanceRecorder.class)).load(subject, 0L);
 	}
 
 	private List<?> snapshotItems(Object snapshot, String component) throws Exception {

@@ -8,10 +8,11 @@ import org.junit.platform.suite.api.Suite;
  * Runs assignment lifecycle and contributor installation tests.
  */
 @Suite
-@SelectClasses({ ContributorAssignmentCorpusDisposalServiceTest.class, ContributorCorpusScopeResolverTest.class,
-		ExamAssignmentPreflightTest.class, SqliteAssignmentMutationGuardTest.class,
-		SqliteContributorAssignmentInstallationRecordTest.class, SqliteContributorAssignmentSessionRepositoryTest.class,
-		WorkAssignmentInstallationCoordinatorTest.class, WorkAssignmentManagedAssetGateTest.class })
+@SelectClasses({ ContributorAssignmentCorpusDisposalServiceTest.class, ContributorBaselineIdentityResolverTest.class,
+		ContributorCorpusScopeResolverTest.class, ExamAssignmentPreflightTest.class, LegacyAssignmentCaptureTest.class,
+		SqliteAssignmentMutationGuardTest.class, SqliteContributorAssignmentInstallationRecordTest.class,
+		SqliteContributorAssignmentSessionRepositoryTest.class, WorkAssignmentInstallationCoordinatorTest.class,
+		WorkAssignmentManagedAssetGateTest.class })
 @ExcludeTags("ui")
 public class NonUIWorkPackageAssignmentsTests {
 }
