@@ -28,6 +28,7 @@ import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.TextArea;
@@ -42,35 +43,6 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 	private QuestionBankApplication application;
 	private LegacyAssignmentCaptureFixture fixture;
 	private Stage stage;
-
-	@Start
-	void start(Stage primary) throws Exception {
-		stage = primary;
-		fixture = LegacyAssignmentCaptureFixture.create(Files.createTempDirectory("legacy-assignment-ui-"));
-		application = new QuestionBankApplication();
-		var startup = QuestionBankApplication.class.getDeclaredMethod("startApplication", Stage.class,
-				ApplicationConfig.class);
-		startup.setAccessible(true);
-		startup.invoke(application, stage, fixture.contributor());
-	}
-
-	@AfterEach
-	void stop() throws Exception {
-		if (application != null) {
-			WaitForAsyncUtils.asyncFx(() -> {
-				application.stop();
-				return null;
-			}).get();
-		}
-	}
-
-	@Test
-	void initialImportedQuestionSaveCommitsBeforeAdvancingQueue(FxRobot robot) throws Exception {
-		openAndStage(robot);
-		fire(robot, "#save-question");
-		awaitCommittedAndAdvanced();
-		assertEquals(3, new SqliteQuestionRepository(fixture.contributorDatabase()).findAll().size());
-	}
 
 	@Test
 	void failedSaveRetainsQueueAndContentReportsCauseAndCanBeRetried(FxRobot robot) throws Exception {
@@ -106,6 +78,108 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 		}
 		fire(robot, "#save-question");
 		awaitCommittedAndAdvanced();
+	}
+
+	@Test
+	void initialImportedQuestionSaveCommitsBeforeAdvancingQueue(FxRobot robot) throws Exception {
+		openAndStage(robot);
+		fire(robot, "#save-question");
+		awaitCommittedAndAdvanced();
+		assertEquals(3, new SqliteQuestionRepository(fixture.contributorDatabase()).findAll().size());
+	}
+
+	@Test
+	void issuedQuestionMetadataIsReadOnlyAndMultipartBodyCaptureSucceeds(FxRobot robot) throws Exception {
+		openAndStage(robot);
+		robot.interact(() -> {
+			assertEquals("6", selected().getQuestionCode());
+			assertIssuedMetadataControlsLocked();
+		});
+		fire(robot, "#save-question");
+		awaitCommittedAndAdvanced();
+		Question original = question(fixture.contributorDatabase(), "6a");
+		assertFalse(original.hasSharedContext());
+		assertFalse(original.isSharedContextUnresolved());
+		assertTrue(original.getContentParts().isEmpty());
+		var snapshots = new SqlitePortableContentRepository(fixture.contributorDatabase());
+		var before = snapshots.snapshot(EntityType.QUESTION, original.getId()).record();
+		robot.interact(() -> {
+
+			// Queue advancement must establish the next Question's
+			// ownership and prevent multipart context creation.
+			assertEquals("6a", selected().getQuestionCode());
+			assertIssuedMetadataControlsLocked();
+			assertFalse(pane().isCapturingSharedContext());
+			assertEquals("Add Region", ((Button) stage.getScene().lookup("#add-question-region")).getText());
+		});
+		for (double y : new double[] { .1, .5 }) {
+			robot.interact(() -> pane().acceptSelection(
+					new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM, 1, .1, y, .7, .2)));
+			fire(robot, "#add-question-region");
+		}
+		robot.interact(() -> assertFalse(stage.getScene().lookup("#save-question").isDisabled()));
+		fire(robot, "#save-question");
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
+				() -> question(fixture.contributorDatabase(), "6a").getRegions().size() == 2);
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
+				() -> WaitForAsyncUtils.asyncFx(() -> !pane().isSaveInProgress()).get());
+		Question saved = question(fixture.contributorDatabase(), "6a");
+		var after = snapshots.snapshot(EntityType.QUESTION, saved.getId()).record();
+		assertEquals(original.getId(), saved.getId());
+		assertEquals(before.recordId(), after.recordId());
+		assertEquals(original.getQuestionCode(), saved.getQuestionCode());
+		assertEquals(original.getMarks(), saved.getMarks());
+		assertEquals(original.getClassification().getId(), saved.getClassification().getId());
+		assertEquals(original.getResponseType(), saved.getResponseType());
+		assertEquals(original.hasSourceQuestion(), saved.hasSourceQuestion());
+		if (original.hasSourceQuestion()) {
+			assertEquals(original.getSourceQuestion().getId(), saved.getSourceQuestion().getId());
+		}
+		assertFalse(saved.hasSharedContext());
+		assertFalse(saved.isSharedContextUnresolved());
+		assertEquals(3, new SqliteQuestionRepository(fixture.contributorDatabase()).findAll().size());
+		fixture.contributorDatabase().verifyIntegrity();
+	}
+
+	@Start
+	void start(Stage primary) throws Exception {
+		stage = primary;
+		fixture = LegacyAssignmentCaptureFixture.create(Files.createTempDirectory("legacy-assignment-ui-"), true);
+		application = new QuestionBankApplication();
+		var startup = QuestionBankApplication.class.getDeclaredMethod("startApplication", Stage.class,
+				ApplicationConfig.class);
+		startup.setAccessible(true);
+		startup.invoke(application, stage, fixture.contributor());
+	}
+
+	@AfterEach
+	void stop() throws Exception {
+		if (application != null) {
+			WaitForAsyncUtils.asyncFx(() -> {
+				application.stop();
+				return null;
+			}).get();
+		}
+	}
+
+	private void assertIssuedMetadataControlsLocked() {
+		var scene = stage.getScene();
+		assertTrue(scene.lookup("#question-code").isDisabled());
+		assertTrue(scene.lookup("#question-marks").isDisabled());
+		assertTrue(scene.lookup("#classification-context").isDisabled());
+		assertTrue(scene.lookup("#question-response-type-multiple-choice").isDisabled());
+		assertTrue(scene.lookup("#question-response-type-written").isDisabled());
+		var sharedContextOption = (CheckBox) scene.lookup("#first-region-shared-context");
+		assertFalse(sharedContextOption.isVisible());
+		assertFalse(sharedContextOption.isManaged());
+		assertTrue(sharedContextOption.isDisabled());
+		assertFalse(sharedContextOption.isSelected());
+
+		// Even attempted semantic activation of the disabled control
+		// must not initiate a Shared Context workflow.
+		sharedContextOption.fire();
+		assertFalse(sharedContextOption.isSelected());
+		assertFalse(pane().isCapturingSharedContext());
 	}
 
 	private void awaitCommittedAndAdvanced() throws Exception {
@@ -154,7 +228,7 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 					new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM, 1, .1, y, .7, .2)));
 			fire(robot, "#add-question-region");
 		}
-		robot.interact(() -> assertFalse(((Button) stage.getScene().lookup("#save-question")).isDisabled()));
+		robot.interact(() -> assertFalse(stage.getScene().lookup("#save-question").isDisabled()));
 	}
 
 	private QuestionCapturePane pane() {
