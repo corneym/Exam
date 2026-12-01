@@ -38,68 +38,14 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverage;
-import au.edu.eq.questionbank.service.workpackage.LegacyAssignmentCaptureFixture;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
+import au.edu.eq.questionbank.service.workpackage.LegacyAssignmentCaptureFixture;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
 
 class CorpusDashboardSnapshotLoaderTest {
 
 	@TempDir
 	Path directory;
-
-	@Test
-	void distinguishesNoCurriculumFromNoCurrentVersionAndLoadsHistoricalPairs() throws Exception {
-		var config = ApplicationConfig.fromDataRoot(directory);
-		var db = new SqliteDatabase(config.databasePath());
-		db.initialiseSchema();
-		var writer = new SqliteCurriculumWriter(db);
-		var subject = writer.insertSubject("Biology");
-		var loader = loader(config);
-		assertFalse(loader.load(subject, 0).curriculumAvailable());
-		var historical = writer.insertSyllabusVersion(subject, "2019", false);
-		var noCurrent = loader.load(subject, 0);
-		assertTrue(noCurrent.curriculumAvailable());
-		assertTrue(noCurrent.mappingCoverages().isEmpty());
-		var current = writer.insertSyllabusVersion(subject, "2025", true);
-		var paired = loader.load(subject, 0);
-		assertEquals(1, paired.mappingCoverages().size());
-		assertEquals(historical, paired.mappingCoverages().getFirst().sourceVersion());
-		assertEquals(current, paired.mappingCoverages().getFirst().targetVersion());
-		assertNull(paired.assignmentId());
-		assertFalse(paired.importedSubject());
-		assertFalse(paired.installedContributorSubject());
-	}
-
-	@Test
-	void readsQuestionsOnceAndRetainsCoordinatorLocksAndDiagnosticOrdering() throws Exception {
-		var fixture = LegacyAssignmentCaptureFixture.create(directory);
-		var db = fixture.database();
-		var subject = subject(db);
-		var delegate = new SqliteQuestionRepository(db);
-		var reads = new AtomicInteger();
-		QuestionRepository questions = (QuestionRepository) Proxy.newProxyInstance(
-				QuestionRepository.class.getClassLoader(), new Class<?>[] { QuestionRepository.class },
-				(_, method, arguments) -> {
-					if (method.getName().equals("findAll"))
-						reads.incrementAndGet();
-					return method.invoke(delegate, arguments);
-				});
-		Path csv = directory.resolve("diagnostics.csv");
-		var recorder = new PerformanceRecorder(true, csv);
-		var loaded = loader(fixture.coordinator(), questions, recorder).load(subject, 41);
-		assertEquals(1, reads.get());
-		assertEquals(3, loaded.questions().size());
-		assertEquals(1, loaded.examStatuses().size());
-		assertEquals("Physics contributor",
-				loaded.coordinatorExamLocks().get(loaded.examStatuses().getFirst().exam().getId()));
-		assertEquals(1, loaded.mappingCoverages().size());
-		var rows = Files.readAllLines(csv).stream().skip(1).map(row -> row.split(",")).toList();
-		assertEquals(List.of("dashboard.curriculum", "dashboard.question.findAll", "dashboard.audit"),
-				rows.stream().map(row -> row[3]).toList());
-		assertTrue(rows.stream().allMatch(row -> row[2].equals("41") && row[5].equals("true")));
-		assertEquals("3", rows.get(1)[6]);
-		assertEquals("1", rows.get(2)[6]);
-	}
 
 	@Test
 	void completionRetainsBaselineProtectionButDisablesUnchangedRemoval() throws Exception {
@@ -133,22 +79,26 @@ class CorpusDashboardSnapshotLoaderTest {
 	}
 
 	@Test
-	void snapshotValidationFailureWithholdsRemovalWithoutPreventingInspection() throws Exception {
-		var fixture = LegacyAssignmentCaptureFixture.create(directory);
-		var db = fixture.contributorDatabase();
-
-		// Damage only a disposable fixture's schema so the removal service cannot
-		// validate its consistent snapshot. Ordinary read-only inspection still works.
-		try (var connection = db.openConnection(); var statement = connection.createStatement()) {
-			statement.execute("DROP TRIGGER trg_contributor_assignment_session_no_update");
-		}
-		assertThrows(SQLException.class,
-				() -> new ContributorAssignmentRemovalService(db).canRemoveUnchanged(fixture.assignment()));
-		var snapshot = loader(fixture.contributor()).load(subject(db), 0);
-		assertEquals(fixture.assignment(), snapshot.assignmentId());
-		assertNull(snapshot.removableAssignmentId());
-		assertEquals(3, snapshot.questions().size());
-		assertEquals(3, snapshot.baselineQuestionIds().size());
+	void distinguishesNoCurriculumFromNoCurrentVersionAndLoadsHistoricalPairs() throws Exception {
+		var config = ApplicationConfig.fromDataRoot(directory);
+		var db = new SqliteDatabase(config.databasePath());
+		db.initialiseSchema();
+		var writer = new SqliteCurriculumWriter(db);
+		var subject = writer.insertSubject("Biology");
+		var loader = loader(config);
+		assertFalse(loader.load(subject, 0).curriculumAvailable());
+		var historical = writer.insertSyllabusVersion(subject, "2019", false);
+		var noCurrent = loader.load(subject, 0);
+		assertTrue(noCurrent.curriculumAvailable());
+		assertTrue(noCurrent.mappingCoverages().isEmpty());
+		var current = writer.insertSyllabusVersion(subject, "2025", true);
+		var paired = loader.load(subject, 0);
+		assertEquals(1, paired.mappingCoverages().size());
+		assertEquals(historical, paired.mappingCoverages().getFirst().sourceVersion());
+		assertEquals(current, paired.mappingCoverages().getFirst().targetVersion());
+		assertNull(paired.assignmentId());
+		assertFalse(paired.importedSubject());
+		assertFalse(paired.installedContributorSubject());
 	}
 
 	@Test
@@ -167,6 +117,38 @@ class CorpusDashboardSnapshotLoaderTest {
 	}
 
 	@Test
+	void readsQuestionsOnceAndRetainsCoordinatorLocksAndDiagnosticOrdering() throws Exception {
+		var fixture = LegacyAssignmentCaptureFixture.create(directory);
+		var db = fixture.database();
+		var subject = subject(db);
+		var delegate = new SqliteQuestionRepository(db);
+		var reads = new AtomicInteger();
+		QuestionRepository questions = (QuestionRepository) Proxy.newProxyInstance(
+				QuestionRepository.class.getClassLoader(), new Class<?>[] { QuestionRepository.class },
+				(_, method, arguments) -> {
+					if (method.getName().equals("findAll")) {
+						reads.incrementAndGet();
+					}
+					return method.invoke(delegate, arguments);
+				});
+		Path csv = directory.resolve("diagnostics.csv");
+		var recorder = new PerformanceRecorder(true, csv);
+		var loaded = loader(fixture.coordinator(), questions, recorder).load(subject, 41);
+		assertEquals(1, reads.get());
+		assertEquals(3, loaded.questions().size());
+		assertEquals(1, loaded.examStatuses().size());
+		assertEquals("Physics contributor",
+				loaded.coordinatorExamLocks().get(loaded.examStatuses().getFirst().exam().getId()));
+		assertEquals(1, loaded.mappingCoverages().size());
+		var rows = Files.readAllLines(csv).stream().skip(1).map(row -> row.split(",")).toList();
+		assertEquals(List.of("dashboard.curriculum", "dashboard.question.findAll", "dashboard.audit"),
+				rows.stream().map(row -> row[3]).toList());
+		assertTrue(rows.stream().allMatch(row -> row[2].equals("41") && row[5].equals("true")));
+		assertEquals("3", rows.get(1)[6]);
+		assertEquals("1", rows.get(2)[6]);
+	}
+
+	@Test
 	void repositoryFailureMarksDiagnosticAndDoesNotContinueAudit() throws Exception {
 		var config = ApplicationConfig.fromDataRoot(directory);
 		var db = new SqliteDatabase(config.databasePath());
@@ -174,8 +156,7 @@ class CorpusDashboardSnapshotLoaderTest {
 		var subject = new SqliteCurriculumWriter(db).insertSubject("Biology");
 		var expected = new IllegalStateException("Injected Question read failure");
 		QuestionRepository questions = (QuestionRepository) Proxy.newProxyInstance(
-				QuestionRepository.class.getClassLoader(), new Class<?>[] { QuestionRepository.class },
-				(_, method, arguments) -> {
+				QuestionRepository.class.getClassLoader(), new Class<?>[] { QuestionRepository.class }, (_, _, _) -> {
 					throw expected;
 				});
 		Path csv = directory.resolve("failure.csv");
@@ -221,8 +202,23 @@ class CorpusDashboardSnapshotLoaderTest {
 				false, Set.of(), Map.of(), false, true, assignment, Set.of(), Set.of(), UUID.randomUUID()));
 	}
 
-	private Subject subject(SqliteDatabase database) {
-		return new SqliteCurriculumRepository(database).findAllSubjects().getFirst();
+	@Test
+	void snapshotValidationFailureWithholdsRemovalWithoutPreventingInspection() throws Exception {
+		var fixture = LegacyAssignmentCaptureFixture.create(directory);
+		var db = fixture.contributorDatabase();
+
+		// Damage only a disposable fixture's schema so the removal service cannot
+		// validate its consistent snapshot. Ordinary read-only inspection still works.
+		try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+			statement.execute("DROP TRIGGER trg_contributor_assignment_session_no_update");
+		}
+		assertThrows(SQLException.class,
+				() -> new ContributorAssignmentRemovalService(db).canRemoveUnchanged(fixture.assignment()));
+		var snapshot = loader(fixture.contributor()).load(subject(db), 0);
+		assertEquals(fixture.assignment(), snapshot.assignmentId());
+		assertNull(snapshot.removableAssignmentId());
+		assertEquals(3, snapshot.questions().size());
+		assertEquals(3, snapshot.baselineQuestionIds().size());
 	}
 
 	private CorpusDashboardSnapshotLoader loader(ApplicationConfig config) {
@@ -239,5 +235,9 @@ class CorpusDashboardSnapshotLoaderTest {
 				new PdfStore(config.dataRoot()));
 		return new CorpusDashboardSnapshotLoader(db, questions, audit,
 				new SqliteBookletApplicabilityReviewRepository(db), recorder);
+	}
+
+	private Subject subject(SqliteDatabase database) {
+		return new SqliteCurriculumRepository(database).findAllSubjects().getFirst();
 	}
 }
