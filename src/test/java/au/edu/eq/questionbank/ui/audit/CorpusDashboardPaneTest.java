@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -58,6 +59,7 @@ import au.edu.eq.questionbank.service.audit.QuestionCorpusWorkItem;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverage;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingLevelCoverage;
 import javafx.css.PseudoClass;
+import javafx.event.ActionEvent;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -86,6 +88,57 @@ class CorpusDashboardPaneTest {
 
 	private CorpusDashboardPane pane;
 	private Fixture fixture;
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void assetNavigationRemainsUnavailableUntilAuthorityIsPublished(FxRobot robot) {
+		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
+		TableView<BookletCorpusStatus> booklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
+		Button manageAssets = robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
+		AtomicReference<Exam> routedExam = new AtomicReference<>();
+		AtomicReference<ExamBooklet> routedBooklet = new AtomicReference<>();
+		robot.interact(() -> {
+			pane.setExamAssetsHandler((exam, booklet) -> {
+				routedExam.set(exam);
+				routedBooklet.set(booklet);
+			});
+			exams.getSelectionModel().select(fixture.activeExamStatus);
+			booklets.getSelectionModel().select(fixture.activePaperStatus);
+			pane.setReadOnlyContext(Map.of(), false);
+			assertFalse(manageAssets.isDisabled());
+			manageAssets.fire();
+			assertEquals(fixture.activeExam.getId(), routedExam.get().getId());
+			assertEquals(fixture.activePaper.getId(), routedBooklet.get().getId());
+			routedExam.set(null);
+			routedBooklet.set(null);
+
+			// Retain the visible selection but invalidate its authority.
+			pane.restrictUntilAuthorityRefresh();
+			assertNotNull(exams.getSelectionModel().getSelectedItem());
+			assertTrue(manageAssets.isDisabled());
+			manageAssets.fire();
+			assertNull(routedExam.get());
+
+			// Direct handler invocation must not bypass the navigation restriction.
+			manageAssets.getOnAction().handle(new ActionEvent());
+			assertNull(routedExam.get());
+			assertNull(routedBooklet.get());
+
+			// Changing selection during refresh must not restore stale authority.
+			exams.getSelectionModel().select(fixture.completeExamStatus);
+			assertTrue(manageAssets.isDisabled());
+			exams.getSelectionModel().select(fixture.activeExamStatus);
+			booklets.getSelectionModel().select(fixture.activePaperStatus);
+			assertTrue(manageAssets.isDisabled());
+
+			// Publishing the replacement authority restores valid navigation.
+			pane.setReadOnlyContext(Map.of(), false);
+			assertFalse(manageAssets.isDisabled());
+			manageAssets.fire();
+			assertEquals(fixture.activeExam.getId(), routedExam.get().getId());
+			assertEquals(fixture.activePaper.getId(), routedBooklet.get().getId());
+		});
+	}
 
 	@Test
 	@SuppressWarnings("unchecked")
