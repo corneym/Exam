@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.repository.identity.SqliteExamAssignmentGraphReader;
 import au.edu.eq.questionbank.repository.identity.SqliteSubjectGraphReader;
 import au.edu.eq.questionbank.repository.identity.SqliteSubjectPortableRecordReader;
@@ -69,16 +70,26 @@ public final class ContributionSnapshotReader {
 				.orElseThrow(() -> new SQLException("Unknown installed contributor assignment: " + assignmentId));
 		SqliteContributorAssignmentSessionRepository.Baseline storedBaseline = sessions.readBaseline(assignmentId);
 		List<ExchangeRecord> baseline;
-		try (ByteArrayInputStream input = new ByteArrayInputStream(storedBaseline.records())) {
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.baseline.decode");
+				ByteArrayInputStream input = new ByteArrayInputStream(storedBaseline.records())) {
 			baseline = new ExamWorkJsonlCodec().readRecords(input);
+			diagnostic.resultCount(baseline.size());
 		}
 
 		// The graph and all entity snapshots come from the same
 		// immutable database copy as the assignment metadata.
-		SqliteSubjectGraphReader.SubjectGraph graph = new SqliteExamAssignmentGraphReader(stableSnapshotPath)
-				.read(session.subjectLocalId(), session.examLocalId());
-		List<ExchangeRecord> current = new SqliteSubjectPortableRecordReader(stableSnapshotPath).read(graph);
-		try (var connection = snapshotDatabase.openConnection()) {
+		SqliteSubjectGraphReader.SubjectGraph graph;
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.graph")) {
+			graph = new SqliteExamAssignmentGraphReader(stableSnapshotPath).read(session.subjectLocalId(),
+					session.examLocalId());
+		}
+		List<ExchangeRecord> current;
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.records")) {
+			current = new SqliteSubjectPortableRecordReader(stableSnapshotPath).read(graph);
+			diagnostic.resultCount(current.size());
+		}
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.projection");
+				var connection = snapshotDatabase.openConnection()) {
 			current = new AssignmentIdentityProjection(connection, session.masterInstallationId(), baseline)
 					.issuedRecords(current);
 		}
@@ -89,7 +100,10 @@ public final class ContributionSnapshotReader {
 		requireIdentity(baseline, "EXAM", session.examPortableId());
 		requireIdentity(current, "SUBJECT", session.subjectPortableId());
 		requireIdentity(current, "EXAM", session.examPortableId());
-		ContributionDeltaPlanner.Plan delta = new ContributionDeltaPlanner().plan(baseline, current);
+		ContributionDeltaPlanner.Plan delta;
+		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.plan")) {
+			delta = new ContributionDeltaPlanner().plan(baseline, current);
+		}
 		return new Snapshot(session, baseline, current, delta);
 	}
 
