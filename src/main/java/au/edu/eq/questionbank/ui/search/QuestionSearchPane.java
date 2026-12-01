@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.StringJoiner;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -58,7 +57,6 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
-import javafx.scene.control.TextArea;
 import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
@@ -78,16 +76,15 @@ import javafx.util.Duration;
  * from the JavaFX application thread and stale results are discarded when the
  * user changes search scope.
  * <p>
- * The visible workspace is arranged as two task columns. Search controls,
- * matching Questions and basic Question details occupy the left column.
- * Selected-Question classification, revision-output applicability and the
- * Question preview occupy the right column. This keeps the Search workflow
- * vertically compact without changing retrieval or editing semantics.
+ * The visible workspace is arranged as three task columns. Search controls and
+ * matching Questions occupy the first two columns. Selected-Question
+ * classification, revision-output applicability and the Question preview occupy
+ * the right column. This keeps the Search workflow vertically compact without
+ * changing retrieval or editing semantics.
  */
 public class QuestionSearchPane extends BorderPane {
 
 	private static final int PANE_PADDING = 12;
-	private static final int DETAIL_ROWS = 6;
 	private static final int SECTION_SPACING = 4;
 	private static final int SECTION_TOP_PADDING = 6;
 	private static final int SELECTOR_COLUMN_GAP = 8;
@@ -174,7 +171,6 @@ public class QuestionSearchPane extends BorderPane {
 	// and future all-bank results can coexist without weakening retrieval
 	// semantics.
 	private final ListView<QuestionSearchResult> resultsList = new ListView<>();
-	private final TextArea detailsArea = new TextArea();
 	private final ComboBox<QuestionSearchScope> searchScopeBox = new ComboBox<>();
 	private final ImageView previewImageView = new ImageView();
 	private final Label previewStatusLabel = new Label();
@@ -478,7 +474,6 @@ public class QuestionSearchPane extends BorderPane {
 		cancelActivePreview();
 		cancelActiveOutputApplicabilityLoad();
 		resultsList.getItems().clear();
-		detailsArea.clear();
 		clearPreview();
 		clearOutputApplicability();
 		statusLabel.setText("");
@@ -868,7 +863,6 @@ public class QuestionSearchPane extends BorderPane {
 	private void clearResults() {
 		cancelActiveOutputApplicabilityLoad();
 		resultsList.getItems().clear();
-		detailsArea.clear();
 		clearOutputApplicability();
 	}
 
@@ -1242,10 +1236,6 @@ public class QuestionSearchPane extends BorderPane {
 		// Search result labels describe persisted source identity. The current Search
 		// scope affects why a Question matched, not the identity displayed here.
 		resultsList.setCellFactory(_ -> new DisplayListCell<>(this::questionSearchResultText));
-		detailsArea.setId("question-search-details");
-		detailsArea.setEditable(false);
-		detailsArea.setWrapText(true);
-		detailsArea.setPrefRowCount(DETAIL_ROWS);
 	}
 
 	private void configureSearchHierarchyControls() {
@@ -1443,20 +1433,6 @@ public class QuestionSearchPane extends BorderPane {
 		return pane;
 	}
 
-	@SuppressWarnings("unused")
-	private VBox createQuestionDetailsPane() {
-		Label detailsLabel = new Label("Question details");
-		detailsLabel.setStyle("-fx-font-weight: bold;");
-		VBox pane = new VBox(SECTION_SPACING, detailsLabel, detailsArea);
-		pane.setId("question-search-details-section");
-		pane.setPadding(new Insets(PANE_PADDING));
-
-		// Question details consume the space made available by the lower half of
-		// the left column.
-		VBox.setVgrow(detailsArea, Priority.ALWAYS);
-		return pane;
-	}
-
 	private VBox createQuestionPreviewPane() {
 		Label label = new Label("Question Preview");
 		label.setId("question-search-preview-heading");
@@ -1636,31 +1612,6 @@ public class QuestionSearchPane extends BorderPane {
 		return workspace;
 	}
 
-	private String currentApplicabilityText(QuestionSearchResult result) {
-		if (result.scope() == QuestionSearchScope.ALL_QUESTIONS) {
-
-			// All Questions deliberately does not evaluate curriculum mappings, so an
-			// empty applicability list in this scope is not evidence of inapplicability.
-			return "Not evaluated in All Questions scope.";
-		}
-		StringJoiner applicability = new StringJoiner(System.lineSeparator());
-		for (CurriculumNode node : result.currentApplicability()) {
-			applicability.add(nodeDescription(node));
-		}
-		return applicability.toString();
-	}
-
-	private String displayQuestionText(Question question) {
-		String questionText = question.getQuestionText();
-
-		// Stored image-only Questions remain meaningful Search results even when no
-		// transcribed text has been entered.
-		if (questionText.isBlank()) {
-			return "No transcribed question text.";
-		}
-		return questionText;
-	}
-
 	private void displaySelectedResult(QuestionSearchResult result) {
 		if (result != null && !retainVisibleSelection(result.question())) {
 			return;
@@ -1669,7 +1620,7 @@ public class QuestionSearchPane extends BorderPane {
 			try {
 
 				// These operations run synchronously on the JavaFX thread.
-				showResultDetails(result);
+				showResultPreview(result);
 				showSelectedClassification(result);
 				operation.resultCount(result == null ? 0 : 1);
 			} catch (RuntimeException | Error failure) {
@@ -2306,12 +2257,10 @@ public class QuestionSearchPane extends BorderPane {
 		questionIdToReselect = -1;
 		if (editedQuestionWasSelected) {
 
-			// Refresh textual and classification information without
-			// restarting the preview when its source is unchanged.
-			if (keepPreview) {
-				detailsArea.setText(questionDetailsText(updated));
-			} else {
-				showResultDetails(updated);
+			// Preserve the rendered preview when its source is unchanged. Classification
+			// and applicability are refreshed independently through their visible controls.
+			if (!keepPreview) {
+				showResultPreview(updated);
 			}
 			showSelectedClassification(updated);
 
@@ -2326,28 +2275,6 @@ public class QuestionSearchPane extends BorderPane {
 			resultsList.scrollTo(editedIndex);
 		}
 		return true;
-	}
-
-	private String questionDetailsText(QuestionSearchResult result) {
-		Question question = result.question();
-
-		// Keep details construction separate from selection handling so Search state
-		// changes and presentation formatting remain independent concerns.
-		return """
-				Question: %s
-				Marks: %d
-
-				Original classification:
-				%s
-
-				Current applicability:
-				%s
-
-				Question text:
-				%s
-				""".formatted(question.getQuestionCode(), question.getMarks(),
-				nodeDescription(question.getClassification()), currentApplicabilityText(result),
-				displayQuestionText(question));
 	}
 
 	private String questionSearchResultText(QuestionSearchResult result) {
@@ -2755,19 +2682,16 @@ public class QuestionSearchPane extends BorderPane {
 		startAutomaticSearch(classification);
 	}
 
-	private void showResultDetails(QuestionSearchResult result) {
+	private void showResultPreview(QuestionSearchResult result) {
 		if (disposed) {
 			return;
 		}
 		cancelActivePreview();
 		clearPreview();
 		if (result == null) {
-			detailsArea.clear();
 			return;
 		}
-		Question question = result.question();
-		detailsArea.setText(questionDetailsText(result));
-		startQuestionPreview(question);
+		startQuestionPreview(result.question());
 	}
 
 	private void showSelectedClassification(QuestionSearchResult result) {
@@ -3159,7 +3083,7 @@ public class QuestionSearchPane extends BorderPane {
 
 			// Restart the short delay for the latest selection.
 			// Earlier pending preview requests have already been
-			// cancelled by showResultDetails().
+			// cancelled by showResultPreview().
 			previewDelay.playFromStart();
 		} catch (RuntimeException | Error failure) {
 			cancelActivePreview();

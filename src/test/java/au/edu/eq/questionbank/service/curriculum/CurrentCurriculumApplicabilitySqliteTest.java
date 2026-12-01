@@ -2,6 +2,7 @@ package au.edu.eq.questionbank.service.curriculum;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -16,18 +17,22 @@ import org.junit.jupiter.api.io.TempDir;
 import au.edu.eq.questionbank.model.CurriculumMappingReviewOutcome;
 import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Descriptor;
+import au.edu.eq.questionbank.model.ExamBooklet;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
+import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
+import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
-import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingReviewRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingReviewWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionService;
+import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 
 class CurrentCurriculumApplicabilitySqliteTest {
 
@@ -37,10 +42,13 @@ class CurrentCurriculumApplicabilitySqliteTest {
 	Path tempDir;
 
 	// Curriculum and assessment fixtures.
+	private Question currentQuestion;
+	private Question historicalQuestion;
 	private Descriptor source;
 	private Subtopic sourceSubtopic;
 	private Descriptor sourceSubtopicDescriptorOne;
 	private Descriptor sourceSubtopicDescriptorTwo;
+	private Question subtopicQuestion;
 	private Descriptor targetOne;
 	private Descriptor targetSubtopicDescriptorOne;
 	private Subtopic targetSubtopicOne;
@@ -52,10 +60,8 @@ class CurrentCurriculumApplicabilitySqliteTest {
 	void derivesCurrentApplicabilityFromPersistedConfirmedReview() throws Exception {
 		SqliteCurriculumMappingReviewWriter reviewWriter = new SqliteCurriculumMappingReviewWriter(database);
 		reviewWriter.confirmMappings(source, targetVersion, List.of(targetOne, targetTwo));
-		SqliteCurriculumMappingRepository reloadedMappingRepository = new SqliteCurriculumMappingRepository(database);
-		CurrentCurriculumApplicabilityService service = new CurrentCurriculumApplicabilityService(
-				reloadedMappingRepository);
-		List<CurriculumNode> currentNodes = service.findCurrentNodes(source);
+		List<CurriculumNode> currentNodes = reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion,
+				0);
 		assertEquals(2, currentNodes.size());
 		assertEquals(22, currentNodes.get(0).getId());
 		assertEquals(23, currentNodes.get(1).getId());
@@ -65,23 +71,25 @@ class CurrentCurriculumApplicabilitySqliteTest {
 	void derivesSubtopicApplicabilityFromPersistedConfirmedReview() throws Exception {
 		SqliteCurriculumMappingReviewWriter reviewWriter = new SqliteCurriculumMappingReviewWriter(database);
 		reviewWriter.confirmMappings(sourceSubtopic, targetVersion, List.of(targetSubtopicOne, targetSubtopicTwo));
-		CurrentCurriculumApplicabilityService service = reopenedService();
-		assertEquals(List.of(targetSubtopicOne, targetSubtopicTwo), service.findCurrentNodes(sourceSubtopic));
+		QuestionRetrievalService service = reopenedService();
+		assertEquals(List.of(targetSubtopicOne, targetSubtopicTwo),
+				service.findCurrentApplicabilityForQuestion(subtopicQuestion, 0));
 	}
 
 	@Test
 	void editedReviewIsReflectedAfterEachRepositoryReload() throws Exception {
 		SqliteCurriculumMappingReviewWriter reviewWriter = new SqliteCurriculumMappingReviewWriter(database);
 		reviewWriter.confirmMappings(source, targetVersion, List.of(targetOne, targetTwo));
-		assertEquals(List.of(targetOne, targetTwo), reopenedService().findCurrentNodes(source));
+		assertEquals(List.of(targetOne, targetTwo),
+				reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion, 0));
 		reviewWriter.replaceWithNoMatch(source, targetVersion);
-		assertTrue(reopenedService().findCurrentNodes(source).isEmpty());
+		assertTrue(reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion, 0).isEmpty());
 		SqliteCurriculumMappingReviewRepository reviewRepository = new SqliteCurriculumMappingReviewRepository(
 				database);
 		assertEquals(CurriculumMappingReviewOutcome.NO_MATCH,
 				reviewRepository.findOutcome(source, targetVersion).orElseThrow());
 		reviewWriter.replaceMappings(source, targetVersion, List.of(targetTwo));
-		assertEquals(List.of(targetTwo), reopenedService().findCurrentNodes(source));
+		assertEquals(List.of(targetTwo), reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion, 0));
 		assertEquals(CurriculumMappingReviewOutcome.MATCHED,
 				new SqliteCurriculumMappingReviewRepository(database).findOutcome(source, targetVersion).orElseThrow());
 	}
@@ -97,7 +105,7 @@ class CurrentCurriculumApplicabilitySqliteTest {
 					    (12, 32, 'CONFIRMED')
 					""");
 		}
-		assertTrue(reopenedService().findCurrentNodes(source).isEmpty());
+		assertTrue(reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion, 0).isEmpty());
 	}
 
 	@Test
@@ -116,33 +124,23 @@ class CurrentCurriculumApplicabilitySqliteTest {
 	@Test
 	void questionReloadRetainsHistoricalClassificationWhileApplicabilityIsDerived() throws Exception {
 		new SqliteCurriculumMappingReviewWriter(database).confirmMappings(source, targetVersion, List.of(targetOne));
-		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
-			statement.execute("INSERT INTO exam_providers (id, provider_name) VALUES (1, 'QCAA')");
-			statement.execute("""
-					INSERT INTO source_documents (id, relative_path)
-					VALUES (1, 'chemistry/QCAA/2020/paper-1.pdf')
-					""");
-			statement.execute("""
-					INSERT INTO exams (id, subject_id, provider_id, exam_year, exam_name)
-					VALUES (1, 1, 1, 2020, 'External assessment')
-					""");
-			statement.execute("""
-					INSERT INTO exam_booklets (id, exam_id, source_document_id, booklet_name)
-					VALUES (1, 1, 1, 'Paper 1')
-					""");
-			statement.execute("""
-					INSERT INTO questions
-					    (id, booklet_id, classification_node_id, question_code, question_text, marks,
-					     shared_context_capture_required)
-					VALUES (1, 1, 12, '1', '', 2, 0)
-					""");
-		}
-		Question question = new SqliteQuestionRepository(database).findById(1).orElseThrow();
-		List<CurriculumNode> currentNodes = reopenedService().findCurrentNodes(question);
+		Question question = new SqliteQuestionRepository(new SqliteDatabase(tempDir.resolve("questionbank.db")))
+				.findById(historicalQuestion.getId()).orElseThrow();
+		List<CurriculumNode> currentNodes = reopenedService().findCurrentApplicabilityForQuestion(question, 0);
 		assertEquals(1, currentNodes.size());
 		assertEquals(targetOne.getId(), currentNodes.getFirst().getId());
 		assertEquals(source.getId(), question.getClassification().getId());
 		assertFalse(question.getClassification().getSyllabusVersion().isCurrent());
+	}
+
+	@Test
+	void currentClassificationAppliesDirectlyWithoutMappings() {
+		assertEquals(List.of(targetOne), reopenedService().findCurrentApplicabilityForQuestion(currentQuestion, 0));
+	}
+
+	@Test
+	void unmappedHistoricalClassificationHasNoCurrentApplicability() {
+		assertTrue(reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion, 0).isEmpty());
 	}
 
 	@BeforeEach
@@ -176,10 +174,11 @@ class CurrentCurriculumApplicabilitySqliteTest {
 					    (21, 2, 20, '2.1', 'Current topic', 'TOPIC', 0),
 					    (22, 2, 21, '2.1.1', 'First current descriptor', 'DESCRIPTOR', 0),
 					    (23, 2, 21, '2.1.2', 'Second current descriptor', 'DESCRIPTOR', 1),
-					    (24, 2, 21, '2.1.3', 'First current subtopic', 'SUBTOPIC', 2),
-					    (25, 2, 21, '2.1.4', 'Second current subtopic', 'SUBTOPIC', 3),
-					    (26, 2, 24, '2.1.3.1', 'First target subtopic descriptor', 'DESCRIPTOR', 0),
-					    (27, 2, 25, '2.1.4.1', 'Second target subtopic descriptor', 'DESCRIPTOR', 0),
+					    (28, 2, 20, '2.2', 'Current subtopic branch', 'TOPIC', 1),
+					    (24, 2, 28, '2.2.1', 'First current subtopic', 'SUBTOPIC', 0),
+					    (25, 2, 28, '2.2.2', 'Second current subtopic', 'SUBTOPIC', 1),
+					    (26, 2, 24, '2.2.1.1', 'First target subtopic descriptor', 'DESCRIPTOR', 0),
+					    (27, 2, 25, '2.2.2.1', 'Second target subtopic descriptor', 'DESCRIPTOR', 0),
 
 					    (30, 3, NULL, '3', 'Other historical unit', 'UNIT', 0),
 					    (31, 3, 30, '3.1', 'Other historical topic', 'TOPIC', 0),
@@ -201,13 +200,36 @@ class CurrentCurriculumApplicabilitySqliteTest {
 		Topic targetTopic = new Topic(21, targetVersion, targetUnit, "2.1", "Current topic", 0);
 		targetOne = new Descriptor(22, targetVersion, targetTopic, "2.1.1", "First current descriptor", 0);
 		targetTwo = new Descriptor(23, targetVersion, targetTopic, "2.1.2", "Second current descriptor", 1);
-		targetSubtopicOne = new Subtopic(24, targetVersion, targetTopic, "2.1.3", "First current subtopic", 2);
-		targetSubtopicTwo = new Subtopic(25, targetVersion, targetTopic, "2.1.4", "Second current subtopic", 3);
-		targetSubtopicDescriptorOne = new Descriptor(26, targetVersion, targetSubtopicOne, "2.1.3.1",
+		Topic subtopicBranch = new Topic(28, targetVersion, targetUnit, "2.2", "Current subtopic branch", 1);
+		targetSubtopicOne = new Subtopic(24, targetVersion, subtopicBranch, "2.2.1", "First current subtopic", 0);
+		targetSubtopicTwo = new Subtopic(25, targetVersion, subtopicBranch, "2.2.2", "Second current subtopic", 1);
+		targetSubtopicDescriptorOne = new Descriptor(26, targetVersion, targetSubtopicOne, "2.2.1.1",
 				"First target subtopic descriptor", 0);
+		ExamBooklet booklet = new SqliteExamImporter(database, new SqliteExamWriter(database)).importExam(chemistry,
+				"QCAA", 2020, "External Assessment", "Paper 1",
+				"subjects/Chemistry/exams/QCAA/2020/External Assessment/paper-1.pdf");
+		SqliteQuestionRepository questions = new SqliteQuestionRepository(database);
+		historicalQuestion = questions.save(booklet, "1", "", 2, List.of(), source, false);
+		subtopicQuestion = questions.save(booklet, "2", "", 2, List.of(), sourceSubtopic, false);
+		currentQuestion = questions.save(booklet, "3", "", 2, List.of(), targetOne, false);
 	}
 
-	private CurrentCurriculumApplicabilityService reopenedService() {
-		return new CurrentCurriculumApplicabilityService(new SqliteCurriculumMappingRepository(database));
+	@Test
+	void mixedCurrentTopicHierarchyIsRejectedByActiveRetrieval() throws Exception {
+
+		// Preserve the old mixed hierarchy as explicit inconsistent-state coverage.
+		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
+			statement.execute("UPDATE curriculum_nodes SET parent_id = 21 WHERE id IN (24, 25)");
+		}
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> reopenedService().findCurrentApplicabilityForQuestion(historicalQuestion, 0));
+		assertEquals("Topic must contain either SUBTOPIC children or DESCRIPTOR children, not both",
+				failure.getMessage());
+	}
+
+	private QuestionRetrievalService reopenedService() {
+		SqliteDatabase reopened = new SqliteDatabase(tempDir.resolve("questionbank.db"));
+		return new QuestionRetrievalService(new SqliteQuestionRepository(reopened),
+				new CurriculumSearchNodeExpansionService(new SqliteCurriculumRepository(reopened)));
 	}
 }

@@ -1,6 +1,6 @@
 # Offline Work Assignments, Contributions and Subject Snapshots
 
-> Operating contract reconciled after #301, #303 and the #317 implementation. See [current implementation status](development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) and [historical Sprint 24 verification](design/sprint-24-offline-exchange.md). This is not a claim that #317 is merged or a new installer has been published.
+> Operating contract reconciled after #301, #303, #317 and the #340 legacy-completion correction. See [current implementation status](development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) and [historical Sprint 24 verification](design/sprint-24-offline-exchange.md). Source changes and release publication are separate checkpoints; consult the release notes for installer availability.
 
 ## One application, independent data roots
 
@@ -26,12 +26,12 @@ The coordinator may explicitly cancel an outstanding assignment without acceptin
 ## Contributor: install, capture and submit
 
 1. In the receiving installation, choose **Import → Import Work Assignment** and select the package. The application validates the archive and installs the assigned Exam and dependencies. An empty bank is supported.
-2. Use the Dashboard to capture new work. Selecting another active assignment switches context automatically. Baseline content and authoritative structure are protected; the contributor may complete or correct their own unsent additions and capture a missing Answer for an issued Question. Classify new Questions against the issued curriculum, not by changing issued classifications.
+2. Use the Dashboard to capture new work. Selecting another active assignment switches context automatically. Issued metadata, existing content and authoritative structure are protected. An unchanged issued Question with no content may receive its initial capture while preserving its identity, classification, marks and relationships (#340). This does not grant general editing or recapture permission for issued Questions. The contributor may also complete or correct their own unsent additions and capture a missing Answer for an issued Question. Classify new Questions against the issued curriculum, not by changing issued classifications.
 3. Choose **Export → Export Assignment Contribution** once the work is complete. An unchanged assignment cannot produce an empty Contribution. Save the validated final archive outside the managed data root and transfer it back to the coordinator.
 
 Successful publication records the assignment as SUBMITTED. It disappears from the active assignment selector and Dashboard workspace; the same assignment cannot be reopened for additional work or exported again. Keep the original exported archive so it can be resent without generating another return. Do not treat submission as confirmation that the coordinator has received or accepted it.
 
-An unchanged assignment can instead be removed from active use and reimported. Removal of an assignment with saved work is refused; submit the work rather than discard it through that control.
+An unchanged assignment can instead be removed from active use and reimported. Initial capture of an empty issued Question counts as saved work. Removal of an assignment with saved work is refused; submit the work rather than discard it through that control.
 
 The assignment corpus is disposable. Durable final publication releases assignment-exclusive working records and unreferenced managed assets through recoverable cleanup, without waiting for coordinator receipt or acceptance. Detached baseline, submission and replay evidence remains; the original exported archive is retained for resend. Failed or cancelled publication must not discard unsent work. Other assignments, independently owned local/imported content and shared assets remain protected.
 
@@ -42,13 +42,13 @@ A replacement assignment is independent: it installs its complete authoritative 
 ## Coordinator: accept a Contribution
 
 1. Choose **Import → Import Contribution** and select the returned `.examwork` file.
-2. Inspect the review dialog. It presents the returned work and summary counts. Only the matching outstanding assignment may be accepted; invalid, unrelated, duplicate or closed-assignment returns must not mutate the authoritative data.
+2. Inspect the review dialog. It presents the returned work and summary counts, including initial completions of issued Questions as well as new records. Only the matching outstanding assignment may be accepted; invalid, unrelated, duplicate or closed-assignment returns must not mutate the authoritative data.
 3. Choose **Merge Contribution** to accept the validated return as a whole, or **Cancel** to leave the authoritative corpus unchanged. The valid pending review can be reopened while the assignment remains active.
-4. A successful merge creates the automatic full pre-import backup, applies the return transactionally, records its outcome and unlocks the Exam. Confirm the new Questions, Answers and associated content are available through ordinary inspection.
+4. A successful merge creates the automatic full pre-import backup, applies the return transactionally, records its outcome and unlocks the Exam. Confirm the completed issued Questions, new Questions, Answers and associated content are available through ordinary inspection.
 
 There is one final return per assignment. Operational import-receipt export, worker receipt acknowledgement/rebase and general two-way Subject reconciliation have been removed. Coordinator intake/review/incorporation, canonical identity mappings, revision evidence, import outcomes and recovery information remain active. Subject Snapshot initial import and explicitly approved authoritative refresh remain supported; arbitrary same-Subject merging is not a supported workflow.
 
-**Current limitation:** the Import Contribution command may remain available in installations without an outstanding coordinator assignment (#306). Its availability is not permission to merge; service validation still requires matching active authoritative lineage.
+Import Contribution availability is gated by outstanding coordinator assignments (#306). Service validation independently requires matching active authoritative lineage.
 
 ## HoD: initial Subject Snapshot
 
@@ -91,8 +91,6 @@ The maintainer accepted these remaining limitations for the initial multi-Subjec
 | --- | --- |
 | [#302](https://github.com/corneym/Exam/issues/302) | Delay before applicable Dashboard capture controls enable after returning from capture. |
 | [#304](https://github.com/corneym/Exam/issues/304) | HoD read-only asset/PDF inspection and redundant standalone PDF menu actions. |
-| [#305](https://github.com/corneym/Exam/issues/305) | Subject Snapshot export progress lacks the standard spinner. |
-| [#306](https://github.com/corneym/Exam/issues/306) | Import Contribution availability is not fully gated by outstanding coordinator assignments. |
 | [#307](https://github.com/corneym/Exam/issues/307) | Mixed-Exam MCQ Answer/Explanation capture workflow and outstanding-work reporting. |
 | [#308](https://github.com/corneym/Exam/issues/308) | Subject refresh comparison needs meaningful human-readable records. |
 | [#309](https://github.com/corneym/Exam/issues/309) | Safe cleanup of successfully imported package files. |

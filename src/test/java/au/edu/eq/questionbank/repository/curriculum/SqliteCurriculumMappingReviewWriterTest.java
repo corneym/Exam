@@ -10,11 +10,14 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import au.edu.eq.questionbank.model.Descriptor;
 import au.edu.eq.questionbank.model.MappingStatus;
@@ -280,10 +283,14 @@ class SqliteCurriculumMappingReviewWriterTest {
 
 	@Test
 	void refusesNoMatchWhenConfirmedMappingExistsWithoutReview() throws Exception {
-		SqliteCurriculumMappingWriter mappingWriter = new SqliteCurriculumMappingWriter(database);
-		mappingWriter.insertMapping(source, targetOne, MappingStatus.CONFIRMED);
+		var historicalMapping = HistoricalCurriculumMappingFixture.insertWithoutReview(database, source, targetOne,
+				MappingStatus.CONFIRMED);
+		assertTrue(new SqliteCurriculumMappingReviewRepository(database).findOutcome(source, targetVersion).isEmpty());
 		SqliteCurriculumMappingReviewWriter reviewWriter = new SqliteCurriculumMappingReviewWriter(database);
 		assertThrows(IllegalStateException.class, () -> reviewWriter.confirmNoMatch(source, targetVersion));
+		var retainedMapping = new SqliteCurriculumMappingRepository(database).findTargets(source).getFirst();
+		assertEquals(historicalMapping.getId(), retainedMapping.getId());
+		assertEquals(MappingStatus.CONFIRMED, retainedMapping.getStatus());
 		try (Connection connection = database.openConnection();
 				Statement statement = connection.createStatement();
 				ResultSet result = statement.executeQuery("""
@@ -490,6 +497,136 @@ class SqliteCurriculumMappingReviewWriterTest {
 					""")) {
 				assertTrue(result.next());
 				assertEquals(0, result.getInt("review_count"));
+			}
+		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "true,missing", "false,missing", "true,version", "false,version", "true,level", "false,level",
+			"true,subject", "false,subject" })
+	void rejectsForgedPersistentEndpointsWithoutChangingExistingReview(boolean forgeSource, String corruption)
+			throws Exception {
+		SqliteCurriculumMappingReviewWriter writer = new SqliteCurriculumMappingReviewWriter(database);
+		writer.confirmMappings(source, targetVersion, List.of(targetOne));
+		var originalMappings = new SqliteCurriculumMappingRepository(database).findAll();
+		Descriptor endpoint = forgeSource ? source : targetOne;
+		long forgedId = switch (corruption) {
+		case "missing" -> 999999;
+		case "version" -> otherVersionTarget.getId();
+		case "level" -> forgeSource ? sourceSubtopic.getId() : targetSubtopicOne.getId();
+		case "subject" -> endpoint.getId();
+		default -> throw new AssertionError(corruption);
+		};
+		if ("subject".equals(corruption)) {
+
+			// Keep the supplied identity plausible while changing its persisted ownership.
+			try (Connection connection = database.openConnection();
+					Statement statement = connection.createStatement()) {
+				statement.execute("INSERT INTO subjects (id, subject_name) VALUES (2, 'Physics')");
+				statement.execute("UPDATE syllabus_versions SET subject_id = 2 WHERE id = "
+						+ endpoint.getSyllabusVersion().getId());
+			}
+		}
+		Descriptor forged = new Descriptor(forgedId, endpoint.getSyllabusVersion(), (Topic) endpoint.getParent(),
+				endpoint.getCode(), endpoint.getName(), endpoint.getDisplayOrder());
+		Descriptor suppliedSource = forgeSource ? forged : source;
+		Descriptor suppliedTarget = forgeSource ? targetOne : forged;
+		assertThrows(IllegalArgumentException.class,
+				() -> writer.confirmMappings(suppliedSource, targetVersion, List.of(suppliedTarget)));
+		assertThrows(IllegalArgumentException.class,
+				() -> writer.replaceMappings(suppliedSource, targetVersion, List.of(suppliedTarget)));
+
+		// Read raw identities: the subject-corruption cases intentionally cannot be
+		// reconstructed.
+		assertStoredReviewState(originalMappings.getFirst().getId(), "CONFIRMED", "MATCHED");
+	}
+
+	@Test
+	void duplicateReviewRollsBackNewMappingsAndPreservesExistingReview() throws Exception {
+		SqliteCurriculumMappingReviewWriter writer = new SqliteCurriculumMappingReviewWriter(database);
+		writer.confirmMappings(source, targetVersion, List.of(targetOne));
+		long mappingId = new SqliteCurriculumMappingRepository(database).findAll().getFirst().getId();
+		assertThrows(SQLException.class, () -> writer.confirmMappings(source, targetVersion, List.of(targetTwo)));
+		assertStoredReviewState(mappingId, "CONFIRMED", "MATCHED");
+	}
+
+	@Test
+	void missingReviewCannotBeReplacedEvenWhenHistoricalMappingExists() throws Exception {
+		var mapping = HistoricalCurriculumMappingFixture.insertWithoutReview(database, source, targetOne,
+				MappingStatus.SUGGESTED);
+		SqliteCurriculumMappingReviewWriter writer = new SqliteCurriculumMappingReviewWriter(database);
+		assertThrows(IllegalStateException.class,
+				() -> writer.replaceMappings(source, targetVersion, List.of(targetTwo)));
+		assertThrows(IllegalStateException.class, () -> writer.replaceWithNoMatch(source, targetVersion));
+		assertStoredReviewState(mapping.getId(), "SUGGESTED", null);
+	}
+
+	@Test
+	void nullReviewArgumentsDoNotChangePersistentState() throws Exception {
+		assertThrows(NullPointerException.class, () -> new SqliteCurriculumMappingReviewWriter(null));
+		SqliteCurriculumMappingReviewWriter writer = new SqliteCurriculumMappingReviewWriter(database);
+		assertThrows(NullPointerException.class, () -> writer.confirmMappings(null, targetVersion, List.of(targetOne)));
+		assertThrows(NullPointerException.class, () -> writer.confirmMappings(source, null, List.of(targetOne)));
+		assertThrows(NullPointerException.class, () -> writer.confirmMappings(source, targetVersion, null));
+		assertThrows(NullPointerException.class,
+				() -> writer.confirmMappings(source, targetVersion, Arrays.asList(targetOne, null)));
+		assertTrue(new SqliteCurriculumMappingRepository(database).findAll().isEmpty());
+		assertTrue(new SqliteCurriculumMappingReviewRepository(database).findOutcome(source, targetVersion).isEmpty());
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "curriculum_mappings,INSERT", "curriculum_mappings,UPDATE", "curriculum_mapping_reviews,INSERT",
+			"curriculum_mapping_reviews,UPDATE" })
+	void rollsBackMappingAndReviewWhenSqlFailsAfterRowChange(String table, String operation) throws Exception {
+		SqliteCurriculumMappingReviewWriter writer = new SqliteCurriculumMappingReviewWriter(database);
+		boolean replacement = table.equals("curriculum_mapping_reviews") && operation.equals("UPDATE");
+		long mappingId;
+		if (replacement) {
+			writer.confirmMappings(source, targetVersion, List.of(targetOne));
+			mappingId = new SqliteCurriculumMappingRepository(database).findAll().getFirst().getId();
+		} else {
+			mappingId = HistoricalCurriculumMappingFixture
+					.insertWithoutReview(database, source, targetOne, MappingStatus.SUGGESTED).getId();
+		}
+		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
+
+			// FAIL retains the triggering statement's changes until the writer rolls back.
+			statement.execute("""
+					CREATE TRIGGER fail_review_write AFTER %s ON %s
+					BEGIN
+					    SELECT RAISE(FAIL, 'Injected failure after row change');
+					END
+					""".formatted(operation, table));
+		}
+		if (replacement) {
+			assertThrows(SQLException.class, () -> writer.replaceWithNoMatch(source, targetVersion));
+		} else {
+			assertThrows(SQLException.class,
+					() -> writer.confirmMappings(source, targetVersion, List.of(targetOne, targetTwo)));
+		}
+		assertStoredReviewState(mappingId, replacement ? "CONFIRMED" : "SUGGESTED", replacement ? "MATCHED" : null);
+	}
+
+	private void assertStoredReviewState(long mappingId, String status, String outcome) throws Exception {
+		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
+			try (ResultSet result = statement.executeQuery(
+					"SELECT id, source_node_id, target_node_id, mapping_status FROM curriculum_mappings")) {
+				assertTrue(result.next());
+				assertEquals(mappingId, result.getLong("id"));
+				assertEquals(source.getId(), result.getLong("source_node_id"));
+				assertEquals(targetOne.getId(), result.getLong("target_node_id"));
+				assertEquals(status, result.getString("mapping_status"));
+				assertFalse(result.next());
+			}
+			try (ResultSet result = statement.executeQuery(
+					"SELECT source_node_id, target_syllabus_version_id, review_outcome FROM curriculum_mapping_reviews")) {
+				if (outcome != null) {
+					assertTrue(result.next());
+					assertEquals(source.getId(), result.getLong("source_node_id"));
+					assertEquals(targetVersion.getId(), result.getLong("target_syllabus_version_id"));
+					assertEquals(outcome, result.getString("review_outcome"));
+				}
+				assertFalse(result.next());
 			}
 		}
 	}

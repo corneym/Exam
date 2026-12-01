@@ -34,10 +34,12 @@ Feature requests, defects, implementation decisions and acceptance evidence are 
 - **Windows distribution:** `jpackage` application image and per-user WiX-backed MSI, containing a private Java runtime.
 - **Application home:** Corpus Dashboard with authoritative Working Subject; Exam/Assets, capture, search, curriculum and revision-output workflows.
 - **Local data:** Configurable authoritative SQLite/data root separate from program files. Managed source assets use a subject-first layout. The repository-root `data/` directory is not an authoritative runtime data store and is excluded from source tracking.
-- **Data safety:** Backup, restore, validation and sequential migration protection for existing banks; Sprint 24 schema v49.
+- **Data safety:** Backup, restore, validation and sequential migration protection for existing banks; schema v52; #318 and #340 introduce no schema or package-format change.
 - **Offline exchange:** `.examwork` packages with portable identities, validated lineage and managed assets; one-way whole-Exam assignment/final return and whole-Subject snapshot/refresh workflows.
 - **Authority:** Imported Subjects are read-only; ordinary mutations are guarded at UI, service and persistence boundaries. Coordinator-side Exam locks and contributor baseline protection limit assigned work. Approved import/refresh is the authorised Subject replacement path.
-- **Output:** Static revision HTML and SCORM 1.2 packages.
+- **Dashboard preparation:** Synchronous snapshot loading and immutable collection results live in the audit service layer. Baseline identity resolution is shared with Search; JavaFX lifecycle, generation checks and publication remain in the application.
+- **Contributor completion:** Initially empty issued Questions may receive their first capture while retaining coordinator-owned identity and metadata (#340). Baseline membership still prevents general editing.
+- **Output:** Static revision HTML and SCORM 1.2 packages share dialog/presentation code and retain separate generation contracts and task lifecycles.
 
 For actual user controls and workflow instructions, use **Help** in the installed application and the [offline exchange guide](offline-exchange.md). For changing code, inspect the relevant source and tests on the current branch.
 

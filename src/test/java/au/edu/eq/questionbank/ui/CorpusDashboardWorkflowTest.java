@@ -1425,17 +1425,32 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			invoke(application, "refreshAndShowCorpusDashboardHome", new Class<?>[0]);
 			return null;
 		}).get();
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> {
-
-			// Dashboard reconstruction is asynchronous. Absence during an early polling
-			// iteration means "not ready yet", not a failed TestFX query.
-			return robot.lookup("#corpus-dashboard-booklets").tryQuery().filter(TableView.class::isInstance)
-					.map(TableView.class::cast).map(table -> !table.getItems().isEmpty()).orElse(false);
-		});
-		TableView<?> dashboardBooklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
-		robot.interact(() -> dashboardBooklets.getSelectionModel().selectFirst());
-		Button manageExamAssets = lookup(robot, "#corpus-dashboard-manage-exam-assets", Button.class);
-		assertFalse(manageExamAssets.isDisabled());
+		Node root = primaryStage.getScene().getRoot();
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
+				() -> nodePresentOnFx(robot, root, "#corpus-dashboard-exams")
+						&& nodePresentOnFx(robot, root, "#corpus-dashboard-booklets"));
+		@SuppressWarnings("unchecked")
+		TableView<ExamCorpusStatus> dashboardExams = lookupOnFx(robot, root, "#corpus-dashboard-exams",
+				TableView.class);
+		@SuppressWarnings("unchecked")
+		TableView<BookletCorpusStatus> dashboardBooklets = lookupOnFx(robot, root, "#corpus-dashboard-booklets",
+				TableView.class);
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> dashboardExams.getItems()
+				.stream().anyMatch(status -> status.exam().getId() == booklet.getExam().getId())));
+		robot.interact(() -> dashboardExams.getSelectionModel().select(dashboardExams.getItems().stream()
+				.filter(status -> status.exam().getId() == booklet.getExam().getId()).findFirst().orElseThrow()));
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> dashboardBooklets
+				.getItems().stream().anyMatch(status -> status.booklet().getId() == booklet.getId())));
+		robot.interact(() -> dashboardBooklets.getSelectionModel().select(dashboardBooklets.getItems().stream()
+				.filter(status -> status.booklet().getId() == booklet.getId()).findFirst().orElseThrow()));
+		Button manageExamAssets = lookupOnFx(robot, root, "#corpus-dashboard-manage-exam-assets", Button.class);
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> dashboardExams.getSelectionModel().getSelectedItem() != null
+						&& dashboardExams.getSelectionModel().getSelectedItem().exam().getId() == booklet.getExam()
+								.getId()
+						&& dashboardBooklets.getSelectionModel().getSelectedItem() != null
+						&& dashboardBooklets.getSelectionModel().getSelectedItem().booklet().getId() == booklet.getId()
+						&& !manageExamAssets.isDisabled()));
 		fireControl(robot, manageExamAssets);
 		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
 				() -> robot.lookup("#exam-assets-workspace").tryQuery().isPresent());
@@ -1777,33 +1792,6 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 				new Class<?>[] { Stage.class, PdfFilePicker.class }, primaryStage, picker)).get());
 		assertEquals(List.of(pdfDataRoot, workbookDirectory, workbookDirectory, pdfDirectory, nextWorkbookDirectory,
 				pdfDataRoot), initialDirectories);
-	}
-
-	@Test
-	void legacyRecheckFeedbackNamesRemainingBookletRequirements(FxRobot robot) throws Exception {
-		prepareExamAndClassification(robot);
-		List<LegacyBookletRequirement> requirements = List.of(new LegacyBookletRequirement("QCAA", 2020, "MCQ booklet"),
-				new LegacyBookletRequirement("QCAA", 2020, "Paper 1"));
-		Platform.runLater(() -> {
-			try {
-
-				// Exercise the feedback used specifically after Recheck finds that saved
-				// structural identities still do not satisfy workbook preflight.
-				invoke(application, "showLegacyQuestionImportStillIncomplete", new Class<?>[] { List.class },
-						requirements);
-			} catch (Exception exception) {
-				throw new RuntimeException(exception);
-			}
-		});
-		waitForDialogShowing(robot, "Legacy Question Import");
-		DialogPane dialog = showingDialogPane(robot, "Legacy Question Import");
-		assertEquals("Import not ready — booklet requirements remain.", dialog.getHeaderText());
-		assertTrue(dialog.getContentText().contains("QCAA 2020 — MCQ booklet"));
-		assertTrue(dialog.getContentText().contains("QCAA 2020 — Paper 1"));
-		assertTrue(dialog.getContentText().contains("booklet Name must match"));
-		assertTrue(dialog.getContentText().contains("edit that existing booklet"));
-		fireDialogButton(robot, "OK");
-		waitForDialogHidden(robot, "Legacy Question Import");
 	}
 
 	@Test

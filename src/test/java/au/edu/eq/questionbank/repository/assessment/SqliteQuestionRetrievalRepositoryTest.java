@@ -27,9 +27,9 @@ import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
+import au.edu.eq.questionbank.repository.curriculum.HistoricalCurriculumMappingFixture;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumImporter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingReviewWriter;
-import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumMappingWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -431,10 +431,14 @@ class SqliteQuestionRetrievalRepositoryTest {
 				suggestedSourceDescriptor, false);
 		Question secondConfirmedQuestion = questionRepository.save(historicalBooklet, "Q4", "", 5, List.of(),
 				secondConfirmedSourceDescriptor, false);
-		SqliteCurriculumMappingWriter mappingWriter = new SqliteCurriculumMappingWriter(database);
-		mappingWriter.insertMapping(confirmedSourceDescriptor, currentDescriptor, MappingStatus.CONFIRMED);
-		mappingWriter.insertMapping(suggestedSourceDescriptor, currentDescriptor, MappingStatus.SUGGESTED);
-		mappingWriter.insertMapping(secondConfirmedSourceDescriptor, currentDescriptor, MappingStatus.CONFIRMED);
+
+		// Historical applicability must not depend on the presence of review metadata.
+		HistoricalCurriculumMappingFixture.insertWithoutReview(database, confirmedSourceDescriptor, currentDescriptor,
+				MappingStatus.CONFIRMED);
+		HistoricalCurriculumMappingFixture.insertWithoutReview(database, suggestedSourceDescriptor, currentDescriptor,
+				MappingStatus.SUGGESTED);
+		HistoricalCurriculumMappingFixture.insertWithoutReview(database, secondConfirmedSourceDescriptor,
+				currentDescriptor, MappingStatus.CONFIRMED);
 		return new Fixture(databasePath, historicalVersion.getId(), currentVersion.getId(),
 				confirmedSourceDescriptor.getId(), confirmedSourceDescriptor.getCode(), currentDescriptor.getCode(),
 				directQuestion.getId(), confirmedQuestion.getId(), suggestedQuestion.getId(),

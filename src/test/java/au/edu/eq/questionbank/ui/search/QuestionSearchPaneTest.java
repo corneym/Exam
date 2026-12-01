@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -104,7 +103,6 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
-import javafx.scene.control.TextArea;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.GridPane;
@@ -226,7 +224,8 @@ public class QuestionSearchPaneTest {
 		ComboBox<QuestionSearchScope> scopeBox = robot.lookup("#question-search-scope").queryComboBox();
 		ComboBox<CurriculumNode> unitBox = robot.lookup("#question-search-unit").queryComboBox();
 		ListView<QuestionSearchResult> resultsList = robot.lookup("#question-search-results").queryListView();
-		TextArea detailsArea = retainedDetailsArea();
+		ComboBox<CurriculumNode> selectedDescriptor = robot.lookup("#question-search-selected-descriptor")
+				.queryComboBox();
 		ListView<QuestionOutputApplicabilityRow> outputList = robot.lookup("#question-search-output-applicability")
 				.queryListView();
 		robot.interact(() -> scopeBox.setValue(QuestionSearchScope.ALL_QUESTIONS));
@@ -244,8 +243,9 @@ public class QuestionSearchPaneTest {
 
 		// Empty applicability on the Search result means curriculum applicability was
 		// not evaluated as part of All Questions itself.
-		assertTrue(detailsArea.getText().contains("Not evaluated in All Questions scope."));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> outputList.getItems().size() == 1);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> outputList.getItems().size() == 1 && historicalDescriptor.equals(selectedDescriptor.getValue()));
+		assertEquals(historicalDescriptor, selectedDescriptor.getValue());
 		QuestionOutputApplicabilityRow outputRow = outputList.getItems().getFirst();
 
 		// Selecting the Question still performs the independent applicability lookup
@@ -954,7 +954,6 @@ public class QuestionSearchPaneTest {
 		ComboBox<QuestionSearchScope> scope = robot.lookup("#question-search-scope").queryComboBox();
 		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
 		ComboBox<CurriculumNode> descriptor = robot.lookup("#question-search-selected-descriptor").queryComboBox();
-		TextArea details = retainedDetailsArea();
 		robot.interact(() -> scope.setValue(QuestionSearchScope.ALL_QUESTIONS));
 		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2);
 		QuestionSearchResult original = results.getItems().stream()
@@ -993,7 +992,7 @@ public class QuestionSearchPaneTest {
 		assertEquals(subtopicQuestion.getId(), pane.getSelectedQuestion().getId());
 		assertEquals(currentDescriptor, pane.getSelectedQuestion().getClassification());
 		assertEquals(currentDescriptor, descriptor.getValue());
-		assertTrue(details.getText().contains("Question needing a Descriptor."));
+		assertEquals("Question needing a Descriptor.", pane.getSelectedQuestion().getQuestionText());
 		QuestionSearchResult remaining = results.getItems().stream()
 				.filter(result -> result.question().getId() == historicalQuestion.getId()).findFirst().orElseThrow();
 		assertSame(unaffected, remaining);
@@ -1276,7 +1275,11 @@ public class QuestionSearchPaneTest {
 		ComboBox<CurriculumNode> classificationBox = robot.lookup("#question-search-classification").queryComboBox();
 		ComboBox<CurriculumNode> descriptorBox = robot.lookup("#question-search-descriptor").queryComboBox();
 		ListView<QuestionSearchResult> resultsList = robot.lookup("#question-search-results").queryListView();
-		TextArea detailsArea = retainedDetailsArea();
+		Label selectedSyllabus = robot.lookup("#question-search-selected-syllabus").queryAs(Label.class);
+		ComboBox<CurriculumNode> selectedDescriptor = robot.lookup("#question-search-selected-descriptor")
+				.queryComboBox();
+		ListView<QuestionOutputApplicabilityRow> outputList = robot.lookup("#question-search-output-applicability")
+				.queryListView();
 
 		// Working Subject navigation supplies the current hierarchy without a separate
 		// Subject-selection action inside Search.
@@ -1301,9 +1304,11 @@ public class QuestionSearchPaneTest {
 		assertEquals(historicalDescriptor, result.question().getClassification());
 		assertEquals(List.of(currentDescriptor), result.currentApplicability());
 		robot.interact(() -> resultsList.getSelectionModel().selectFirst());
-		assertTrue(detailsArea.getText().contains("2019 1.1.1 Historical descriptor"));
-		assertTrue(detailsArea.getText().contains("2025 1.1.1.1 Current descriptor"));
-		assertTrue(detailsArea.getText().contains("Calculate the requested quantity."));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> historicalDescriptor.equals(selectedDescriptor.getValue()) && outputList.getItems().size() == 1);
+		assertEquals(historicalDescriptor.getSyllabusVersion().getName(), selectedSyllabus.getText());
+		assertEquals(historicalDescriptor, selectedDescriptor.getValue());
+		assertEquals(currentDescriptor, outputList.getItems().getFirst().currentNode());
 	}
 
 	@Test
@@ -1419,7 +1424,6 @@ public class QuestionSearchPaneTest {
 		ListView<QuestionSearchResult> resultsList = robot.lookup("#question-search-results").queryListView();
 		ImageView preview = robot.lookup("#question-search-preview").queryAs(ImageView.class);
 		Label previewStatus = robot.lookup("#question-search-preview-status").queryAs(Label.class);
-		TextArea detailsArea = retainedDetailsArea();
 
 		// The replacement Pane begins its Working Subject search automatically.
 		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> resultsList.getItems().size() == 1);
@@ -1436,7 +1440,6 @@ public class QuestionSearchPaneTest {
 		WaitForAsyncUtils.waitForFxEvents();
 		assertEquals(null, preview.getImage());
 		assertEquals("", previewStatus.getText());
-		assertTrue(detailsArea.getText().isBlank());
 		assertTrue(resultsList.getItems().isEmpty());
 	}
 
@@ -1566,17 +1569,20 @@ public class QuestionSearchPaneTest {
 	public void hierarchyFailureClearsExistingSearchState(FxRobot robot) throws TimeoutException {
 		ComboBox<CurriculumNode> unitBox = robot.lookup("#question-search-unit").queryComboBox();
 		ListView<QuestionSearchResult> resultsList = robot.lookup("#question-search-results").queryListView();
-		TextArea detailsArea = retainedDetailsArea();
 		Label previewStatus = robot.lookup("#question-search-preview-status").queryAs(Label.class);
 		Label statusLabel = robot.lookup("#question-search-status").queryAs(Label.class);
+		GridPane selectedClassification = robot.lookup("#question-search-selected-classification")
+				.queryAs(GridPane.class);
+		ListView<QuestionOutputApplicabilityRow> outputList = robot.lookup("#question-search-output-applicability")
+				.queryListView();
 
 		// Initial Working Subject navigation and Search should both complete before
 		// the lower hierarchy failure is introduced.
 		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
 				() -> resultsList.getItems().size() == 1 && unitBox.getItems().contains(currentUnit));
 		robot.interact(() -> resultsList.getSelectionModel().selectFirst());
-		assertFalse(detailsArea.getText().isBlank());
-		assertEquals("No stored question image.", previewStatus.getText());
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> selectedClassification.isVisible()
+				&& outputList.getItems().size() == 1 && "No stored question image.".equals(previewStatus.getText()));
 		curriculumRepository.failChildrenFor(currentUnit);
 		robot.interact(() -> unitBox.setValue(currentUnit));
 		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
@@ -1585,8 +1591,9 @@ public class QuestionSearchPaneTest {
 		// A failed hierarchy transition must not leave results or preview information
 		// from the previous broader Search visible.
 		assertTrue(resultsList.getItems().isEmpty());
-		assertTrue(detailsArea.getText().isBlank());
 		assertTrue(previewStatus.getText().isBlank());
+		assertFalse(selectedClassification.isVisible());
+		assertTrue(outputList.getItems().isEmpty());
 	}
 
 	@Test
@@ -3285,8 +3292,6 @@ public class QuestionSearchPaneTest {
 		assertTrue(isDescendantOf(robot.lookup("#question-search-filter-section").query(), filtersColumn));
 		assertEquals(filtersScroll.getContent(), robot.lookup("#question-search-filter-section").query());
 		assertTrue(robot.lookup("#question-search-more-filters").tryQuery().isEmpty());
-		assertTrue(robot.lookup("#question-search-details-section").tryQuery().isEmpty());
-		assertTrue(robot.lookup("#question-search-details").tryQuery().isEmpty());
 		assertTrue(isDescendantOf(resultsSection, resultsColumn));
 		assertTrue(isDescendantOf(robot.lookup("#question-search-results").query(), resultsColumn));
 		assertEquals(new Insets(12), resultsSection.getPadding());
@@ -3965,17 +3970,6 @@ public class QuestionSearchPaneTest {
 			stage.setScene(new Scene(pane[0], 700, 600));
 		});
 		return pane[0];
-	}
-
-	private TextArea retainedDetailsArea() {
-		QuestionSearchPane pane = (QuestionSearchPane) stage.getScene().getRoot();
-		try {
-			Field field = QuestionSearchPane.class.getDeclaredField("detailsArea");
-			field.setAccessible(true);
-			return (TextArea) field.get(pane);
-		} catch (ReflectiveOperationException exception) {
-			throw new AssertionError("Retained Question Details data is unavailable", exception);
-		}
 	}
 
 	private void selectMetadataFilter(FxRobot robot, ComboBox<?> box, String label) {
