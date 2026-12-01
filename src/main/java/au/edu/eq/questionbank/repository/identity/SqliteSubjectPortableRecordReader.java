@@ -1,6 +1,7 @@
 package au.edu.eq.questionbank.repository.identity;
 
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -66,6 +67,7 @@ public final class SqliteSubjectPortableRecordReader {
 			Map.entry("current_curriculum_node_id", EntityType.CURRICULUM_NODE),
 			Map.entry("image_id", EntityType.QUESTION_IMAGE));
 	private final SqlitePortableContentRepository content;
+	private final SqliteDatabase database;
 	private final SqlitePortableIdentityRepository identities;
 
 	/**
@@ -77,7 +79,7 @@ public final class SqliteSubjectPortableRecordReader {
 	 */
 	public SqliteSubjectPortableRecordReader(Path stableSnapshotPath) {
 		Objects.requireNonNull(stableSnapshotPath, "stableSnapshotPath");
-		SqliteDatabase database = SqliteDatabase.readOnly(stableSnapshotPath);
+		database = SqliteDatabase.readOnly(stableSnapshotPath);
 		content = new SqlitePortableContentRepository(database);
 		identities = new SqlitePortableIdentityRepository(database);
 	}
@@ -91,6 +93,11 @@ public final class SqliteSubjectPortableRecordReader {
 	 * original authoritative order. The outer record collection is sorted by entity
 	 * type and portable UUID for canonical JSONL serialisation.
 	 *
+	 * <p>
+	 * Identity selection and content reconstruction share one read-only snapshot
+	 * connection and transaction. The connection is closed on success or failure;
+	 * no transaction or authority state is retained between calls.
+	 *
 	 * @param graph complete Subject selection obtained from the same snapshot
 	 * @return immutable list of portable current-state records
 	 * @throws NullPointerException if the graph is null
@@ -100,21 +107,41 @@ public final class SqliteSubjectPortableRecordReader {
 	 */
 	public List<ExchangeRecord> read(SubjectGraph graph) throws SQLException {
 		Objects.requireNonNull(graph, "graph");
-		Map<EntityType, Set<UUID>> selected = new EnumMap<>(EntityType.class);
-		for (EntityType type : EntityType.values()) {
-			Set<UUID> selectedIds = new HashSet<>();
-			for (long localId : graph.ids(type)) {
-				UUID portableId = identities.requireByLocalId(type, localId).portableId();
-				if (!selectedIds.add(portableId)) {
-					throw new SQLException("Duplicate selected portable identity: " + type + ":" + portableId);
+		try (Connection connection = database.openConnection()) {
+			connection.setAutoCommit(false);
+			try {
+				Map<EntityType, Set<UUID>> selected = readSelectedIdentities(connection, graph);
+				List<ExchangeRecord> records = readRecords(connection, graph, selected);
+				connection.commit();
+				return records;
+			} catch (SQLException | RuntimeException | Error failure) {
+
+				// Preserve the original failure even if ending the read transaction fails.
+				try {
+					connection.rollback();
+				} catch (SQLException rollbackFailure) {
+					failure.addSuppressed(rollbackFailure);
 				}
+				throw failure;
 			}
-			selected.put(type, Set.copyOf(selectedIds));
 		}
+	}
+
+	/**
+	 * Reads and validates every record using the caller's snapshot transaction.
+	 *
+	 * @param connection open read transaction
+	 * @param graph      complete selected graph
+	 * @param selected   portable identities used for closure validation
+	 * @return immutable records in canonical type and UUID order
+	 * @throws SQLException if content or reference validation fails
+	 */
+	private List<ExchangeRecord> readRecords(Connection connection, SubjectGraph graph,
+			Map<EntityType, Set<UUID>> selected) throws SQLException {
 		List<ExchangeRecord> records = new ArrayList<>();
 		for (EntityType type : EntityType.values()) {
 			for (long localId : graph.ids(type)) {
-				ExchangeRecord record = content.snapshot(type, localId).record();
+				ExchangeRecord record = content.snapshot(connection, type, localId).record();
 				if (!selected.get(type).contains(record.recordId())) {
 					throw new SQLException("Portable identity changed during export: " + type + ":" + localId);
 				}
@@ -125,6 +152,32 @@ public final class SqliteSubjectPortableRecordReader {
 		records.sort(
 				Comparator.comparing(ExchangeRecord::recordType).thenComparing(record -> record.recordId().toString()));
 		return List.copyOf(records);
+	}
+
+	/**
+	 * Resolves the complete identity set before reconstructing any content.
+	 *
+	 * @param connection open read transaction
+	 * @param graph      complete selected graph
+	 * @return selected portable identities by entity type
+	 * @throws SQLException if an identity is missing, malformed or duplicated
+	 */
+	private Map<EntityType, Set<UUID>> readSelectedIdentities(Connection connection, SubjectGraph graph)
+			throws SQLException {
+		Map<EntityType, Set<UUID>> selected = new EnumMap<>(EntityType.class);
+		for (EntityType type : EntityType.values()) {
+			Set<UUID> selectedIds = new HashSet<>();
+			for (long localId : graph.ids(type)) {
+				UUID portableId = identities.findByLocalId(connection, type, localId)
+						.orElseThrow(() -> new SQLException("Missing portable identity: " + type + ":" + localId))
+						.portableId();
+				if (!selectedIds.add(portableId)) {
+					throw new SQLException("Duplicate selected portable identity: " + type + ":" + portableId);
+				}
+			}
+			selected.put(type, Set.copyOf(selectedIds));
+		}
+		return selected;
 	}
 
 	/**
