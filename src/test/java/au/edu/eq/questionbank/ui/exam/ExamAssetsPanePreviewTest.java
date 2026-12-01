@@ -229,6 +229,112 @@ class ExamAssetsPanePreviewTest {
 
 	@Test
 	@SuppressWarnings("unchecked")
+	void dashboardSelectionPreservesInspectionWhenChangingExam(FxRobot robot) throws Exception {
+		Exam otherExam = examWriter.insertExam(workingSubject, exam.getProvider(), 2025, "Other editable assessment");
+		robot.interact(() -> {
+			examAssetsPane.setStructureAuthority(false, Set.of(exam.getId()), null,
+					Set.of(exam.getId(), otherExam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			Node root = stage.getScene().getRoot();
+			ComboBox<Exam> selector = (ComboBox<Exam>) root.lookup("#exam-assets-exam");
+			Button edit = (Button) root.lookup("#exam-assets-edit");
+			Button add = (Button) root.lookup("#exam-assets-add-new-exam");
+			Label inspection = (Label) root.lookup("#exam-assets-inspection-status");
+			assertEquals(exam.getId(), selector.getValue().getId());
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(inspection.isVisible());
+
+			// Selecting another visible Exam must not implicitly upgrade
+			// an inspection-only session to editable management.
+			Exam editable = selector.getItems().stream().filter(candidate -> candidate.getId() == otherExam.getId())
+					.findFirst().orElseThrow();
+			selector.getSelectionModel().select(editable);
+			assertEquals(otherExam.getId(), selector.getValue().getId());
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(inspection.isVisible());
+			assertEquals("Read-only inspection — Return to Dashboard to manage an editable Exam", inspection.getText());
+
+			// Explicit authorised Dashboard entry may begin management.
+			assertDoesNotThrow(() -> examAssetsPane.showForDashboardSelection(workingSubject, otherExam.getId(), null));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(inspection.isVisible());
+			assertFalse(inspection.isManaged());
+		});
+	}
+
+	@Test
+	void dashboardSelectionUsesCurrentAuthorityForEntryMode(FxRobot robot) {
+		robot.interact(() -> {
+			Node root = stage.getScene().getRoot();
+			Button edit = (Button) root.lookup("#exam-assets-edit");
+			Button add = (Button) root.lookup("#exam-assets-add-new-exam");
+			Button capture = (Button) root.lookup("#exam-assets-use-selected-booklet");
+			Label inspection = (Label) root.lookup("#exam-assets-inspection-status");
+
+			// An editable coordinator Exam opens in management mode.
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(capture.isDisabled());
+			assertFalse(inspection.isVisible());
+			assertFalse(inspection.isManaged());
+
+			// The same Exam becomes inspection-only while an outstanding
+			// coordinator assignment protects its structure.
+			examAssetsPane.setStructureAuthority(false, Set.of(exam.getId()), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertTrue(inspection.isVisible());
+			assertTrue(inspection.isManaged());
+			assertEquals("Read-only inspection — Outstanding contributor assignment", inspection.getText());
+
+			// Imported Subject authority also selects inspection mode.
+			examAssetsPane.setStructureAuthority(true, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertEquals("Read-only inspection — Subject is read-only", inspection.getText());
+
+			// Contributor capture authority must not be exercised through
+			// the Dashboard's asset inspection entry.
+			examAssetsPane.setStructureAuthority(true, Set.of(), exam.getId(), Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertTrue(edit.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			assertEquals("Read-only inspection — Contributor assignment", inspection.getText());
+			capture.getOnAction().handle(new ActionEvent());
+			assertEquals(0, captureRequests.get());
+
+			// Fresh ordinary authority must override the previous
+			// inspection session rather than inheriting its restriction.
+			examAssetsPane.setStructureAuthority(false, Set.of(), null, Set.of(exam.getId()));
+			assertDoesNotThrow(
+					() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(), booklet.getId()));
+			assertFalse(edit.isDisabled());
+			assertFalse(add.isDisabled());
+			assertFalse(capture.isDisabled());
+			assertFalse(inspection.isVisible());
+			assertFalse(inspection.isManaged());
+			capture.fire();
+			assertEquals(1, captureRequests.get());
+		});
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
 	void exactCorpusAuthorityFiltersExamSelectionAndRejectsDirectOpening(FxRobot robot) throws Exception {
 		Exam otherExam = new Exam(999, workingSubject, exam.getProvider(), 2025, "Inaccessible assignment");
 		robot.interact(() -> {

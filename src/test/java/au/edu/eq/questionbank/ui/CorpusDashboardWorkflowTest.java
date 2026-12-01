@@ -169,6 +169,14 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		TableView<?> questions = lookup(robot, "#corpus-dashboard-question-work", TableView.class);
 		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
 				() -> evaluateOnFx(robot, () -> questions.getItems().size() == 1));
+
+		// Confirm successful authority publication before checking the
+		// distinction between permitted inspection and prohibited mutation.
+		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node action = fixture.primaryStage.getScene().getRoot().lookup("#corpus-dashboard-manage-exam-assets");
+			return action instanceof Button button && !button.isDisabled()
+					&& "View Exam / Assets".equals(button.getText());
+		}));
 		robot.interact(() -> {
 			questions.getSelectionModel().selectFirst();
 			ExamCorpusStatus selectedExam = (ExamCorpusStatus) exams.getSelectionModel().getSelectedItem();
@@ -185,7 +193,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			assertEquals(selectedBooklet.booklet().getId(), item.question().getBooklet().getId());
 			Node root = fixture.primaryStage.getScene().getRoot();
 			for (String selector : List.of("#corpus-dashboard-add-curriculum", "#corpus-dashboard-map-curriculum",
-					"#corpus-dashboard-add-exam", "#corpus-dashboard-manage-exam-assets",
+					"#corpus-dashboard-add-exam", "#corpus-dashboard-add-exam-existing",
 					"#corpus-dashboard-create-contributor-assignment", "#corpus-dashboard-exam-lifecycle",
 					"#corpus-dashboard-capture-questions", "#corpus-dashboard-capture-answers",
 					"#corpus-dashboard-capture-mcq-explanations", "#corpus-dashboard-assign-descriptors",
@@ -199,11 +207,13 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 			// Read-only authority must not prevent inspection.
 			for (String selector : List.of("#corpus-dashboard-inspect-exam-questions",
-					"#corpus-dashboard-inspect-booklet-questions")) {
+					"#corpus-dashboard-inspect-booklet-questions", "#corpus-dashboard-manage-exam-assets")) {
 				Node control = root.lookup(selector);
 				assertNotNull(control, selector);
 				assertFalse(control.isDisabled(), "Imported Subject prevents inspection: " + selector);
 			}
+			Button viewAssets = (Button) root.lookup("#corpus-dashboard-manage-exam-assets");
+			assertEquals("View Exam / Assets", viewAssets.getText());
 			assertFalse(subjects.isDisabled(), "Imported Subject prevents ordinary Subject switching");
 		});
 

@@ -132,9 +132,9 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteCoordinatorExamLockReposit
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
 import au.edu.eq.questionbank.service.audit.BookletApplicabilityReviewService;
-import au.edu.eq.questionbank.service.audit.ExamCorpusAuditService;
 import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshot;
 import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshotLoader;
+import au.edu.eq.questionbank.service.audit.ExamCorpusAuditService;
 import au.edu.eq.questionbank.service.audit.ExamLifecycleService;
 import au.edu.eq.questionbank.service.backup.ApplicationRestartService;
 import au.edu.eq.questionbank.service.backup.AutomaticBackupRetention;
@@ -3849,6 +3849,14 @@ public class QuestionBankApplication extends Application {
 		if (documentMode == PdfWorkspacePane.DocumentMode.VIEWER) {
 			return false;
 		}
+
+		// Exam / Assets is not a capture workspace. A previously active
+		// managed PDF may still exist, but its presence must not permit
+		// region selection during asset management or inspection.
+		if (examAssetsPane != null && workspaceModeHost != null
+				&& workspaceModeHost.getChildren().contains(examAssetsPane)) {
+			return false;
+		}
 		if (documentMode == PdfWorkspacePane.DocumentMode.ANSWER) {
 			return answerCapturePane.canCaptureRegions();
 		}
@@ -6033,8 +6041,11 @@ public class QuestionBankApplication extends Application {
 			try {
 				configureExamAssetsAuthority();
 				examAssetsPane.clearCorpusDashboardReturnHandler();
+
+				// The destination determines management or inspection mode
+				// from persisted Exam lifecycle and freshly established authority.
 				measureExamAssetsPersistence("examAssets.open.selected", navigation.id(),
-						() -> examAssetsPane.showForCorrection(workingSubject, exam.getId(),
+						() -> examAssetsPane.showForDashboardSelection(workingSubject, exam.getId(),
 								booklet == null ? null : Long.valueOf(booklet.getId())));
 				bindExamAssetsDashboardReturn(returnHandler);
 				setWorkspaceMode(examAssetsPane);

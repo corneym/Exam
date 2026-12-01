@@ -177,6 +177,7 @@ public final class ExamAssetsPane extends VBox {
 	private ExamVisibilityResolver visibleExamResolver;
 	private Set<Long> coordinatorLockedExamIds = Set.of();
 	private boolean subjectStructureReadOnly;
+	private final Label inspectionStatusLabel = new Label();
 
 	/**
 	 * Creates the Exam/Assets workspace.
@@ -586,7 +587,34 @@ public final class ExamAssetsPane extends VBox {
 	 *                                  outside current corpus authority
 	 */
 	public void showForCorrection(Subject subject, long examId, Long bookletId) throws SQLException {
-		openSelectedExamAssets(subject, examId, bookletId, false);
+		openSelectedExamAssets(subject, examId, bookletId, ExamAssetsEntryMode.CORRECTION);
+	}
+
+	/**
+	 * Opens the selected Dashboard Exam in the workspace mode permitted by its
+	 * persisted lifecycle and configured corpus authority.
+	 *
+	 * <p>
+	 * Editable coordinator Exams enter ordinary management. Completed Exams,
+	 * coordinator-locked Exams, contributor Exams and externally authoritative
+	 * Subjects enter inspection-only mode.
+	 *
+	 * @param subject   authoritative Working Subject
+	 * @param examId    persisted Exam identity
+	 * @param bookletId persisted Question-booklet identity, or {@code null} for
+	 *                  Exam-wide navigation
+	 * @throws SQLException             if Exam persistence cannot be read
+	 * @throws NullPointerException     if Subject is null
+	 * @throws IllegalArgumentException if an identity is invalid or does not belong
+	 *                                  to the supplied Subject or Exam, or is
+	 *                                  outside current corpus authority
+	 * @throws IllegalStateException    if structural work is pending
+	 */
+	public void showForDashboardSelection(Subject subject, long examId, Long bookletId) throws SQLException {
+		if (structuralTransactionActive()) {
+			throw new IllegalStateException("Finish or cancel the current structural work before opening Exam assets.");
+		}
+		openSelectedExamAssets(subject, examId, bookletId, ExamAssetsEntryMode.DASHBOARD);
 	}
 
 	/**
@@ -614,7 +642,7 @@ public final class ExamAssetsPane extends VBox {
 			throw new IllegalStateException(
 					"Finish or cancel the current structural work before inspecting Exam assets.");
 		}
-		openSelectedExamAssets(subject, examId, bookletId, true);
+		openSelectedExamAssets(subject, examId, bookletId, ExamAssetsEntryMode.INSPECTION);
 	}
 
 	/**
@@ -1039,6 +1067,16 @@ public final class ExamAssetsPane extends VBox {
 		dashboardNavigation.visibleProperty().bind(returnToCorpusDashboardButton.visibleProperty());
 		dashboardNavigation.managedProperty().bind(returnToCorpusDashboardButton.managedProperty());
 
+		// Inspection authority remains visible while the asset hierarchy scrolls.
+		// Ordinary management must not reserve space for an unused explanation.
+		inspectionStatusLabel.setId("exam-assets-inspection-status");
+		inspectionStatusLabel.setStyle(HEADING_STYLE);
+		inspectionStatusLabel.setWrapText(true);
+		inspectionStatusLabel.setMinWidth(0);
+		inspectionStatusLabel.setMaxWidth(Double.MAX_VALUE);
+		inspectionStatusLabel.setVisible(false);
+		inspectionStatusLabel.setManaged(false);
+
 		// Only the Exam and booklet sections scroll. Adding a saved booklet
 		// must never push the pending-import controls out of view.
 		VBox body = new VBox(ROW_SPACING, examSection, questionBooklets, answerBooklets);
@@ -1054,7 +1092,7 @@ public final class ExamAssetsPane extends VBox {
 
 		// The pending-import footer is a sibling of the structural scroll pane.
 		// Visible/managed state is already maintained by the import workflow.
-		getChildren().addAll(dashboardNavigation, bodyScroll, legacyImportRequirementsBox);
+		getChildren().addAll(dashboardNavigation, inspectionStatusLabel, bodyScroll, legacyImportRequirementsBox);
 	}
 
 	private boolean canActivateCapture(Exam exam) {
@@ -1801,7 +1839,7 @@ public final class ExamAssetsPane extends VBox {
 		return new SubjectSnapshot(subject, exams, loadExamSnapshot(selectedExam));
 	}
 
-	private void openSelectedExamAssets(Subject subject, long examId, Long bookletId, boolean inspection)
+	private void openSelectedExamAssets(Subject subject, long examId, Long bookletId, ExamAssetsEntryMode entryMode)
 			throws SQLException {
 		if (subject == null) {
 			throw new NullPointerException("subject");
@@ -1812,6 +1850,7 @@ public final class ExamAssetsPane extends VBox {
 		if (bookletId != null && bookletId.longValue() <= 0) {
 			throw new IllegalArgumentException("bookletId must be positive when supplied");
 		}
+		Objects.requireNonNull(entryMode, "entryMode");
 		if (visibleExamResolver != null) {
 			Set<Long> resolved = Set.copyOf(visibleExamResolver.resolve(subject));
 			if (resolved.stream().anyMatch(id -> id < 1)) {
@@ -1836,14 +1875,24 @@ public final class ExamAssetsPane extends VBox {
 				.noneMatch(bookletSnapshot -> bookletSnapshot.booklet().getId() == bookletId.longValue())) {
 			throw new IllegalArgumentException("Question booklet does not belong to the selected Exam");
 		}
+		Exam persistedExam = snapshot.selectedExam().exam();
 
-		// Establish the session restriction before constructing any metadata
-		// editors or publishing the selected booklet.
-		inspectionOnly = inspection;
+		// Dashboard entry derives its mode from the newly loaded Exam and
+		// configured authority, not from a potentially stale Dashboard object.
+		// The previous session's inspection flag must not influence this decision.
+		inspectionOnly = switch (entryMode) {
+		case CORRECTION -> false;
+		case INSPECTION -> true;
+		case DASHBOARD -> subjectStructureReadOnly || assignedInspectionExamId != null || persistedExam.isComplete()
+				|| coordinatorLockedExamIds.contains(persistedExam.getId());
+		};
 		creatingNewExam = false;
 		newExamReturnExamId = null;
 		workingSubject = subject;
 		restoreNormalExamPresentation();
+
+		// Establish the session restriction before constructing metadata
+		// editors or publishing the selected booklet.
 		applySubjectSnapshot(snapshot);
 		if (bookletId != null && !selectQuestionBooklet(bookletId.longValue())) {
 			throw new IllegalArgumentException("Question booklet does not belong to the selected Exam");
@@ -2220,6 +2269,7 @@ public final class ExamAssetsPane extends VBox {
 		updateUseSelectedBookletState();
 		updateQuestionBookletAddState();
 		updateAnswerBookletAddState();
+		updateInspectionStatus(selectedExam);
 	}
 
 	private void showAnswerFileError(String header, String message) {
@@ -2373,6 +2423,31 @@ public final class ExamAssetsPane extends VBox {
 		// creation, but each transaction has independent Save rules.
 		updateExamDetailsSaveState();
 		updateNewExamSaveState();
+	}
+
+	private void updateInspectionStatus(Exam exam) {
+		inspectionStatusLabel.setVisible(inspectionOnly);
+		inspectionStatusLabel.setManaged(inspectionOnly);
+		if (!inspectionOnly) {
+			inspectionStatusLabel.setText("");
+			return;
+		}
+		String reason;
+		if (assignedInspectionExamId != null) {
+			reason = "Contributor assignment";
+		} else if (subjectStructureReadOnly) {
+			reason = "Subject is read-only";
+		} else if (exam != null && coordinatorLockedExamIds.contains(exam.getId())) {
+			reason = "Outstanding contributor assignment";
+		} else if (exam != null && exam.isComplete()) {
+			reason = "Completed Exam";
+		} else {
+
+			// Selecting another Exam during an inspection visit must not
+			// silently acquire management permissions.
+			reason = "Return to Dashboard to manage an editable Exam";
+		}
+		inspectionStatusLabel.setText("Read-only inspection — " + reason);
 	}
 
 	private void updateNewExamSaveState() {
@@ -2585,6 +2660,10 @@ public final class ExamAssetsPane extends VBox {
 			// Do not expose a mutable repository result across the worker/FX boundary.
 			exams = List.copyOf(exams);
 		}
+	}
+
+	private enum ExamAssetsEntryMode {
+		CORRECTION, DASHBOARD, INSPECTION
 	}
 
 	private final class PendingQuestionBookletEditor {

@@ -578,9 +578,8 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		}).get();
 		Node dashboardRoot = primaryStage.getScene().getRoot();
 
-		// Dashboard publication is asynchronous. Wait until the
-		// persisted COMPLETE Exam is displayed and selected,
-		// and the management action exists in the scene graph.
+		// Wait for publication of the persisted COMPLETE Exam and
+		// its newly authorised inspection route.
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
 			Node tableNode = dashboardRoot.lookup("#corpus-dashboard-exams");
 			if (!(tableNode instanceof TableView<?> table) || table.getItems().size() != 1) {
@@ -589,22 +588,17 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 			if (!(table.getItems().getFirst() instanceof ExamCorpusStatus status)) {
 				return false;
 			}
-			return status.exam().isComplete() && table.getSelectionModel().getSelectedItem() == status
-					&& dashboardRoot.lookup("#corpus-dashboard-manage-exam-assets") instanceof Button;
+			Node action = dashboardRoot.lookup("#corpus-dashboard-manage-exam-assets");
+			return status.exam().getId() == originalExam.getId() && status.exam().isComplete()
+					&& table.getSelectionModel().getSelectedItem() == status && action instanceof Button button
+					&& !button.isDisabled() && "View Exam / Assets".equals(button.getText());
 		}));
-
-		// This action may be outside the visible ScrollPane
-		// viewport. Resolve it on the JavaFX thread.
 		Button manage = lookupOnFx(robot, dashboardRoot, "#corpus-dashboard-manage-exam-assets", Button.class);
 
-		// COMPLETE must not disable navigation to Exam/Assets.
+		// COMPLETE must not disable navigation to Exam / Assets.
 		assertFalse(manage.isDisabled());
-
-		// Activate the actual application control without
-		// depending on mouse position or visibility.
+		assertEquals("View Exam / Assets", manage.getText());
 		robot.interact(manage::fire);
-
-		// Wait for the resulting workspace to be mounted.
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
 				() -> nodePresentOnFx(robot, dashboardRoot, "#exam-assets-workspace"));
 		ComboBox<Exam> exams = comboBox(robot, "#exam-assets-exam");
@@ -612,17 +606,53 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		Button addQuestion = lookup(robot, "#exam-assets-add-question-booklet", Button.class);
 		Button addAnswer = lookup(robot, "#exam-assets-add-answer-booklet", Button.class);
 		Button addNew = lookup(robot, "#exam-assets-add-new-exam", Button.class);
+		Button capture = lookup(robot, "#exam-assets-use-selected-booklet", Button.class);
+		Label inspection = lookup(robot, "#exam-assets-inspection-status", Label.class);
 		assertEquals(originalExam.getId(), exams.getValue().getId());
 		assertTrue(exams.getValue().isComplete());
+		assertTrue(inspection.isVisible());
+		assertEquals("Read-only inspection — Completed Exam", inspection.getText());
 
-		// The COMPLETE Exam remains inspectable, but all
-		// three structural modification actions are disabled.
+		// The completed Exam's inspection session must not grant
+		// editing, creation or capture authority.
 		assertTrue(edit.isDisabled());
 		assertTrue(addQuestion.isDisabled());
 		assertTrue(addAnswer.isDisabled());
+		assertTrue(addNew.isDisabled());
+		assertTrue(capture.isDisabled());
 
-		// New Exam creation must remain available even when
-		// every previously persisted Exam is COMPLETE.
+		// A retained managed PDF must not permit region capture while
+		// the Exam / Assets workspace is active.
+		WaitForAsyncUtils.asyncFx(() -> {
+			assertEquals(Boolean.FALSE, invoke(application, "isRegionSelectionAvailable",
+					new Class<?>[] { PdfWorkspacePane.DocumentMode.class }, PdfWorkspacePane.DocumentMode.EXAM));
+			assertEquals(Boolean.FALSE, invoke(application, "isRegionSelectionAvailable",
+					new Class<?>[] { PdfWorkspacePane.DocumentMode.class }, PdfWorkspacePane.DocumentMode.ANSWER));
+			return null;
+		}).get();
+		Button returnButton = lookup(robot, "#exam-assets-return-dashboard", Button.class);
+		assertFalse(returnButton.isDisabled());
+		robot.interact(returnButton::fire);
+
+		// New Exam creation remains available from its independent Dashboard
+		// action even when every previously persisted Exam is COMPLETE.
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node add = dashboardRoot.lookup("#corpus-dashboard-add-exam-existing");
+			Node view = dashboardRoot.lookup("#corpus-dashboard-manage-exam-assets");
+			return add instanceof Button addButton && !addButton.isDisabled() && view instanceof Button viewButton
+					&& !viewButton.isDisabled() && "View Exam / Assets".equals(viewButton.getText());
+		}));
+		Button dashboardAdd = lookupOnFx(robot, dashboardRoot, "#corpus-dashboard-add-exam-existing", Button.class);
+		robot.interact(dashboardAdd::fire);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> {
+			Node add = dashboardRoot.lookup("#exam-assets-add-new-exam");
+			return add instanceof Button button && !button.isDisabled();
+		}));
+
+		// Explicit creation entry ends inspection without weakening the
+		// existing restrictions on the completed Exam itself.
+		assertFalse(inspection.isVisible());
+		assertTrue(edit.isDisabled());
 		assertFalse(addNew.isDisabled());
 		robot.interact(addNew::fire);
 		ComboBox<String> provider = comboBox(robot, "#exam-assets-provider");
@@ -641,10 +671,9 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertFalse(saveNew.isDisabled());
 		robot.interact(saveNew::fire);
 
-		// Successful creation must return to the persisted
-		// Exam selector with the new ACTIVE Exam selected.
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> exams.getItems().size() == 2 && exams.getValue() != null
-				&& exams.getValue().getId() != originalExam.getId());
+		// Successful creation must publish the new ACTIVE Exam.
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot, () -> exams.getItems().size() == 2
+				&& exams.getValue() != null && exams.getValue().getId() != originalExam.getId()));
 		Exam activeExam = exams.getValue();
 		assertFalse(activeExam.isComplete());
 		assertFalse(edit.isDisabled());
@@ -660,8 +689,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(addQuestion.isDisabled());
 		assertTrue(addAnswer.isDisabled());
 
-		// Switching to an ACTIVE Exam must restore all
-		// normally available structural actions.
+		// Ordinary management may switch back to an editable Exam.
 		robot.interact(() -> exams.getSelectionModel().select(activeExam));
 		assertFalse(edit.isDisabled());
 		assertFalse(addQuestion.isDisabled());

@@ -196,6 +196,7 @@ class CorpusDashboardPaneTest {
 		Button manageAssets = robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
 		Button lifecycle = robot.lookup("#corpus-dashboard-exam-lifecycle").queryButton();
 		Button captureQuestions = robot.lookup("#corpus-dashboard-capture-questions").queryButton();
+		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
 		TableView<BookletCorpusStatus> booklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
 		AtomicReference<Exam> requestedExam = new AtomicReference<>();
 		AtomicReference<ExamBooklet> requestedBooklet = new AtomicReference<>();
@@ -213,8 +214,10 @@ class CorpusDashboardPaneTest {
 
 		// Assigned Exam assets remain accessible for inspection.
 		assertFalse(manageAssets.isDisable());
-		assertEquals("Inspect Exam / Assets", manageAssets.getText());
+		assertEquals("View Exam / Assets", manageAssets.getText());
 		robot.interact(() -> booklets.getSelectionModel().select(fixture.activePaperStatus));
+
+		// Legitimate contributor capture remains available from the Dashboard.
 		assertFalse(captureQuestions.isDisable());
 		robot.interact(manageAssets::fire);
 		assertNotNull(requestedExam.get());
@@ -222,9 +225,12 @@ class CorpusDashboardPaneTest {
 		assertEquals(fixture.activeExam.getId(), requestedExam.get().getId());
 		assertEquals(fixture.activePaper.getId(), requestedBooklet.get().getId());
 
-		// Exiting assignment mode restores ordinary
-		// coordinator management controls.
-		robot.interact(() -> pane.setAssignmentExamScope(null));
+		// Exiting assignment mode restores ordinary coordinator controls.
+		// Explicitly select an ACTIVE Exam before checking the management label.
+		robot.interact(() -> {
+			pane.setAssignmentExamScope(null);
+			exams.getSelectionModel().select(fixture.activeExamStatus);
+		});
 		assertFalse(addExam.isDisable());
 		assertFalse(addCurriculum.isDisable());
 		assertFalse(mapCurriculum.isDisable());
@@ -1505,6 +1511,54 @@ class CorpusDashboardPaneTest {
 
 	@Test
 	@SuppressWarnings("unchecked")
+	void importedSubjectPermitsAssetInspectionButNotCaptureOrCreation(FxRobot robot) {
+		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
+		TableView<BookletCorpusStatus> booklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
+		Button view = robot.lookup("#corpus-dashboard-manage-exam-assets").queryButton();
+		Button add = robot.lookup("#corpus-dashboard-add-exam-existing").queryButton();
+		Button capture = robot.lookup("#corpus-dashboard-capture-questions").queryButton();
+		AtomicReference<Exam> requestedExam = new AtomicReference<>();
+		AtomicReference<ExamBooklet> requestedBooklet = new AtomicReference<>();
+		robot.interact(() -> {
+			pane.setExamAssetsHandler((exam, booklet) -> {
+				requestedExam.set(exam);
+				requestedBooklet.set(booklet);
+			});
+			exams.getSelectionModel().select(fixture.activeExamStatus);
+			booklets.getSelectionModel().select(fixture.activePaperStatus);
+			pane.setReadOnlyContext(Map.of(), true);
+			assertEquals("View Exam / Assets", view.getText());
+			assertFalse(view.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			view.fire();
+			assertEquals(fixture.activeExam.getId(), requestedExam.get().getId());
+			assertEquals(fixture.activePaper.getId(), requestedBooklet.get().getId());
+			requestedExam.set(null);
+			requestedBooklet.set(null);
+
+			// Confirm that a temporarily restricted Subject cannot be mistaken
+			// for a successfully resolved imported Subject.
+			pane.restrictUntilAuthorityRefresh();
+			assertTrue(view.isDisabled());
+			view.fire();
+			view.getOnAction().handle(new ActionEvent());
+			assertNull(requestedExam.get());
+			assertNull(requestedBooklet.get());
+
+			// Publishing confirmed imported authority restores inspection only.
+			pane.setReadOnlyContext(Map.of(), true);
+			assertFalse(view.isDisabled());
+			assertTrue(add.isDisabled());
+			assertTrue(capture.isDisabled());
+			view.fire();
+			assertEquals(fixture.activeExam.getId(), requestedExam.get().getId());
+			assertEquals(fixture.activePaper.getId(), requestedBooklet.get().getId());
+		});
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
 	void incompleteBookletCannotBeConfirmedReviewed(FxRobot robot) {
 		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
 		TableView<BookletCorpusStatus> booklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
@@ -1619,22 +1673,37 @@ class CorpusDashboardPaneTest {
 		Button inspect = robot.lookup("#corpus-dashboard-inspect-exam-questions").queryButton();
 		Button capture = robot.lookup("#corpus-dashboard-capture-questions").queryButton();
 		Button lifecycle = robot.lookup("#corpus-dashboard-exam-lifecycle").queryButton();
+		AtomicReference<Exam> requestedExam = new AtomicReference<>();
+		AtomicReference<ExamBooklet> requestedBooklet = new AtomicReference<>();
 		robot.interact(() -> {
+			pane.setExamAssetsHandler((exam, booklet) -> {
+				requestedExam.set(exam);
+				requestedBooklet.set(booklet);
+			});
 			exams.getSelectionModel().select(fixture.activeExamStatus);
 			booklets.getSelectionModel().select(fixture.activePaperStatus);
-			pane.setReadOnlyContext(java.util.Map.of(fixture.activeExam.getId(), "Test Contributor"), false);
+			pane.setReadOnlyContext(Map.of(fixture.activeExam.getId(), "Test Contributor"), false);
 		});
-		assertTrue(manage.isDisabled());
+		assertFalse(manage.isDisabled());
+		assertEquals("View Exam / Assets", manage.getText());
 		assertTrue(issue.isDisabled());
 		assertTrue(capture.isDisabled());
 		assertTrue(lifecycle.isDisabled());
 		assertFalse(close.isDisabled());
 		assertFalse(inspect.isDisabled());
+
+		// A locked Exam may be inspected without granting editing or capture.
+		robot.interact(manage::fire);
+		assertEquals(fixture.activeExam.getId(), requestedExam.get().getId());
+		assertEquals(fixture.activePaper.getId(), requestedBooklet.get().getId());
 		Label selectedSummary = robot.lookup("#corpus-dashboard-selected-exam-counts").queryAs(Label.class);
 		assertTrue(selectedSummary.getText().contains("ASSIGNED to Test Contributor"));
 		assertEquals("ASSIGNED", exams.getColumns().get(3).getCellData(fixture.activeExamStatus));
-		robot.interact(() -> pane.setReadOnlyContext(java.util.Map.of(), false));
+
+		// Removing the lock restores ordinary coordinator management.
+		robot.interact(() -> pane.setReadOnlyContext(Map.of(), false));
 		assertFalse(manage.isDisabled());
+		assertEquals("Manage Exam / Assets", manage.getText());
 		assertFalse(issue.isDisabled());
 		assertTrue(close.isDisabled());
 		assertFalse(capture.isDisabled());
@@ -1656,10 +1725,10 @@ class CorpusDashboardPaneTest {
 		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
 
 		// The initially selected Exam is COMPLETE.
-		// Exam / Assets must remain accessible for inspection
-		// and for adding a new Exam.
+		// It remains accessible through the read-only inspection route.
 		assertEquals(fixture.completeExam.getId(), exams.getSelectionModel().getSelectedItem().exam().getId());
 		assertFalse(manageAssets.isDisable());
+		assertEquals("View Exam / Assets", manageAssets.getText());
 		robot.interact(manageAssets::fire);
 		assertNotNull(routedExam.get());
 		assertEquals(fixture.completeExam.getId(), routedExam.get().getId());
@@ -1681,6 +1750,7 @@ class CorpusDashboardPaneTest {
 		routedBooklet.set(null);
 		robot.interact(() -> pane.replaceData(List.of(fixture.activeExamStatus), List.of()));
 		assertFalse(manageAssets.isDisable());
+		assertEquals("Manage Exam / Assets", manageAssets.getText());
 		robot.interact(manageAssets::fire);
 		assertEquals(fixture.activeExam.getId(), routedExam.get().getId());
 		assertNull(routedBooklet.get());
@@ -1694,7 +1764,7 @@ class CorpusDashboardPaneTest {
 		assertEquals(fixture.activeExam.getId(), routedExam.get().getId());
 		assertEquals(fixture.activePaper.getId(), routedBooklet.get().getId());
 
-		// With no selected Exam there is no management target.
+		// With no selected Exam there is no valid navigation target.
 		routedExam.set(null);
 		routedBooklet.set(null);
 		robot.interact(() -> exams.getSelectionModel().clearSelection());
