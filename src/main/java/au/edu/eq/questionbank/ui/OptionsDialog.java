@@ -6,7 +6,6 @@ import java.nio.file.Path;
 
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
-import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Dialog;
@@ -38,7 +37,7 @@ final class OptionsDialog extends Dialog<ButtonType> {
 		initOwner(owner);
 		setTitle("Options");
 		setHeaderText("Application options");
-		ButtonType saveButtonType = new ButtonType("Save", ButtonBar.ButtonData.OK_DONE);
+		ButtonType saveButtonType = SaveShortcut.dialogButton(getDialogPane(), "Save");
 		getDialogPane().getButtonTypes().addAll(saveButtonType, ButtonType.CANCEL);
 		dataRootField.setText(currentDataRoot.toString());
 		dataRootField.setPrefColumnCount(PATH_FIELD_COLUMNS);

@@ -4228,6 +4228,41 @@ public class QuestionBankApplication extends Application {
 		};
 	}
 
+	private Node preferredCaptureSaveScope(Scene scene) {
+		boolean questionVisible = questionCapturePane != null && questionCapturePane.getScene() == scene
+				&& questionCapturePane.isVisible();
+		boolean answerVisible = answerCapturePane != null && answerCapturePane.getScene() == scene
+				&& answerCapturePane.isVisible();
+		if (!questionVisible && !answerVisible) {
+			return null;
+		}
+
+		// Honour an explicitly focused capture context even if its
+		// current Save action is unavailable.
+		for (Node current = scene.getFocusOwner(); current != null; current = current.getParent()) {
+			if (questionVisible && current == questionCapturePane) {
+				return questionCapturePane;
+			}
+			if (answerVisible && current == answerCapturePane) {
+				return answerCapturePane;
+			}
+		}
+		if (questionVisible && !answerVisible) {
+			return questionCapturePane;
+		}
+		if (answerVisible && !questionVisible) {
+			return answerCapturePane;
+		}
+
+		// PDF navigation and region capture occur outside the capture
+		// controls, so use the displayed document as the fallback.
+		return switch (pdfWorkspace.getDisplayedDocument()) {
+		case EXAM -> questionCapturePane;
+		case ANSWER -> answerCapturePane;
+		case VIEWER -> pdfWorkspace;
+		};
+	}
+
 	private void presentCoordinatorContributionReview(Stage primaryStage, ApplicationConfig config, Path archive,
 			ContributionReviewData data) {
 		long openingGeneration = protectedOperationGeneration;
@@ -6799,6 +6834,7 @@ public class QuestionBankApplication extends Application {
 		// the content beneath one window-wide overlay.
 		applicationBusyOverlay = new ApplicationBusyOverlay(root);
 		Scene scene = new Scene(applicationBusyOverlay, SCENE_WIDTH, SCENE_HEIGHT);
+		SaveShortcut.setPreferredScope(scene, () -> preferredCaptureSaveScope(scene));
 		primaryStage.setTitle("Exam Question Bank");
 		primaryStage.setScene(scene);
 		primaryStage.show();

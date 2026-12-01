@@ -24,6 +24,7 @@ import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
 import au.edu.eq.questionbank.pdf.PrintableExamSettings;
 import au.edu.eq.questionbank.pdf.PrintableQuestionNumbering;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import au.edu.eq.questionbank.ui.ScreenAwareWindows;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
@@ -95,7 +96,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private boolean dirty;
 	private ExamBuilderDraftFile draftFileService;
 	private final Button openDraftButton = new Button("Open Draft...");
-	private final Button saveDraftButton = new Button("Save Draft...");
+	private final Button saveDraftButton = SaveShortcut.create("Save Draft...", getDialogPane(),
+			() -> this.managedStore == null || !this.managedWritable, () -> !this.generating && !this.printing);
 	private final Supplier<List<Question>> corpusSupplier;
 	private PrintableExamSettings committedSettings;
 	private final Button deleteManagedDraftButton = new Button("Delete saved draft...");
@@ -107,7 +109,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private final Button newExamButton = new Button("New examination");
 	private final Button openManagedExamButton = new Button("Open saved...");
 	private final Button resetYearButton = new Button("Reset current year...");
-	private final Button saveManagedExamButton = new Button("Save to Question Bank");
+	private final Button saveManagedExamButton = SaveShortcut.create("Save to Question Bank", getDialogPane(),
+			() -> this.managedStore != null && this.managedWritable, () -> !this.generating && !this.printing);
 	private final CheckBox includePaperTwoCheckBox = new CheckBox("Include Paper 2");
 	private final Label paperTwoLabel = new Label("Paper 2");
 	private final ComboBox<Path> previewFiles = new ComboBox<>();
@@ -125,36 +128,6 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private Runnable outputAuthority = () -> {
 		throw new IllegalStateException("Examination output authority has not been configured.");
 	};
-
-	/**
-	 * Configures fresh authority checks for actions and asynchronous output
-	 * completion.
-	 *
-	 * @param authority operation that throws when the opening context or current
-	 *                  corpus is invalid
-	 * @throws NullPointerException if authority is null
-	 */
-	public void configureOutputAuthority(Runnable authority) {
-		outputAuthority = Objects.requireNonNull(authority, "authority");
-		printAction = path -> GeneratedExamPdfPrinter.print(path, outputAuthority);
-		getDialogPane().addEventFilter(ActionEvent.ACTION, event -> {
-			if (event.getTarget() != getDialogPane().lookupButton(ButtonType.CLOSE) && !allowOutput()) {
-				event.consume();
-			}
-		});
-	}
-
-	private boolean allowOutput() {
-		try {
-			outputAuthority.run();
-			return true;
-		} catch (RuntimeException failure) {
-			invalidateGeneratedPreview();
-			workspace.setDisable(true);
-			statusLabel.setText("Examination unavailable: " + failure.getMessage());
-			return false;
-		}
-	}
 
 	/**
 	 * Creates an examination builder supporting standalone Question selection.
@@ -396,6 +369,24 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		updateActionState();
 	}
 
+	/**
+	 * Configures fresh authority checks for actions and asynchronous output
+	 * completion.
+	 *
+	 * @param authority operation that throws when the opening context or current
+	 *                  corpus is invalid
+	 * @throws NullPointerException if authority is null
+	 */
+	public void configureOutputAuthority(Runnable authority) {
+		outputAuthority = Objects.requireNonNull(authority, "authority");
+		printAction = path -> GeneratedExamPdfPrinter.print(path, outputAuthority);
+		getDialogPane().addEventFilter(ActionEvent.ACTION, event -> {
+			if (event.getTarget() != getDialogPane().lookupButton(ButtonType.CLOSE) && !allowOutput()) {
+				event.consume();
+			}
+		});
+	}
+
 	void setPrintAction(PdfPrintAction action) {
 		if (printing) {
 			throw new IllegalStateException("A print request is already active.");
@@ -627,6 +618,18 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			selectQuestion(selected.getLast().getId());
 		} catch (SQLException | RuntimeException failure) {
 			statusLabel.setText("Cannot add selected Questions: " + failure.getMessage());
+		}
+	}
+
+	private boolean allowOutput() {
+		try {
+			outputAuthority.run();
+			return true;
+		} catch (RuntimeException failure) {
+			invalidateGeneratedPreview();
+			workspace.setDisable(true);
+			statusLabel.setText("Examination unavailable: " + failure.getMessage());
+			return false;
 		}
 	}
 
