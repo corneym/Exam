@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -2840,6 +2841,36 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 		assertEquals(biologyExam.getId(), examSelector.getValue().getId());
 		assertNotEquals(physicsExam.getId(), examSelector.getValue().getId());
 		assertEquals("Biology", examSelector.getValue().getSubject().getName());
+	}
+
+	@Test
+	void returningFromExamAssetInspectionReleasesViewerButRetainsManagedExam(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot);
+		ExamBooklet activeBooklet = examMetadataPane().getBooklet();
+		assertNotNull(activeBooklet);
+		assertTrue(pdfWorkspace().hasExamPdf());
+		var managedSession = pdfWorkspace().getExamPdfSession();
+		fireControl(robot, "#change-exam-assets");
+		Node root = primaryStage.getScene().getRoot();
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> nodePresentOnFx(robot, root, "#exam-assets-workspace"));
+		Button view = lookup(robot, "#exam-assets-question-view-" + activeBooklet.getId(), Button.class);
+		fireControl(robot, view);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+				() -> pdfWorkspace().getDisplayedDocument() == PdfWorkspacePane.DocumentMode.VIEWER));
+		Button returnButton = lookup(robot, "#exam-assets-return-dashboard", Button.class);
+		assertFalse(returnButton.isDisabled());
+		fireControl(robot, returnButton);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> root.lookup("#corpus-dashboard-exams") != null
+						&& pdfWorkspace().getDisplayedDocument() == PdfWorkspacePane.DocumentMode.EXAM));
+		robot.interact(() -> {
+
+			// Closing the temporary viewer must not discard the
+			// independently managed capture document or its booklet identity.
+			assertTrue(pdfWorkspace().hasExamPdf());
+			assertSame(managedSession, pdfWorkspace().getExamPdfSession());
+			assertEquals(activeBooklet.getId(), examMetadataPane().getBooklet().getId());
+		});
 	}
 
 	@Test

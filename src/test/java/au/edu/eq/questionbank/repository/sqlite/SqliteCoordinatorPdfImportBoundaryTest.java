@@ -9,15 +9,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import au.edu.eq.questionbank.ManagedDataLayout;
+import au.edu.eq.questionbank.model.Exam;
+import au.edu.eq.questionbank.model.ExamCaptureState;
+import au.edu.eq.questionbank.model.ExamProvider;
+import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.pdf.PdfStore;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumSourcePdfRepository;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.service.curriculum.CurriculumAuthoringSession;
 import au.edu.eq.questionbank.service.curriculum.CurriculumDraft;
 import au.edu.eq.questionbank.service.curriculum.CurriculumSourcePdfService;
@@ -29,6 +36,69 @@ class SqliteCoordinatorPdfImportBoundaryTest {
 
 	@TempDir
 	Path directory;
+
+	@Test
+	void completedExamRejectsManagedPdfPublication() throws Exception {
+		Path dataRoot = Files.createDirectories(directory.resolve("completed-exam"));
+		SqliteDatabase database = new SqliteDatabase(dataRoot.resolve("questionbank.db"));
+		database.initialiseSchema();
+		SqliteCurriculumWriter curriculum = new SqliteCurriculumWriter(database);
+		SqliteExamWriter writer = new SqliteExamWriter(database);
+		Subject subject = curriculum.insertSubject("Chemistry");
+		ExamProvider provider = writer.insertExamProvider("QCAA");
+		Exam exam = writer.insertExam(subject, provider, 2025, "External Assessment");
+
+		// Establish historical COMPLETE lifecycle without relying on
+		// the application-level corpus completion workflow.
+		try (Connection connection = database.openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						UPDATE exams
+						SET capture_state = 'COMPLETE'
+						WHERE id = ?
+						""")) {
+			statement.setLong(1, exam.getId());
+			assertEquals(1, statement.executeUpdate());
+		}
+		Path source = directory.resolve("completed-new-booklet.pdf");
+		Files.writeString(source, "%PDF-1.4\nNew booklet\n%%EOF");
+		ManagedDataLayout layout = new ManagedDataLayout(dataRoot);
+		Path destination = layout.examDirectory(subject.getName(), provider.getName(), exam.getYear(), exam.getName())
+				.resolve(source.getFileName());
+		CoordinatorExamPdfImportService service = new CoordinatorExamPdfImportService(new PdfStore(layout), writer);
+
+		// Deliberately supply the original ACTIVE Exam object.
+		// The service must use its persisted lifecycle instead.
+		assertFalse(exam.isComplete());
+		assertThrows(IllegalStateException.class, () -> service.importPdf(source, exam));
+		assertFalse(Files.exists(destination));
+		assertFalse(Files.exists(destination.getParent()));
+		assertTrue(writer.findExamBooklets(exam).isEmpty());
+
+		// Reactivation restores legitimate managed-file publication.
+		writer.setExamCaptureState(exam, ExamCaptureState.ACTIVE);
+		Path managed = service.importPdf(source, exam);
+		assertEquals(destination, managed);
+		assertTrue(Files.isRegularFile(managed));
+		assertArrayEquals(Files.readAllBytes(source), Files.readAllBytes(managed));
+		database.verifyIntegrity();
+	}
+
+	@Test
+	void existingExamPdfImportRejectsActiveContributorAssignment() throws Exception {
+		Fixture fixture = fixture("blocked-existing-exam-import");
+		SqliteExamWriter writer = new SqliteExamWriter(fixture.database());
+		Exam exam = writer.findExamsForSubject(new Subject(1, "Biology")).stream()
+				.filter(candidate -> candidate.getId() == 31).findFirst().orElseThrow();
+		Path destination = fixture.layout().examDirectory("Biology", "QCAA", 2025, "Assigned Exam")
+				.resolve(fixture.sourcePdf().getFileName());
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> fixture.examImport().importPdf(fixture.sourcePdf(), exam));
+		assertTrue(failure.getMessage().contains("contributor assignment"));
+		assertFalse(Files.exists(destination));
+		assertFalse(Files.exists(destination.getParent()));
+		assertArrayEquals(fixture.sourceBytes(), Files.readAllBytes(fixture.sourcePdf()));
+		fixture.database().verifyIntegrity();
+	}
 
 	@Test
 	void exitingAssignmentAllowsOrdinaryExamPdfImport() throws Exception {

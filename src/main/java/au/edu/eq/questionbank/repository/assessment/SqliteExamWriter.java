@@ -1062,6 +1062,28 @@ public final class SqliteExamWriter {
 	}
 
 	/**
+	 * Requires coordinator structural editing authority for a persisted Exam before
+	 * an operation can modify its managed source files.
+	 *
+	 * <p>
+	 * This early check does not replace the transactional checks performed when the
+	 * corresponding metadata is persisted.
+	 *
+	 * @param examId persisted Exam identity
+	 * @throws SQLException             if persistence or authority cannot be read
+	 * @throws IllegalArgumentException if the Exam identity is invalid or unknown
+	 * @throws IllegalStateException    if structural editing is prohibited by
+	 *                                  assignment, imported Subject, Exam lock or
+	 *                                  completed lifecycle authority
+	 */
+	public void requireCoordinatorStructureEdit(long examId) throws SQLException {
+		requireCoordinatorStructureEdit();
+		try (Connection connection = database.openConnection()) {
+			requireExamActive(connection, examId);
+		}
+	}
+
+	/**
 	 * Changes an Exam's declared lifecycle state.
 	 *
 	 * A transition to COMPLETE requires explicit applicability-review confirmations

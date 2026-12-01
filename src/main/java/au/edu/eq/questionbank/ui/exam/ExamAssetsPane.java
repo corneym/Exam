@@ -439,6 +439,16 @@ public final class ExamAssetsPane extends VBox {
 	}
 
 	/**
+	 * Reports whether the current workspace session prohibits structural
+	 * modification and capture activation independently of ordinary authority.
+	 *
+	 * @return true during an explicit read-only inspection session
+	 */
+	public boolean isInspectionOnly() {
+		return inspectionOnly;
+	}
+
+	/**
 	 * Loads all persistence data needed for the initial Exam/Assets presentation of
 	 * one Subject without touching JavaFX controls.
 	 *

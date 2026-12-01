@@ -2,8 +2,10 @@ package au.edu.eq.questionbank.repository.sqlite;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -14,8 +16,14 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import au.edu.eq.questionbank.ManagedDataLayout;
+import au.edu.eq.questionbank.model.Exam;
+import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.pdf.PdfStore;
+import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
+import au.edu.eq.questionbank.service.document.CoordinatorExamPdfImportService;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentLedger;
 
 /**
@@ -106,10 +114,28 @@ class SqliteCoordinatorExamLockRepositoryTest {
 		assertEquals(assignmentId, locked.assignmentId());
 		assertEquals("Test Contributor", locked.contributorName());
 		assertEquals(locked, locks.findForSubject(1).get(31L));
+		SqliteExamWriter writer = new SqliteExamWriter(database);
+		Exam exam = writer.findExamsForSubject(new Subject(1, "Biology")).getFirst();
+		Path source = directory.resolve("new-booklet.pdf");
+		Files.writeString(source, "%PDF-1.4\nNew booklet\n%%EOF");
+		ManagedDataLayout layout = new ManagedDataLayout(directory.resolve("managed"));
+		CoordinatorExamPdfImportService service = new CoordinatorExamPdfImportService(new PdfStore(layout), writer);
+		Path destination = layout.examDirectory("Biology", "QCAA", 2025, "External Assessment")
+				.resolve(source.getFileName());
+
+		// A coordinator with an outstanding assignment must not publish
+		// new source bytes for the protected Exam.
+		assertThrows(IllegalStateException.class, () -> service.importPdf(source, exam));
+		assertFalse(Files.exists(destination));
+		assertFalse(Files.exists(destination.getParent()));
 		new WorkAssignmentLedger(database).closeWithoutReturn(assignmentId, "Assignment withdrawn by coordinator");
 		assertTrue(locks.find(31).isEmpty());
 		assertTrue(locks.findForSubject(1).isEmpty());
 		assertFalse(new WorkAssignmentLedger(database).find(assignmentId).isEmpty());
+
+		// Closing the assignment restores the same Exam's publication authority.
+		assertEquals(destination, service.importPdf(source, exam));
+		assertTrue(Files.isRegularFile(destination));
 		database.verifySchema();
 		database.verifyIntegrity();
 	}
