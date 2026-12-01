@@ -141,7 +141,8 @@ class CorpusDashboardSnapshotLoaderTest {
 				loaded.coordinatorExamLocks().get(loaded.examStatuses().getFirst().exam().getId()));
 		assertEquals(1, loaded.mappingCoverages().size());
 		var rows = Files.readAllLines(csv).stream().skip(1).map(row -> row.split(",")).toList();
-		assertEquals(List.of("dashboard.curriculum", "dashboard.question.findAll", "dashboard.audit"),
+		assertEquals(List.of("dashboard.curriculum", "dashboard.question.findAll", "dashboard.audit",
+				"dashboard.reviews", "dashboard.locks", "dashboard.authority.load"),
 				rows.stream().map(row -> row[3]).toList());
 		assertTrue(rows.stream().allMatch(row -> row[2].equals("41") && row[5].equals("true")));
 		assertEquals("3", rows.get(1)[6]);

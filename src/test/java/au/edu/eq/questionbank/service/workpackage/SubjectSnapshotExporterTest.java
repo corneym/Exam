@@ -21,7 +21,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
@@ -31,6 +34,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import javax.imageio.ImageIO;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.apache.pdfbox.Loader;
 import org.junit.jupiter.api.Test;
@@ -46,10 +51,13 @@ import au.edu.eq.questionbank.model.ExamProvider;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.identity.SqliteExamAssignmentGraphReader;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
+import au.edu.eq.questionbank.repository.identity.SqliteSubjectGraphReader;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.identity.SqliteSubjectGraphReader.SubjectGraph;
 import au.edu.eq.questionbank.repository.identity.SqliteSubjectPortableRecordReader;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.repository.sqlite.SqliteReadProbe;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkAssetIndex.Reference;
 
 /**
@@ -72,6 +80,80 @@ class SubjectSnapshotExporterTest {
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC" + "AAAAC0lEQVR42mP8/x8AAwMCAO+/WZcAAAAASUVORK5CYII=");
 	@TempDir
 	Path directory;
+
+	@Test
+	void subjectExportMatchesPerRecordSnapshotsWithOneReaderConnection() throws Exception {
+		Fixture fixture = createFixture("subject-record-equivalence");
+		seedCompleteSubject(fixture);
+		Path snapshot = directory.resolve("subject-record-equivalence.db");
+		fixture.database().createConsistentSnapshot(snapshot);
+		SubjectGraph graph = new SqliteSubjectGraphReader(snapshot).read(1);
+		List<ExchangeRecord> expected = assertPortableReadEquivalent(snapshot, graph);
+		assertEquals(22, expected.size());
+		Path archive = fixture.exportDirectory().resolve("equivalent-subject.examwork");
+		exporter(fixture).export(1, archive);
+		assertEquals(expected, readRecords(archive));
+	}
+
+	@Test
+	void assignmentExportAndBaselineMatchPerRecordSnapshotsWithOneReaderConnection() throws Exception {
+		Fixture fixture = createAssignmentFixture("assignment-record-equivalence");
+		Path snapshot = directory.resolve("assignment-record-equivalence.db");
+		fixture.database().createConsistentSnapshot(snapshot);
+		SubjectGraph graph = new SqliteExamAssignmentGraphReader(snapshot).read(1, 31);
+		List<ExchangeRecord> expected = assertPortableReadEquivalent(snapshot, graph);
+		Path archive = fixture.exportDirectory().resolve("equivalent-assignment.examwork");
+		new WorkAssignmentExporter(fixture.database(), fixture.layout()).export(assignmentRequest(archive, true));
+		assertEquals(expected, readRecords(archive));
+		assertEquals(expected, readArchiveRecords(archive, "baseline/initial-records.jsonl"));
+	}
+
+	private List<ExchangeRecord> assertPortableReadEquivalent(Path snapshot, SubjectGraph graph) throws Exception {
+		byte[] unchangedDatabase = Files.readAllBytes(snapshot);
+		SqliteDatabase database = SqliteDatabase.readOnly(snapshot);
+		var identities = new SqlitePortableIdentityRepository(database);
+		var content = new SqlitePortableContentRepository(database);
+		var expected = new ArrayList<ExchangeRecord>();
+		var fingerprints = new HashMap<UUID, String>();
+		try (var probe = SqliteReadProbe.begin()) {
+
+			// Independent pre-optimisation repository calls retain the original
+			// per-identity/per-content connection behaviour as the comparison oracle.
+			for (EntityType type : EntityType.values()) {
+				for (long id : graph.ids(type)) {
+					var identity = identities.requireByLocalId(type, id);
+					var value = content.snapshot(type, id);
+					assertEquals(identity.portableId(), value.record().recordId());
+					assertEquals(identity.revisionId(), value.record().revisionId());
+					expected.add(value.record());
+					fingerprints.put(identity.portableId(), value.contentSha256());
+				}
+			}
+			assertEquals(2L * expected.size(), probe.snapshot().connectionsOpened());
+		}
+		expected.sort(
+				Comparator.comparing(ExchangeRecord::recordType).thenComparing(record -> record.recordId().toString()));
+		List<ExchangeRecord> actual;
+		try (var probe = SqliteReadProbe.begin()) {
+			actual = new SqliteSubjectPortableRecordReader(snapshot).read(graph);
+			assertEquals(1, probe.snapshot().connectionsOpened());
+		}
+		assertEquals(expected, actual);
+		assertThrows(UnsupportedOperationException.class, () -> actual.add(expected.getFirst()));
+		for (ExchangeRecord record : actual) {
+			var digest = MessageDigest.getInstance("SHA-256");
+			digest.update(("examwork-content-v1\n" + record.recordType() + "\n").getBytes(StandardCharsets.UTF_8));
+			digest.update(new ObjectMapper().writeValueAsBytes(record.values()));
+			assertEquals(fingerprints.get(record.recordId()), HexFormat.of().formatHex(digest.digest()));
+		}
+		var oldJsonl = new ByteArrayOutputStream();
+		var newJsonl = new ByteArrayOutputStream();
+		new ExamWorkJsonlCodec().writeRecords(expected, oldJsonl);
+		new ExamWorkJsonlCodec().writeRecords(actual, newJsonl);
+		assertArrayEquals(oldJsonl.toByteArray(), newJsonl.toByteArray());
+		assertArrayEquals(unchangedDatabase, Files.readAllBytes(snapshot));
+		return actual;
+	}
 
 	@Test
 	void assignmentArchiveContainsWholeExamAndImmutableBaseline() throws Exception {

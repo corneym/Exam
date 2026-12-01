@@ -1,5 +1,6 @@
 package au.edu.eq.questionbank.service.audit;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.HashMap;
@@ -29,6 +30,7 @@ import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverage;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverageService;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
 import au.edu.eq.questionbank.service.workpackage.ContributorBaselineIdentityResolver;
 
@@ -117,20 +119,30 @@ public final class CorpusDashboardSnapshotLoader {
 				throw failure;
 			}
 		}
-		Set<Long> reviewedBookletIds = bookletApplicabilityReviewRepository
-				.findReviewedBookletIdsForSubject(dashboardSubject.getId());
-		Map<Long, String> assignedExams = new HashMap<>();
-		for (var entry : new SqliteCoordinatorExamLockRepository(database).findForSubject(dashboardSubject.getId())
-				.entrySet()) {
-			assignedExams.put(entry.getKey(), entry.getValue().contributorName());
+		Set<Long> reviewedBookletIds;
+		try (var operation = performanceRecorder.start("dashboard.reviews", parentOperationId)) {
+			reviewedBookletIds = bookletApplicabilityReviewRepository
+					.findReviewedBookletIdsForSubject(dashboardSubject.getId());
 		}
-		boolean importedSubject = new SqliteImportedSubjectAuthorityRepository(database)
-				.isImported(dashboardSubject.getId());
-		var sessions = new SqliteContributorAssignmentSessionRepository(database);
-		var installed = sessions.findAll().stream()
-				.filter(session -> session.subjectLocalId() == dashboardSubject.getId()).toList();
-		boolean installedContributorSubject = !installed.isEmpty();
-		var scope = new ContributorCorpusScopeResolver(database).resolve(dashboardSubject);
+		Map<Long, String> assignedExams = new HashMap<>();
+		try (var operation = performanceRecorder.start("dashboard.locks", parentOperationId)) {
+			for (var entry : new SqliteCoordinatorExamLockRepository(database).findForSubject(dashboardSubject.getId())
+					.entrySet()) {
+				assignedExams.put(entry.getKey(), entry.getValue().contributorName());
+			}
+		}
+		boolean importedSubject;
+		boolean installedContributorSubject;
+		ContributorCorpusScope scope;
+		try (var operation = performanceRecorder.start("dashboard.authority.load", parentOperationId)) {
+			importedSubject = new SqliteImportedSubjectAuthorityRepository(database)
+					.isImported(dashboardSubject.getId());
+			var sessions = new SqliteContributorAssignmentSessionRepository(database);
+			var installed = sessions.findAll().stream()
+					.filter(session -> session.subjectLocalId() == dashboardSubject.getId()).toList();
+			installedContributorSubject = !installed.isEmpty();
+			scope = new ContributorCorpusScopeResolver(database).resolve(dashboardSubject);
+		}
 		examStatuses = examStatuses.stream().filter(status -> scope.includes(status.exam())).toList();
 		questions = scope.selectQuestions(questions);
 		UUID assignmentId = scope.assignmentId();
@@ -139,15 +151,22 @@ public final class CorpusDashboardSnapshotLoader {
 		UUID removableAssignmentId = null;
 		if (assignmentId != null) {
 			try {
-				baselineQuestionIds = baselineIdentities.resolve(assignmentId, EntityType.QUESTION);
-				baselineAnswerIds = baselineIdentities.resolve(assignmentId, EntityType.ANSWER);
+				try (var operation = performanceRecorder.start("dashboard.baseline.questions", parentOperationId);
+						var scopeDiagnostics = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
+					baselineQuestionIds = baselineIdentities.resolve(assignmentId, EntityType.QUESTION);
+				}
+				try (var operation = performanceRecorder.start("dashboard.baseline.answers", parentOperationId);
+						var scopeDiagnostics = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
+					baselineAnswerIds = baselineIdentities.resolve(assignmentId, EntityType.ANSWER);
+				}
 			} catch (IOException failure) {
 				throw new SQLException("Contributor baseline permissions could not be loaded.", failure);
 			}
 
 			// This potentially expensive eligibility check belongs on the
 			// background worker, never inside a JavaFX selection listener.
-			try {
+			try (var operation = performanceRecorder.start("dashboard.removal.eligibility", parentOperationId);
+					var scopeDiagnostics = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
 				if (new ContributorAssignmentRemovalService(database).canRemoveUnchanged(assignmentId)) {
 					removableAssignmentId = assignmentId;
 				}
