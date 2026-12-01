@@ -55,6 +55,7 @@ import au.edu.eq.questionbank.repository.assessment.SourceQuestionRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionCaptureService;
 import au.edu.eq.questionbank.repository.sqlite.SqliteReadProbe;
 import au.edu.eq.questionbank.service.audit.BookletCorpusAudit;
+import au.edu.eq.questionbank.ui.SaveShortcut;
 import au.edu.eq.questionbank.ui.correction.LegacyQuestionSplitDialog;
 import au.edu.eq.questionbank.ui.correction.LegacyQuestionSplitDialog.SharedContextChoice;
 import au.edu.eq.questionbank.ui.curriculum.CurriculumSelectorPane;
@@ -68,7 +69,6 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Alert;
-import javafx.scene.control.TextArea;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
@@ -78,6 +78,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
@@ -207,7 +208,8 @@ public final class QuestionCapturePane extends VBox {
 	private final QuestionClipboardImageReader clipboardImageReader = new QuestionClipboardImageReader();
 
 	// Save and edit controls.
-	private final Button saveQuestionButton = new Button("Save Question");
+	private final Button saveQuestionButton = SaveShortcut.create("Save Question", this,
+			this::isQuestionSaveShortcutActive, () -> true);
 	private final Button cancelQuestionEditButton = new Button("Cancel");
 	private final Label saveStatusLabel = new Label();
 
@@ -1743,6 +1745,14 @@ public final class QuestionCapturePane extends VBox {
 		refreshSaveButtonState();
 	}
 
+	private void clearSavedQuestionStatus() {
+		String currentStatus = saveStatusLabel.getText();
+		if (currentStatus.startsWith("Saved ") || currentStatus.startsWith("Updated ")
+				|| currentStatus.startsWith("Captured ") || currentStatus.startsWith("Resolved ")) {
+			saveStatusLabel.setText("");
+		}
+	}
+
 	private void completeAutomaticSharedContextCapture() {
 		updateQuestionCodeLock();
 		hideSharedContextStatus();
@@ -2840,6 +2850,15 @@ public final class QuestionCapturePane extends VBox {
 				|| selectedContextId != originalContextId;
 	}
 
+	private boolean isQuestionSaveShortcutActive() {
+
+		// Shared Context capture owns its own content while active.
+		// An intermediate legacy split advances to the next part
+		// rather than executing a Save operation.
+		return !sharedContextCapturePane.isCaptureMode()
+				&& (legacySplitCaptureState == null || legacySplitCaptureState.isLastPart());
+	}
+
 	private void loadActiveLegacySplitPart() {
 		LegacyQuestionSplitDialog.PartDefinition part = legacySplitCaptureState.activeDefinition();
 
@@ -3451,14 +3470,6 @@ public final class QuestionCapturePane extends VBox {
 		// is corrected, provided this is active new-Question capture.
 		if (pendingMessage || (currentStatus.isBlank() && newQuestionCaptureActive && !pendingContentParts.isEmpty())) {
 			showQuestionPendingStatus();
-		}
-	}
-
-	private void clearSavedQuestionStatus() {
-		String currentStatus = saveStatusLabel.getText();
-		if (currentStatus.startsWith("Saved ") || currentStatus.startsWith("Updated ")
-				|| currentStatus.startsWith("Captured ") || currentStatus.startsWith("Resolved ")) {
-			saveStatusLabel.setText("");
 		}
 	}
 

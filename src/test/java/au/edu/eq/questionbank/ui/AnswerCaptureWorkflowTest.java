@@ -62,6 +62,7 @@ import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.KeyCode;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
@@ -329,6 +330,32 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(unansweredQuestions.getItems().isEmpty());
 		assertTrue(lookup(robot, "#save-answer", Button.class).isDisabled());
 		assertNull(unansweredQuestions.getValue());
+	}
+
+	@Test
+	void ctrlSSavesCapturedAnswer(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot);
+		Question question = captureQuestion(robot, "Q1");
+		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
+		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
+		openAnswerPdfForTest(question);
+		dragRegionOnDisplayedPage(robot);
+		fireControl(robot, "#add-answer-region");
+		Button save = lookup(robot, "#save-answer", Button.class);
+		assertFalse(save.isDisabled());
+		robot.interact(unansweredQuestions::requestFocus);
+		WaitForAsyncUtils.waitForFxEvents();
+
+		// Saving must work from the Answer selection control
+		// without clicking or focusing the Save button.
+		robot.press(KeyCode.CONTROL, KeyCode.S).release(KeyCode.S, KeyCode.CONTROL);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> evaluateOnFx(robot, () -> question.hasAnswer() && question.getAnswer().getRegions().size() == 1));
+		WaitForAsyncUtils.waitForFxEvents();
+		assertTrue(question.hasAnswer());
+		assertEquals(1, question.getAnswer().getRegions().size());
+		assertTrue(unansweredQuestions.getItems().isEmpty());
+		assertTrue(save.isDisabled());
 	}
 
 	@Test
