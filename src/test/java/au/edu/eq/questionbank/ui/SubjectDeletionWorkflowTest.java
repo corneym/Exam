@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,7 @@ import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService;
 import au.edu.eq.questionbank.ui.audit.CorpusDashboardPane;
 import au.edu.eq.questionbank.ui.curriculum.CurriculumSelectorPane;
 import javafx.application.Platform;
@@ -99,6 +103,48 @@ class SubjectDeletionWorkflowTest extends QuestionBankApplicationUiTestBase {
 			var node = primaryStage.getScene().getRoot().lookup("#corpus-dashboard-exams");
 			return node instanceof TableView<?> table && table.getItems().size() == 1;
 		}));
+	}
+
+	@Test
+	void legacyEvidenceWarningCanBeCancelledWithoutStartingDeletion(FxRobot robot) throws Exception {
+		prepare(robot);
+		AtomicBoolean finished = new AtomicBoolean();
+		var selection = new SubjectDeletionService.Selection(1, UUID.randomUUID(), "Biology", UUID.randomUUID(), true);
+		Platform.runLater(() -> SubjectDeletionDialog.show(primaryStage, new SubjectDeletionService(applicationConfig),
+				selection, _ -> {
+					throw new AssertionError("Cancellation must not delete");
+				}, () -> finished.set(true)));
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> !robot.lookup("#subject-deletion-original-required").queryAll().isEmpty());
+		DialogPane warning = robot.lookup("#subject-deletion-original-required").queryAs(DialogPane.class);
+		robot.interact(() -> {
+			assertTrue(warning.getContentText().contains("deletion is blocked"));
+			assertTrue(warning.getContentText().contains("exact last accepted"));
+			((Button) warning.lookupButton(ButtonType.CANCEL)).fire();
+		});
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, finished::get);
+		assertEquals(0, deletionCount());
+		assertEquals(2, new SqliteCurriculumRepository(new SqliteDatabase(databasePath)).findAllSubjects().size());
+	}
+
+	@Test
+	void pendingCleanupShowsSubjectBackupAndSafeRecoveryInstructions(FxRobot robot) {
+		UUID operation = UUID.randomUUID();
+		var backup = applicationConfig.dataRoot().resolve("backups/synthetic.zip");
+		robot.interact(() -> SubjectDeletionDialog.showPendingCleanup(primaryStage,
+				List.of(new SubjectDeletionService.PendingCleanup(operation, "Biology", backup,
+						"Changed file: synthetic.pdf"))));
+		DialogPane warning = robot.lookup("#subject-cleanup-pending").queryAs(DialogPane.class);
+		robot.interact(() -> {
+			String message = warning.getContentText();
+			assertTrue(message.contains("Biology"));
+			assertTrue(message.contains(operation.toString()));
+			assertTrue(message.contains(backup.toString()));
+			assertTrue(message.contains("Unrelated Subjects remain usable"));
+			assertTrue(message.contains("Do not move files used by another Subject"));
+			assertTrue(message.contains("restart to retry"));
+			((Button) warning.lookupButton(ButtonType.OK)).fire();
+		});
 	}
 
 	private DialogPane openConfirmation(FxRobot robot) throws Exception {

@@ -1159,8 +1159,9 @@ public final class HistoricalSchemaFixture {
 		statement.execute("DROP TRIGGER trg_operating_context_authority_no_delete");
 		restoreMigrationTriggers(statement, "/db/migration-v47-to-v48.sql",
 				List.of("trg_operating_context_authority_no_delete"));
-		for (String table : List.of("subject_reinstallations", "subject_deletion_assets", "subject_deletion_entities",
-				"subject_deletions", "subject_deletion_states")) {
+		for (String table : List.of("subject_deletion_snapshot_evidence", "subject_reinstallations",
+				"subject_deletion_assets", "subject_deletion_entities", "subject_deletions",
+				"subject_deletion_states")) {
 			statement.execute("DROP TABLE " + table);
 		}
 	}

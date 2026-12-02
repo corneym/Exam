@@ -505,8 +505,9 @@ public class QuestionBankApplication extends Application {
 			// Subject-first guard is satisfied.
 			database.initialiseSchema();
 			new DataLayoutMigrationStartupGuard(config, database).requireCurrentLayout();
-			ManagedAssetPublicationRecovery.recoverPending(config);
+			var pendingSubjectCleanup = ManagedAssetPublicationRecovery.recoverPending(config);
 			startApplication(stage, config);
+			SubjectDeletionDialog.showPendingCleanup(stage, pendingSubjectCleanup);
 		} catch (DataLayoutMigrationRequiredException e) {
 			showStartupError("Data Migration Required", """
 					This data directory still uses managed files from the pre-Sprint-14 layout.

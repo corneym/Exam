@@ -25,6 +25,8 @@ import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.repository.sqlite.HistoricalSchemaFixture;
+import au.edu.eq.questionbank.ManagedAssetPublicationLock;
 import au.edu.eq.questionbank.service.backup.BackupException;
 
 class SubjectDeletionServiceTest {
@@ -242,6 +244,8 @@ class SubjectDeletionServiceTest {
 	@Test
 	void changedCleanupFileIsNeverDeletedOnRecovery() throws Exception {
 		var config = source("changed-file");
+		var database = new SqliteDatabase(config.databasePath());
+		execute(database, "INSERT INTO subjects VALUES (2, 'Physics')");
 		var service = new SubjectDeletionService(config, point -> {
 			if (point == SubjectDeletionService.FaultPoint.AFTER_DATABASE_COMMIT)
 				throw new IOException("interrupted");
@@ -249,10 +253,98 @@ class SubjectDeletionServiceTest {
 		assertTrue(service.delete(service.inspect(1)).cleanupPending());
 		Path file = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
 		Files.writeString(file, "changed since deletion plan");
-		assertThrows(IOException.class, () -> ManagedAssetPublicationRecovery.recoverPending(config));
+		var pending = ManagedAssetPublicationRecovery.recoverPending(config);
+		assertEquals(1, pending.size());
+		assertEquals("Biology", pending.getFirst().subjectName());
+		assertTrue(pending.getFirst().problem().contains(file.toString()));
+		assertTrue(Files.exists(pending.getFirst().backupPath()));
 		assertEquals("changed since deletion plan", Files.readString(file));
 		assertEquals("CLEANUP",
 				scalar(new SqliteDatabase(config.databasePath()), "SELECT state FROM subject_deletions"));
+		assertEquals("Physics", scalar(database, "SELECT subject_name FROM subjects"));
+
+		// Pending cleanup neither blocks unrelated writes nor another Subject's
+		// deletion.
+		execute(database, "INSERT INTO subjects VALUES (3, 'Chemistry')");
+		var ordinary = new SubjectDeletionService(config);
+		assertFalse(ordinary.delete(ordinary.inspect(3)).cleanupPending());
+		Path preserved = directory.resolve("preserved-changed-file.pdf");
+		Files.move(file, preserved);
+		assertTrue(ManagedAssetPublicationRecovery.recoverPending(config).isEmpty());
+		assertEquals("changed since deletion plan", Files.readString(preserved));
+		assertEquals(0,
+				Integer.parseInt(scalar(database, "SELECT COUNT(*) FROM subject_deletions WHERE state <> 'COMPLETE'")));
+		database.verifyIntegrity();
+	}
+
+	@Test
+	void legacyImportRequiresExactAcceptedArchiveAndPreservesUnknownLedgerHistory() throws Exception {
+		var origin = source("legacy-origin");
+		var target = empty("legacy-target");
+		Path original = export(origin, "legacy-original");
+		install(target, original);
+		var db = new SqliteDatabase(target.databasePath());
+		try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+			HistoricalSchemaFixture.removeVersion49Objects(statement);
+			statement.execute("UPDATE schema_version SET version = 48");
+		}
+		db.verifySchema();
+		db.initialiseSchema();
+		var service = new SubjectDeletionService(target);
+		var selected = service.inspect(Long.parseLong(scalar(db, "SELECT id FROM subjects")));
+		assertTrue(selected.requiresOriginalSnapshot());
+		assertThrows(PackageFormatException.class, () -> service.delete(selected));
+		Path newer = export(origin, "legacy-newer");
+		assertThrows(PackageFormatException.class, () -> service.delete(selected, newer));
+		assertEquals(1, count(db, "subjects"));
+		assertEquals(0, count(db, "subject_deletions"));
+		assertFalse(service.delete(selected, original).cleanupPending());
+		assertEquals(1, count(db, "subject_deletion_snapshot_evidence"));
+		assertEquals(1, Integer.parseInt(scalar(db,
+				"SELECT COUNT(*) FROM subject_import_packages WHERE originating_snapshot_created_at IS NULL")));
+		assertThrows(PackageFormatException.class, () -> new SubjectSnapshotIntakePreview(db).inspect(original));
+		install(target, newer);
+		assertEquals(1, count(db, "subjects"));
+		assertFalse(service.inspect(Long.parseLong(scalar(db, "SELECT id FROM subjects"))).requiresOriginalSnapshot());
+		assertThrows(SQLException.class, () -> execute(db, "DELETE FROM subject_deletion_snapshot_evidence"));
+		db.verifySchema();
+		db.verifyIntegrity();
+	}
+
+	@Test
+	void fileChangedAfterBackupIsNotDeletedOrPublishedAsBackedUp() throws Exception {
+		var config = source("backup-race");
+		Path file = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
+		var service = new SubjectDeletionService(config, point -> {
+			if (point == SubjectDeletionService.FaultPoint.AFTER_BACKUP)
+				Files.writeString(file, "new external bytes");
+		});
+		assertThrows(IOException.class, () -> service.delete(service.inspect(1)));
+		assertEquals("new external bytes", Files.readString(file));
+		var db = new SqliteDatabase(config.databasePath());
+		assertEquals(1, count(db, "subjects"));
+		assertEquals(0, count(db, "subject_deletions"));
+	}
+
+	@Test
+	void backupAndDeletionHoldBothDatabaseWriterAndPublicationLock() throws Exception {
+		var config = source("concurrent");
+		var database = new SqliteDatabase(config.databasePath());
+		var service = new SubjectDeletionService(config, point -> {
+			if (point == SubjectDeletionService.FaultPoint.AFTER_BACKUP) {
+				assertThrows(IOException.class, () -> {
+					try (var ignored = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
+					}
+				});
+				assertThrows(SQLException.class, () -> {
+					try (var connection = database.openConnection(); var statement = connection.createStatement()) {
+						statement.execute("PRAGMA busy_timeout = 1");
+						statement.execute("UPDATE questions SET question_text = 'concurrent replacement'");
+					}
+				});
+			}
+		});
+		assertFalse(service.delete(service.inspect(1)).cleanupPending());
 	}
 
 	@Test

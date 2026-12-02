@@ -1995,6 +1995,10 @@ public final class SqliteDatabase {
 	}
 
 	private void verifyVersion53SubjectDeletion(Connection connection) throws SQLException {
+		verifyTableSchema(connection, "subject_deletion_snapshot_evidence",
+				List.of(column("operation_id", true, 1), column("created_at", true, 0),
+						column("content_sha256", true, 0)),
+				List.of(foreignKey("operation_id", "subject_deletions", "operation_id")), List.of());
 		verifyTableSchema(connection, "subject_deletion_states", List.of(column("state", true, 1)), List.of(),
 				List.of());
 		verifyTableSchema(connection, "subject_deletions",

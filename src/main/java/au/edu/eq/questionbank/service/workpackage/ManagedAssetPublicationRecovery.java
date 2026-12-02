@@ -14,6 +14,7 @@ import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.ManagedAssetPublicationLock;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService.PendingCleanup;
 
 /**
  * Resolves Contribution publication, contributor corpus disposal,
@@ -29,19 +30,20 @@ public final class ManagedAssetPublicationRecovery {
 	 * lock.
 	 *
 	 * @param config authoritative application configuration
+	 * @return deferred Subject cleanup warnings; unrelated data remains available
 	 * @throws IOException          if recovery evidence or a managed path is unsafe
 	 * @throws SQLException         if recovery state cannot be read or committed
 	 * @throws NullPointerException if config is null
 	 */
-	public static void recoverPending(ApplicationConfig config) throws IOException, SQLException {
+	public static List<PendingCleanup> recoverPending(ApplicationConfig config) throws IOException, SQLException {
 		try (ManagedAssetPublicationLock lock = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
-			recoverPending(config, lock);
+			return recoverPending(config, lock);
 		}
 	}
 
-	static void recoverPending(ApplicationConfig config, ManagedAssetPublicationLock lock)
+	static List<PendingCleanup> recoverPending(ApplicationConfig config, ManagedAssetPublicationLock lock)
 			throws IOException, SQLException {
-		recoverPending(config, lock, true, true, null);
+		return recoverPending(config, lock, true, true, null);
 	}
 
 	static void recoverPendingForDisposal(ApplicationConfig config, ManagedAssetPublicationLock lock)
@@ -54,11 +56,11 @@ public final class ManagedAssetPublicationRecovery {
 		recoverPending(config, lock, false, true, Objects.requireNonNull(assignmentId, "assignmentId"));
 	}
 
-	private static void recoverPending(ApplicationConfig config, ManagedAssetPublicationLock lock,
+	private static List<PendingCleanup> recoverPending(ApplicationConfig config, ManagedAssetPublicationLock lock,
 			boolean recoverPlannedDisposals, boolean requireNoPlannedDisposal, UUID allowedPlannedAssignmentId)
 			throws IOException, SQLException {
 		lock.requireHeld(config.dataRoot());
-		SubjectDeletionAssets.recover(config, lock, _ -> {
+		var pending = SubjectDeletionAssets.recover(config, lock, _ -> {
 		});
 		new ContributionPublicationJournal(new SqliteDatabase(config.databasePath()),
 				new ManagedDataLayout(config.dataRoot())).recoverPending(lock);
@@ -84,6 +86,7 @@ public final class ManagedAssetPublicationRecovery {
 		if (requireNoPlannedDisposal) {
 			disposalRecovery.requireNoPlanned(lock, allowedPlannedAssignmentId);
 		}
+		return pending;
 	}
 
 	private static void recoverEntry(ApplicationConfig config, ManagedAssetPublicationLock lock, String name,

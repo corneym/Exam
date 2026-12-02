@@ -1,6 +1,7 @@
 package au.edu.eq.questionbank.service.workpackage;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -16,12 +17,14 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.zip.ZipFile;
 
 import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.ManagedAssetPublicationLock;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.identity.SqliteSubjectGraphReader.SubjectGraph;
+import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService.PendingCleanup;
 
 /**
  * Exact-file inventory and restartable cleanup under the managed publication
@@ -32,8 +35,8 @@ final class SubjectDeletionAssets {
 	private SubjectDeletionAssets() {
 	}
 
-	static void inventory(Connection connection, ManagedDataLayout layout, SubjectGraph graph, UUID operation)
-			throws SQLException, IOException {
+	static void inventory(Connection connection, ManagedDataLayout layout, SubjectGraph graph, UUID operation,
+			Path backupPath) throws SQLException, IOException {
 		Set<Path> preserved = new HashSet<>();
 		Set<Path> candidates = new HashSet<>();
 		try (var statement = connection.createStatement();
@@ -64,18 +67,29 @@ final class SubjectDeletionAssets {
 				}
 			}
 		}
-		for (Path path : candidates) {
-			if (!preserved.contains(path)) {
-				SubjectDeletionStore.execute(connection, "INSERT INTO subject_deletion_assets VALUES (?, ?, ?)",
-						operation.toString(), layout.dataRoot().relativize(path).toString().replace('\\', '/'),
-						hash(path));
+		try (var archive = new ZipFile(backupPath.toFile())) {
+			for (Path path : candidates) {
+				if (!preserved.contains(path)) {
+					String relative = layout.dataRoot().relativize(path).toString().replace('\\', '/');
+					String digest = hash(path);
+					var entry = archive.getEntry(relative);
+					if (entry == null || entry.isDirectory())
+						throw new IOException("Deletion file is missing from the verified full backup: " + relative);
+					try (var bytes = archive.getInputStream(entry)) {
+						if (!digest.equals(hash(bytes)))
+							throw new IOException("Deletion file changed since the full backup: " + relative);
+					}
+					SubjectDeletionStore.execute(connection, "INSERT INTO subject_deletion_assets VALUES (?, ?, ?)",
+							operation.toString(), relative, digest);
+				}
 			}
 		}
 	}
 
-	static void recover(ApplicationConfig config, ManagedAssetPublicationLock lock,
+	static List<PendingCleanup> recover(ApplicationConfig config, ManagedAssetPublicationLock lock,
 			SubjectDeletionService.FaultInjector faults) throws SQLException, IOException {
 		ManagedDataLayout layout = new ManagedDataLayout(config.dataRoot());
+		List<PendingCleanup> pending = new ArrayList<>();
 		try (ManagedAssetRecoveryReferences references = new ManagedAssetRecoveryReferences(config, lock)) {
 			Connection connection = references.connection();
 			List<String> operations = new ArrayList<>();
@@ -87,31 +101,53 @@ final class SubjectDeletionAssets {
 				}
 			}
 			for (String operation : operations) {
-				try (var statement = connection.prepareStatement(
-						"SELECT relative_path, content_sha256 FROM subject_deletion_assets WHERE operation_id = ? ORDER BY relative_path")) {
-					statement.setString(1, operation);
-					try (var rows = statement.executeQuery()) {
-						while (rows.next()) {
-							Path path = layout.resolve(rows.getString(1));
-							requireOrdinaryPath(layout, path);
-							if (references.contains(path)) {
-								throw new IOException("Pending Subject cleanup file has a live reference: " + path);
-							}
-							if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-								if (!hash(path).equals(rows.getString(2))) {
-									throw new IOException("Pending Subject cleanup file changed: " + path);
-								}
-								Files.delete(path);
-								faults.reach(SubjectDeletionService.FaultPoint.AFTER_FILE_DELETE);
-							}
+				try {
+					releaseFiles(layout, references, operation, faults);
+					SubjectDeletionStore.execute(connection,
+							"UPDATE subject_deletions SET state = 'COMPLETE' WHERE operation_id = ? AND state = 'CLEANUP'",
+							operation);
+				} catch (IOException failure) {
+
+					// A changed/unavailable file does not invalidate unrelated live data.
+					// Keep the sealed inventory pending and report it; never discard it.
+					try (var query = connection.prepareStatement(
+							"SELECT subject_name, backup_path FROM subject_deletions WHERE operation_id = ?")) {
+						query.setString(1, operation);
+						try (var row = query.executeQuery()) {
+							if (!row.next())
+								throw new SQLException("Missing pending deletion operation");
+							pending.add(new PendingCleanup(UUID.fromString(operation), row.getString(1),
+									Path.of(row.getString(2)), failure.getMessage()));
 						}
 					}
 				}
-				SubjectDeletionStore.execute(connection,
-						"UPDATE subject_deletions SET state = 'COMPLETE' WHERE operation_id = ? AND state = 'CLEANUP'",
-						operation);
 			}
 			references.commit();
+		}
+		return List.copyOf(pending);
+	}
+
+	private static void releaseFiles(ManagedDataLayout layout, ManagedAssetRecoveryReferences references,
+			String operation, SubjectDeletionService.FaultInjector faults) throws SQLException, IOException {
+		try (var statement = references.connection().prepareStatement(
+				"SELECT relative_path, content_sha256 FROM subject_deletion_assets WHERE operation_id = ? ORDER BY relative_path")) {
+			statement.setString(1, operation);
+			try (var rows = statement.executeQuery()) {
+				while (rows.next()) {
+					Path path = layout.resolve(rows.getString(1));
+					requireOrdinaryPath(layout, path);
+					if (references.contains(path)) {
+						throw new IOException("Pending Subject cleanup file has a live reference: " + path);
+					}
+					if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+						if (!hash(path).equals(rows.getString(2))) {
+							throw new IOException("Pending Subject cleanup file changed: " + path);
+						}
+						Files.delete(path);
+						faults.reach(SubjectDeletionService.FaultPoint.AFTER_FILE_DELETE);
+					}
+				}
+			}
 		}
 	}
 
@@ -137,19 +173,24 @@ final class SubjectDeletionAssets {
 		if (!before.isRegularFile()) {
 			throw new IOException("Missing ordinary managed file: " + path);
 		}
-		try {
-			MessageDigest digest = MessageDigest.getInstance("SHA-256");
-			try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-				byte[] buffer = new byte[8192];
-				for (int count; (count = input.read(buffer)) != -1;) {
-					digest.update(buffer, 0, count);
-				}
-			}
+		try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+			String digest = hash(input);
 			var after = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 			if (!after.isRegularFile() || before.size() != after.size()
 					|| !before.lastModifiedTime().equals(after.lastModifiedTime())
 					|| !Objects.equals(before.fileKey(), after.fileKey())) {
 				throw new IOException("Managed file changed during Subject deletion verification: " + path);
+			}
+			return digest;
+		}
+	}
+
+	private static String hash(InputStream input) throws IOException {
+		try {
+			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			byte[] buffer = new byte[8192];
+			for (int count; (count = input.read(buffer)) != -1;) {
+				digest.update(buffer, 0, count);
 			}
 			return HexFormat.of().formatHex(digest.digest());
 		} catch (NoSuchAlgorithmException failure) {

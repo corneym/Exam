@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.ui;
 
+import java.nio.file.Path;
+import java.util.List;
 import java.util.function.Consumer;
 
 import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService;
@@ -9,6 +11,7 @@ import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ProgressIndicator;
 import javafx.stage.Window;
+import javafx.stage.FileChooser;
 
 /** Confirmation and non-cancellable execution of a whole-Subject deletion. */
 final class SubjectDeletionDialog {
@@ -18,6 +21,29 @@ final class SubjectDeletionDialog {
 
 	static void show(Window owner, SubjectDeletionService service, SubjectDeletionService.Selection selection,
 			Consumer<SubjectDeletionService.Result> completed, Runnable finished) {
+		Path originalSnapshot = null;
+		if (selection.requiresOriginalSnapshot()) {
+			Alert legacy = new Alert(Alert.AlertType.INFORMATION,
+					"This imported Subject predates recorded snapshot freshness evidence. Before deletion, select the exact last accepted .examwork archive. Its checksum must match the stored import history. If that archive is unavailable, deletion is blocked so the Subject cannot lose its safe reinstallation path.",
+					ButtonType.OK, ButtonType.CANCEL);
+			legacy.initOwner(owner);
+			legacy.setTitle("Original Snapshot Required");
+			legacy.getDialogPane().setId("subject-deletion-original-required");
+			legacy.setHeaderText(selection.name());
+			if (legacy.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) {
+				finished.run();
+				return;
+			}
+			FileChooser chooser = new FileChooser();
+			chooser.setTitle("Select the exact last accepted Subject snapshot");
+			chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Subject snapshots", "*.examwork"));
+			var file = chooser.showOpenDialog(owner);
+			if (file == null) {
+				finished.run();
+				return;
+			}
+			originalSnapshot = file.toPath();
+		}
 		ButtonType delete = new ButtonType("Delete Subject", ButtonBar.ButtonData.OK_DONE);
 		Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION, "", delete, ButtonType.CANCEL);
 		confirmation.initOwner(owner);
@@ -33,7 +59,9 @@ final class SubjectDeletionDialog {
 			finished.run();
 			return;
 		}
-		Task<SubjectDeletionService.Result> task = new ApplicationBackgroundTask<>(() -> service.delete(selection));
+		Path acceptedArchive = originalSnapshot;
+		Task<SubjectDeletionService.Result> task = new ApplicationBackgroundTask<>(
+				() -> service.delete(selection, acceptedArchive));
 		Alert progress = new Alert(Alert.AlertType.INFORMATION,
 				"Creating and verifying a full backup, then removing Subject data.", ButtonType.CANCEL);
 		progress.initOwner(owner);
@@ -55,7 +83,7 @@ final class SubjectDeletionDialog {
 				success.getDialogPane().setId("subject-deleted");
 				success.setHeaderText(selection.name() + " was deleted.");
 				success.setContentText("Full backup:\n" + result.backupPath() + (result.cleanupPending()
-						? "\n\nFile cleanup is pending. Restart the application to retry cleanup before importing a replacement snapshot."
+						? "\n\nFile cleanup is pending. Restart to retry and see recovery details. Unrelated Subjects remain usable; reinstallation waits for cleanup. Changed files are preserved."
 						: ""));
 				success.show();
 			} catch (RuntimeException failure) {
@@ -79,6 +107,25 @@ final class SubjectDeletionDialog {
 			finished.run();
 			showFailure(owner, "Subject deletion could not start.", failure);
 		}
+	}
+
+	static void showPendingCleanup(Window owner, List<SubjectDeletionService.PendingCleanup> pending) {
+		if (pending.isEmpty())
+			return;
+		StringBuilder details = new StringBuilder(
+				"Unrelated Subjects remain usable. Reinstallation of an affected Subject waits for cleanup.\n\n");
+		for (var item : pending) {
+			details.append(item.subjectName()).append("\nOperation: ").append(item.operationId()).append("\nBackup: ")
+					.append(item.backupPath()).append("\n").append(item.problem()).append("\n\n");
+		}
+		details.append(
+				"Keep changed files safe. For an unreferenced changed file, move it outside the application data root or restore its original bytes from the backup, then restart to retry. Do not move files used by another Subject; investigate live-reference conflicts first. Full backup restore replaces the whole installation.");
+		Alert warning = new Alert(Alert.AlertType.WARNING, details.toString(), ButtonType.OK);
+		warning.initOwner(owner);
+		warning.setTitle("Subject Cleanup Pending");
+		warning.getDialogPane().setId("subject-cleanup-pending");
+		warning.setHeaderText("Some deleted Subject files were preserved for recovery.");
+		warning.show();
 	}
 
 	private static void showFailure(Window owner, String heading, Throwable failure) {

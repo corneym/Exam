@@ -15,6 +15,7 @@ import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityReposito
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
+import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
 import au.edu.eq.questionbank.service.backup.BackupException;
 
 /**
@@ -71,6 +72,26 @@ public final class SubjectDeletionService {
 	 * @throws BackupException if the full backup cannot be created and verified
 	 */
 	public Result delete(Selection selection) throws SQLException, IOException, BackupException {
+		return delete(selection, null);
+	}
+
+	/**
+	 * Deletes a confirmed Subject, recovering missing legacy freshness evidence
+	 * only from the exact last accepted archive. The archive is revalidated against
+	 * immutable package history before any deletion; that history is never
+	 * rewritten.
+	 *
+	 * @param selection        confirmed Subject identity and authority
+	 * @param originalSnapshot last accepted archive for a legacy import, otherwise
+	 *                         null
+	 * @return committed deletion and cleanup outcome
+	 * @throws SQLException    if authority, assignments or database integrity
+	 *                         prevent deletion
+	 * @throws IOException     if archive evidence or managed assets cannot be
+	 *                         verified
+	 * @throws BackupException if the required full backup fails
+	 */
+	public Result delete(Selection selection, Path originalSnapshot) throws SQLException, IOException, BackupException {
 		Objects.requireNonNull(selection, "selection");
 		UUID operation = UUID.randomUUID();
 		Path backupPath;
@@ -90,14 +111,17 @@ public final class SubjectDeletionService {
 								"Subject identity or authority changed; confirm the current Subject again.");
 					}
 					var graph = SubjectDeletionStore.inventory(connection, selection.localId());
+					var authority = new SqliteImportedSubjectAuthorityRepository(database)
+							.find(connection, selection.localId()).orElse(null);
+					var evidence = authority == null ? null
+							: SubjectReinstallation.acceptedEvidence(connection, database, authority, selection.name(),
+									originalSnapshot);
 					var gate = new SubjectImportBackupGate(config);
 					var backup = gate.createVerifiedFullBackup(operation,
 							config.dataRoot().resolve("backups/pre-subject-deletion").resolve(operation.toString()));
 					backupPath = backup.backupPath();
 					faults.reach(FaultPoint.AFTER_BACKUP);
 					gate.requireIntact(operation, backup);
-					var authority = new SqliteImportedSubjectAuthorityRepository(database)
-							.find(connection, selection.localId()).orElse(null);
 					SubjectDeletionStore.execute(connection, """
 							INSERT INTO subject_deletions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DELETING')
 							""", operation.toString(), selection.localId(), selection.portableId().toString(),
@@ -105,9 +129,14 @@ public final class SubjectDeletionService {
 							authority == null ? null : authority.originSubjectPortableId().toString(),
 							authority == null ? null : authority.latestPackageId().toString(), backupPath.toString(),
 							backup.archiveSha256(), Instant.now().toString());
+					if (evidence != null) {
+						SubjectDeletionStore.execute(connection,
+								"INSERT INTO subject_deletion_snapshot_evidence VALUES (?, ?, ?)", operation.toString(),
+								evidence.createdAt().toString(), evidence.contentSha256());
+					}
 					SubjectDeletionStore.recordInventory(connection, operation, graph);
 					SubjectDeletionAssets.inventory(connection, new ManagedDataLayout(config.dataRoot()), graph,
-							operation);
+							operation, backupPath);
 					try (var statement = connection.createStatement()) {
 						statement.execute("PRAGMA defer_foreign_keys = ON");
 					}
@@ -132,8 +161,9 @@ public final class SubjectDeletionService {
 			}
 			try {
 				faults.reach(FaultPoint.AFTER_DATABASE_COMMIT);
-				SubjectDeletionAssets.recover(config, lock, faults);
-				return new Result(operation, backupPath, false);
+				var pending = SubjectDeletionAssets.recover(config, lock, faults);
+				return new Result(operation, backupPath,
+						pending.stream().anyMatch(item -> item.operationId().equals(operation)));
 			} catch (IOException | SQLException failure) {
 				return new Result(operation, backupPath, true);
 			}
@@ -159,7 +189,9 @@ public final class SubjectDeletionService {
 				var authority = new SqliteImportedSubjectAuthorityRepository(database).find(connection, subjectId)
 						.orElse(null);
 				return new Selection(subjectId, identity.portableId(), row.getString(1),
-						authority == null ? null : authority.originInstallationId());
+						authority == null ? null : authority.originInstallationId(),
+						authority != null && new SqliteSubjectImportLedger(database)
+								.findOriginatingSnapshotEvidence(connection, authority.latestPackageId()).isEmpty());
 			}
 		}
 	}
@@ -167,12 +199,27 @@ public final class SubjectDeletionService {
 	/**
 	 * Exact confirmation target; a null origin denotes local authority.
 	 *
-	 * @param localId              local Subject identifier
-	 * @param portableId           canonical Subject identity
-	 * @param name                 stored Subject name
-	 * @param originInstallationId external authority, or null for local authority
+	 * @param localId                  local Subject identifier
+	 * @param portableId               canonical Subject identity
+	 * @param name                     stored Subject name
+	 * @param originInstallationId     external authority, or null for local
+	 *                                 authority
+	 * @param requiresOriginalSnapshot whether legacy evidence requires the exact
+	 *                                 last accepted archive
 	 */
-	public record Selection(long localId, UUID portableId, String name, UUID originInstallationId) {
+	public record Selection(long localId, UUID portableId, String name, UUID originInstallationId,
+			boolean requiresOriginalSnapshot) {
+	}
+
+	/**
+	 * A deferred cleanup that does not prevent use of unrelated application data.
+	 *
+	 * @param operationId durable deletion operation
+	 * @param subjectName deleted Subject
+	 * @param backupPath  verified pre-deletion backup
+	 * @param problem     reason exact-file cleanup could not finish
+	 */
+	public record PendingCleanup(UUID operationId, String subjectName, Path backupPath, String problem) {
 	}
 
 	/**

@@ -41,6 +41,30 @@ CREATE TABLE subject_reinstallations (
     operation_id TEXT NOT NULL PRIMARY KEY REFERENCES subject_deletions(operation_id),
     package_id TEXT NOT NULL UNIQUE REFERENCES subject_import_packages(package_id)
 );
+-- Separate evidence preserves legacy package history without rewriting it.
+CREATE TABLE subject_deletion_snapshot_evidence (
+    operation_id TEXT NOT NULL PRIMARY KEY REFERENCES subject_deletions(operation_id),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*')
+);
+
+CREATE TRIGGER trg_subject_deletion_snapshot_insert
+BEFORE INSERT ON subject_deletion_snapshot_evidence
+WHEN NOT EXISTS (
+ SELECT 1 FROM subject_deletions d JOIN subject_import_packages p ON p.package_id = d.latest_package_id
+ WHERE d.operation_id = NEW.operation_id AND d.state = 'DELETING'
+ AND p.outcome = 'APPLIED' AND p.origin_installation_id = d.origin_installation_id
+ AND p.subject_portable_id = d.origin_subject_id
+ AND (p.originating_snapshot_created_at IS NULL
+      OR (p.originating_snapshot_created_at = NEW.created_at AND p.originating_snapshot_content_sha256 = NEW.content_sha256))
+)
+BEGIN SELECT RAISE(ABORT, 'Invalid accepted snapshot evidence'); END;
+CREATE TRIGGER trg_subject_deletion_snapshot_update
+BEFORE UPDATE ON subject_deletion_snapshot_evidence
+BEGIN SELECT RAISE(ABORT, 'Accepted snapshot evidence is immutable'); END;
+CREATE TRIGGER trg_subject_deletion_snapshot_delete
+BEFORE DELETE ON subject_deletion_snapshot_evidence
+BEGIN SELECT RAISE(ABORT, 'Accepted snapshot evidence is immutable'); END;
 
 CREATE TRIGGER trg_subject_deletion_operation_insert
 BEFORE INSERT ON subject_deletions
@@ -69,6 +93,9 @@ WHEN NEW.operation_id IS NOT OLD.operation_id
  OR NEW.deleted_at IS NOT OLD.deleted_at
  OR NOT ((OLD.state = 'DELETING' AND NEW.state = 'CLEANUP')
       OR (OLD.state = 'CLEANUP' AND NEW.state = 'COMPLETE'))
+ OR (NEW.state = 'CLEANUP' AND OLD.origin_installation_id IS NOT NULL AND NOT EXISTS (
+     SELECT 1 FROM subject_deletion_snapshot_evidence WHERE operation_id = OLD.operation_id
+ ))
  OR (NEW.state = 'CLEANUP' AND EXISTS (
      SELECT 1 FROM subject_deletion_entities e JOIN portable_entity_identities i
        ON i.entity_type = e.entity_type AND i.portable_id = e.portable_id
