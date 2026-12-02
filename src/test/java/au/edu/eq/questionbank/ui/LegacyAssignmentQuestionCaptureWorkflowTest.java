@@ -19,10 +19,14 @@ import org.testfx.util.WaitForAsyncUtils;
 
 import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.QuestionResponseType;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
+import au.edu.eq.questionbank.service.audit.QuestionCorpusWorkItem;
+import au.edu.eq.questionbank.service.workpackage.AssignedQuestionCompletion;
 import au.edu.eq.questionbank.service.workpackage.LegacyAssignmentCaptureFixture;
+import au.edu.eq.questionbank.ui.audit.CorpusDashboardPane;
 import au.edu.eq.questionbank.ui.capture.QuestionCapturePane;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.application.Platform;
@@ -31,6 +35,7 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
+import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.stage.Stage;
 import javafx.stage.Window;
@@ -162,6 +167,55 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 		}
 	}
 
+	@Test
+	void unknownIssuedResponseTypeCanEnterCaptureFromSelectedQuestionAction(FxRobot robot) throws Exception {
+		var worker = fixture.contributorDatabase();
+		Question original = question(worker, "6a");
+		assertEquals(QuestionResponseType.UNKNOWN, original.getResponseType());
+		var snapshots = new SqlitePortableContentRepository(worker);
+		var before = snapshots.snapshot(EntityType.QUESTION, original.getId()).record();
+		selectDashboardBooklet(robot);
+		robot.interact(() -> {
+			TableView<?> work = dashboardControl("questionTable", TableView.class);
+			work.getSelectionModel().clearSelection();
+			int selectedIndex = -1;
+			for (int index = 0; index < work.getItems().size(); index++) {
+				if (work.getItems().get(index) instanceof QuestionCorpusWorkItem item
+						&& item.question().getId() == original.getId()) {
+					selectedIndex = index;
+					break;
+				}
+			}
+			assertTrue(selectedIndex >= 0);
+			work.getSelectionModel().select(selectedIndex);
+		});
+		Button complete = dashboardControl("completeSelectedQuestionButton", Button.class);
+		robot.interact(() -> {
+			assertFalse(complete.isDisabled());
+			complete.fire();
+		});
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(
+				() -> selected() != null && selected().getId() == original.getId() && !pane().isSaveInProgress())
+				.get());
+		robot.interact(this::assertIssuedMetadataControlsLocked);
+		robot.interact(() -> pane().acceptSelection(
+				new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM, 1, .1, .4, .7, .2)));
+		fire(robot, "#add-question-region");
+		robot.interact(() -> assertFalse(stage.getScene().lookup("#save-question").isDisabled()));
+		fire(robot, "#save-question");
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> question(worker, "6a").getRegions().size() == 1);
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
+				() -> WaitForAsyncUtils.asyncFx(() -> !pane().isSaveInProgress()).get());
+		Question saved = question(worker, "6a");
+		assertEquals(original.getId(), saved.getId());
+		assertEquals(QuestionResponseType.UNKNOWN, saved.getResponseType());
+		var after = snapshots.snapshot(EntityType.QUESTION, saved.getId()).record();
+		assertTrue(AssignedQuestionCompletion.permits(before, after));
+		assertFalse(saved.hasSharedContext());
+		assertEquals(3, new SqliteQuestionRepository(worker).findAll().size());
+		worker.verifyIntegrity();
+	}
+
 	private void assertIssuedMetadataControlsLocked() {
 		var scene = stage.getScene();
 		assertTrue(scene.lookup("#question-code").isDisabled());
@@ -190,6 +244,19 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 				.get());
 	}
 
+	private <T> T dashboardControl(String name, Class<T> type) {
+		try {
+			var dashboardField = QuestionBankApplication.class.getDeclaredField("corpusDashboardPane");
+			dashboardField.setAccessible(true);
+			Object dashboard = dashboardField.get(application);
+			var controlField = CorpusDashboardPane.class.getDeclaredField(name);
+			controlField.setAccessible(true);
+			return type.cast(controlField.get(dashboard));
+		} catch (ReflectiveOperationException failure) {
+			throw new AssertionError(failure);
+		}
+	}
+
 	private DialogPane failureDialog() {
 		for (Window window : Window.getWindows()) {
 			if (window.getScene() != null && window.getScene().getRoot() instanceof DialogPane dialog
@@ -205,25 +272,23 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 	}
 
 	private void openAndStage(FxRobot robot) throws Exception {
-		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils
-				.asyncFx(() -> stage.getScene().lookup("#corpus-dashboard-exams") != null).get());
+		selectDashboardBooklet(robot);
 		Question imported = question(fixture.contributorDatabase(), "6");
-		var route = QuestionBankApplication.class.getDeclaredMethod("showCorpusDashboardQuestionCorrection",
-				Question.class, boolean.class);
-		route.setAccessible(true);
+		Button capture = dashboardControl("captureQuestionsButton", Button.class);
+
+		// Exercise the actual Dashboard action rather than invoking
+		// the application capture route reflectively.
 		robot.interact(() -> {
-			try {
-				route.invoke(application, imported, true);
-			} catch (ReflectiveOperationException failure) {
-				throw new AssertionError(failure);
-			}
+			assertFalse(capture.isDisabled());
+			capture.fire();
 		});
 		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils
 				.asyncFx(() -> selected() != null && selected().getId() == imported.getId()).get());
 		for (double y : new double[] { .1, .5 }) {
 
-			// Selection geometry is supplied through the production selection boundary;
-			// this regression exercises acceptance and persistence, not mouse hit testing.
+			// Supply the selection geometry through the production
+			// selection boundary, since pointer hit-testing is not
+			// the behaviour under test.
 			robot.interact(() -> pane().acceptSelection(
 					new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM, 1, .1, y, .7, .2)));
 			fire(robot, "#add-question-region");
@@ -239,6 +304,24 @@ class LegacyAssignmentQuestionCaptureWorkflowTest {
 		} catch (ReflectiveOperationException failure) {
 			throw new AssertionError(failure);
 		}
+	}
+
+	private void selectDashboardBooklet(FxRobot robot) throws Exception {
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			if (!(stage.getScene().getRoot() instanceof ApplicationBusyOverlay overlay) || overlay.isBusy()) {
+				return false;
+			}
+			var node = stage.getScene().lookup("#corpus-dashboard-exams");
+			return node instanceof TableView<?> table && !table.getItems().isEmpty();
+		}).get());
+		robot.interact(() -> {
+			TableView<?> exams = dashboardControl("examTable", TableView.class);
+			TableView<?> booklets = dashboardControl("bookletTable", TableView.class);
+			assertEquals(1, exams.getItems().size());
+			exams.getSelectionModel().selectFirst();
+			assertEquals(1, booklets.getItems().size());
+			booklets.getSelectionModel().selectFirst();
+		});
 	}
 
 	private Question selected() {

@@ -79,7 +79,7 @@ public final class ContributionSnapshotReader {
 		// The graph and all entity snapshots come from the same
 		// immutable database copy as the assignment metadata.
 		SqliteSubjectGraphReader.SubjectGraph graph;
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.graph")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.removal.graph")) {
 			graph = new SqliteExamAssignmentGraphReader(stableSnapshotPath).read(session.subjectLocalId(),
 					session.examLocalId());
 		}
@@ -88,7 +88,7 @@ public final class ContributionSnapshotReader {
 			current = new SqliteSubjectPortableRecordReader(stableSnapshotPath).read(graph);
 			diagnostic.resultCount(current.size());
 		}
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.projection");
+		try (var _ = DashboardPerformanceScope.start("dashboard.removal.projection");
 				var connection = snapshotDatabase.openConnection()) {
 			current = new AssignmentIdentityProjection(connection, session.masterInstallationId(), baseline)
 					.issuedRecords(current);
@@ -101,7 +101,7 @@ public final class ContributionSnapshotReader {
 		requireIdentity(current, "SUBJECT", session.subjectPortableId());
 		requireIdentity(current, "EXAM", session.examPortableId());
 		ContributionDeltaPlanner.Plan delta;
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.plan")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.removal.plan")) {
 			delta = new ContributionDeltaPlanner().plan(baseline, current);
 		}
 		return new Snapshot(session, baseline, current, delta);

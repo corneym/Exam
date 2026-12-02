@@ -1,6 +1,5 @@
 package au.edu.eq.questionbank.service.workpackage;
 
-import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -10,6 +9,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -59,7 +60,7 @@ public final class ContributorBaselineIdentityResolver {
 		}
 		var session = contributorAssignments.find(assignmentId)
 				.orElseThrow(() -> new SQLException("Assignment session is missing"));
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.baseline.projection");
+		try (var _ = DashboardPerformanceScope.start("dashboard.baseline.projection");
 				var connection = database.openConnection()) {
 			records = new AssignmentIdentityProjection(connection, session.masterInstallationId(), records)
 					.canonicalRecords(records);

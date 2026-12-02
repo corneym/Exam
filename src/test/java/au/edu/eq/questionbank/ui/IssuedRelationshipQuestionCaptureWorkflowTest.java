@@ -17,15 +17,18 @@ import au.edu.eq.questionbank.ApplicationConfig;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
+import au.edu.eq.questionbank.service.audit.QuestionCorpusWorkItem;
 import au.edu.eq.questionbank.service.workpackage.AssignedQuestionCompletion;
 import au.edu.eq.questionbank.service.workpackage.LegacyAssignmentCaptureFixture;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
+import au.edu.eq.questionbank.ui.audit.CorpusDashboardPane;
 import au.edu.eq.questionbank.ui.capture.QuestionCapturePane;
 import au.edu.eq.questionbank.ui.pdf.PdfWorkspacePane;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.TableView;
 import javafx.stage.Stage;
 
 @Tag("ui")
@@ -172,18 +175,61 @@ class IssuedRelationshipQuestionCaptureWorkflowTest {
 		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> question(code).getRegions().size() == 1);
 	}
 
+	private <T> T dashboardControl(String name, Class<T> type) {
+		try {
+			var dashboardField = QuestionBankApplication.class.getDeclaredField("corpusDashboardPane");
+			dashboardField.setAccessible(true);
+			Object dashboard = dashboardField.get(application);
+			var controlField = CorpusDashboardPane.class.getDeclaredField(name);
+			controlField.setAccessible(true);
+			return type.cast(controlField.get(dashboard));
+		} catch (ReflectiveOperationException failure) {
+			throw new AssertionError(failure);
+		}
+	}
+
 	private void openQuestion(FxRobot robot, Question question) throws Exception {
-		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils
-				.asyncFx(() -> stage.getScene().lookup("#corpus-dashboard-exams") != null).get());
-		var route = QuestionBankApplication.class.getDeclaredMethod("showCorpusDashboardQuestionCorrection",
-				Question.class, boolean.class);
-		route.setAccessible(true);
-		robot.interact(() -> {
-			try {
-				route.invoke(application, question, true);
-			} catch (ReflectiveOperationException failure) {
-				throw new AssertionError(failure);
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			if (!(stage.getScene().getRoot() instanceof ApplicationBusyOverlay overlay) || overlay.isBusy()) {
+				return false;
 			}
+			var node = stage.getScene().lookup("#corpus-dashboard-exams");
+			return node instanceof TableView<?> table && !table.getItems().isEmpty();
+		}).get());
+		robot.interact(() -> {
+			TableView<?> exams = dashboardControl("examTable", TableView.class);
+			TableView<?> booklets = dashboardControl("bookletTable", TableView.class);
+			exams.getSelectionModel().selectFirst();
+			booklets.getSelectionModel().selectFirst();
+			TableView<?> work = dashboardControl("questionTable", TableView.class);
+			Button complete = dashboardControl("completeSelectedQuestionButton", Button.class);
+
+			// First verify that an issued Question explicitly requiring
+			// missing Shared Context cannot enter correction.
+			int blockedIndex = -1;
+			int targetIndex = -1;
+			for (int index = 0; index < work.getItems().size(); index++) {
+				if (work.getItems().get(index) instanceof QuestionCorpusWorkItem item) {
+					if (item.question().getQuestionCode().equals("6d")) {
+						blockedIndex = index;
+					}
+					if (item.question().getId() == question.getId()) {
+						targetIndex = index;
+					}
+				}
+			}
+			Assertions.assertTrue(blockedIndex >= 0);
+			Assertions.assertTrue(targetIndex >= 0);
+			work.getSelectionModel().clearAndSelect(blockedIndex);
+			Assertions.assertTrue(complete.isDisabled());
+			complete.fire();
+			Assertions.assertNotNull(stage.getScene().lookup("#corpus-dashboard-exams"));
+
+			// An eligible issued Question in the same booklet must
+			// remain available for initial body capture.
+			work.getSelectionModel().clearAndSelect(targetIndex);
+			Assertions.assertFalse(complete.isDisabled());
+			complete.fire();
 		});
 		awaitSelected(question.getQuestionCode());
 	}

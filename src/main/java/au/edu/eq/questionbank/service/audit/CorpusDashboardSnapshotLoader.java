@@ -1,6 +1,5 @@
 package au.edu.eq.questionbank.service.audit;
 
-import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.HashMap;
@@ -9,6 +8,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.diagnostics.PerformanceOperation;
 import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.Question;
@@ -29,10 +30,10 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRe
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverage;
 import au.edu.eq.questionbank.service.curriculum.CurriculumMappingCoverageService;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentRemovalService;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
-import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
 import au.edu.eq.questionbank.service.workpackage.ContributorBaselineIdentityResolver;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
+import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
 
 /**
  * Synchronously prepares Dashboard persistence and authority presentation data.
@@ -120,12 +121,12 @@ public final class CorpusDashboardSnapshotLoader {
 			}
 		}
 		Set<Long> reviewedBookletIds;
-		try (var operation = performanceRecorder.start("dashboard.reviews", parentOperationId)) {
+		try (var _ = performanceRecorder.start("dashboard.reviews", parentOperationId)) {
 			reviewedBookletIds = bookletApplicabilityReviewRepository
 					.findReviewedBookletIdsForSubject(dashboardSubject.getId());
 		}
 		Map<Long, String> assignedExams = new HashMap<>();
-		try (var operation = performanceRecorder.start("dashboard.locks", parentOperationId)) {
+		try (var _ = performanceRecorder.start("dashboard.locks", parentOperationId)) {
 			for (var entry : new SqliteCoordinatorExamLockRepository(database).findForSubject(dashboardSubject.getId())
 					.entrySet()) {
 				assignedExams.put(entry.getKey(), entry.getValue().contributorName());
@@ -134,7 +135,7 @@ public final class CorpusDashboardSnapshotLoader {
 		boolean importedSubject;
 		boolean installedContributorSubject;
 		ContributorCorpusScope scope;
-		try (var operation = performanceRecorder.start("dashboard.authority.load", parentOperationId)) {
+		try (var _ = performanceRecorder.start("dashboard.authority.load", parentOperationId)) {
 			importedSubject = new SqliteImportedSubjectAuthorityRepository(database)
 					.isImported(dashboardSubject.getId());
 			var sessions = new SqliteContributorAssignmentSessionRepository(database);
@@ -152,11 +153,11 @@ public final class CorpusDashboardSnapshotLoader {
 		if (assignmentId != null) {
 			try {
 				try (var operation = performanceRecorder.start("dashboard.baseline.questions", parentOperationId);
-						var scopeDiagnostics = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
+						var _ = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
 					baselineQuestionIds = baselineIdentities.resolve(assignmentId, EntityType.QUESTION);
 				}
 				try (var operation = performanceRecorder.start("dashboard.baseline.answers", parentOperationId);
-						var scopeDiagnostics = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
+						var _ = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
 					baselineAnswerIds = baselineIdentities.resolve(assignmentId, EntityType.ANSWER);
 				}
 			} catch (IOException failure) {
@@ -166,7 +167,7 @@ public final class CorpusDashboardSnapshotLoader {
 			// This potentially expensive eligibility check belongs on the
 			// background worker, never inside a JavaFX selection listener.
 			try (var operation = performanceRecorder.start("dashboard.removal.eligibility", parentOperationId);
-					var scopeDiagnostics = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
+					var _ = DashboardPerformanceScope.open(performanceRecorder, operation.id())) {
 				if (new ContributorAssignmentRemovalService(database).canRemoveUnchanged(assignmentId)) {
 					removableAssignmentId = assignmentId;
 				}
