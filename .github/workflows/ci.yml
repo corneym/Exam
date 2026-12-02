@@ -12,14 +12,9 @@ on:
   workflow_dispatch:
 
   push:
+    # Development branches are gated by PR CI; dispatch explicitly before a PR.
     branches:
       - main
-      - 'feature/**'
-      - 'issue/**'
-      - 'refactor/**'
-      - 'chore/**'
-      - 'revision/**'
-      - 'codex/**'
 
   pull_request:
     branches:
@@ -30,8 +25,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep manual runs independent of required PR/push runs. Pinned release calls
+  # belong to their caller run and must never cancel another release's checks.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.source_ref && github.run_id || '' }}
+  cancel-in-progress: ${{ !inputs.source_ref }}
 
 jobs:
 
@@ -42,6 +39,7 @@ jobs:
 
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         include:
           - name: repository-assessment
@@ -88,7 +86,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+
+      # UI test and non-UI clean/verify resolve different lifecycle plugins.
+      # Share within each matrix, not with UI, CodeQL or release static checks.
+      - name: Cache Maven workload
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
 
       - name: Run non-UI test batch
         run: bash ./mvnw --batch-mode "-Dtest.suite=**/${{ matrix.suite }}" clean verify
@@ -128,6 +135,7 @@ jobs:
 
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         include:
           - name: fast-search
@@ -172,7 +180,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+
+      - name: Cache Maven workload
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
 
       - name: Install virtual display
         run: sudo apt-get update && sudo apt-get install -y xvfb
