@@ -3,14 +3,14 @@ package au.edu.eq.questionbank.service.audit;
 /**
  * Reports MCQ explanation-region coverage for one booklet.
  * <p>
- * Explanation coverage is not ordinary A-D Answer completeness. It becomes
- * required Exam-completion work only when the booklet's assigned AnswerFile
+ * Explanation coverage is independent of ordinary A-D Answer completeness. It
+ * becomes required Exam-completion work when the booklet's assigned AnswerFile
  * explicitly declares that explanation material exists.
  *
  * @param explanationCapable       whether the booklet's assigned AnswerFile
  *                                 declares that it contains explanations
- * @param eligibleQuestionCount    answered MCQs eligible for explanation
- *                                 capture
+ * @param eligibleQuestionCount    all MCQs requiring explanations, regardless
+ *                                 of ordinary Answer completeness
  * @param capturedExplanationCount eligible MCQs with one or more explanation
  *                                 regions already captured
  */
@@ -31,9 +31,6 @@ public record McqExplanationCoverage(boolean explanationCapable, int eligibleQue
 			throw new IllegalArgumentException("capturedExplanationCount cannot exceed eligibleQuestionCount");
 		}
 		if (!explanationCapable && (eligibleQuestionCount != 0 || capturedExplanationCount != 0)) {
-
-			// A booklet without an explanation-capable AnswerFile cannot participate in
-			// the retrofit explanation workflow.
 			throw new IllegalArgumentException("Non-explanation-capable booklets cannot report explanation candidates");
 		}
 	}
@@ -41,13 +38,9 @@ public record McqExplanationCoverage(boolean explanationCapable, int eligibleQue
 	/**
 	 * Returns eligible MCQs that do not yet have captured explanation regions.
 	 *
-	 * @return outstanding optional explanation count
+	 * @return outstanding required explanation count
 	 */
 	public int missingExplanationCount() {
-
-		// The count remains independent of ordinary Answer completeness, but every
-		// missing item becomes required lifecycle work for an explanation-capable
-		// booklet.
 		return eligibleQuestionCount - capturedExplanationCount;
 	}
 }

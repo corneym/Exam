@@ -86,9 +86,6 @@ public final class BookletCorpusAudit {
 	private static McqExplanationCoverage assessMcqExplanationCoverage(List<Question> questions,
 			AnswerFile assignedAnswerFile) {
 		if (assignedAnswerFile == null || !assignedAnswerFile.hasAnswerExplanations()) {
-
-			// The retrofit workflow is unavailable unless the booklet's authoritative
-			// AnswerFile explicitly declares explanation material.
 			return new McqExplanationCoverage(false, 0, 0);
 		}
 		int eligibleQuestions = 0;
@@ -98,16 +95,12 @@ public final class BookletCorpusAudit {
 				continue;
 			}
 
-			// Reuse ordinary Question audit truth for the A-D Answer check. This matches
-			// the retrofit rule without importing UI-specific validation into audit code.
-			if (!QuestionCorpusAudit.assess(question).answerComplete()) {
-				continue;
-			}
+			// Every MCQ requires an explanation when its assigned
+			// AnswerFile declares explanation material.
 			eligibleQuestions++;
-			if (!question.getAnswer().getRegions().isEmpty()) {
 
-				// For an MCQ, persisted Answer regions are supplementary explanation
-				// material; the A-D answer remains authoritative ordinary completeness.
+			// Explanation coverage is independent of A-D Answer completeness.
+			if (question.hasAnswer() && !question.getAnswer().getRegions().isEmpty()) {
 				capturedExplanations++;
 			}
 		}

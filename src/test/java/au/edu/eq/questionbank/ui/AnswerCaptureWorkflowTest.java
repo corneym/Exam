@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -690,6 +691,124 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertFalse(explanations.isVisible());
 		assertFalse(explanations.isManaged());
 		assertTrue(addRegion.isVisible());
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void mixedBookletExplanationCaptureCombinesMissingAnswersAndPreservesBaseline(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2024, "External Assessment", "Mixed booklet",
+				ExamBookletQuestionFormat.MIXED);
+		SqliteDatabase database = new SqliteDatabase(databasePath);
+		SqliteExamWriter examWriter = new SqliteExamWriter(database);
+		SqliteAnswerWriter answerWriter = new SqliteAnswerWriter(database, examWriter);
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
+		ExamBooklet booklet = examMetadataPane().getBooklet();
+		CurriculumNode classification = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class)
+				.getClassification();
+		List<QuestionRegion> regions = List.of(new QuestionRegion(booklet, 1, 0.10, 0.10, 0.50, 0.20));
+		Question unanswered = repository.save(booklet, "1", "", 1, regions, classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		Question answered = repository.save(booklet, "2", "", 1, regions, classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		Question protectedMcq = repository.save(booklet, "3", "", 1, regions, classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		Question written = repository.save(booklet, "4", "", 2, regions, classification, false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		Path answerPath = pdfDataRoot.resolve("mixed-answers.pdf");
+		Files.copy(examPdf, answerPath);
+		String relativePath = pdfDataRoot.relativize(answerPath).toString().replace('\\', '/');
+		AnswerFile answerFile = answerWriter.findOrCreateAnswerFile(booklet, "Mixed Answers", relativePath);
+		answerWriter.setContainsAnswerExplanations(answerFile, true);
+		long existingAnswerId = answerWriter.insertAnswer(answered, "C", List.of()).getId();
+		long protectedAnswerId = answerWriter.insertAnswer(protectedMcq, "D", List.of()).getId();
+		AnswerCapturePane answers = answerCapturePane();
+		robot.interact(() -> {
+			answers.setContributorBaselineAnswerIds(Set.of(protectedAnswerId));
+			refreshAnswerQuestionsForTest(repository.findAll());
+		});
+		ComboBox<Question> ordinaryQuestions = unansweredQuestions(robot);
+		Question initialQuestion = ordinaryQuestions.getItems().stream()
+				.filter(question -> question.getId() == unanswered.getId()).findFirst().orElseThrow();
+		robot.interact(() -> ordinaryQuestions.getSelectionModel().select(initialQuestion));
+		Button begin = lookup(robot, "#capture-mcq-explanations", Button.class);
+		Button save = lookup(robot, "#save-answer", Button.class);
+		Button cancel = lookup(robot, "#cancel-answer-edit", Button.class);
+		Button addRegion = lookup(robot, "#add-answer-region", Button.class);
+		robot.interact(begin::fire);
+		ComboBox<Question> candidates = lookup(robot, "#mcq-explanation-question", ComboBox.class);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> candidates.getParent().isVisible() && candidates.getItems().size() == 2);
+
+		// Unanswered and answered MCQs are included.
+		// Written responses and protected baseline Answers are excluded.
+		assertEquals(List.of(unanswered.getId(), answered.getId()),
+				candidates.getItems().stream().map(Question::getId).toList());
+		robot.interact(() -> candidates.getSelectionModel().selectFirst());
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, answers::isEditingAnswer);
+		assertTrue(answers.canAbandonMcqExplanationCapture());
+		assertTrue(save.isDisabled());
+		RadioButton answerB = lookup(robot, "#answer-choice-b", RadioButton.class);
+		robot.interact(answerB::fire);
+
+		// A-D alone cannot consume required explanation work.
+		assertTrue(save.isDisabled());
+		assertFalse(answers.canAbandonMcqExplanationCapture());
+
+		// Cancel must not create an Answer or consume the candidate.
+		robot.interact(cancel::fire);
+		assertFalse(repository.findById(unanswered.getId()).orElseThrow().hasAnswer());
+		assertEquals(2, candidates.getItems().size());
+		robot.interact(() -> candidates.getSelectionModel().selectFirst());
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, answers::isEditingAnswer);
+		robot.interact(answerB::fire);
+		dragRegionOnDisplayedPage(robot);
+		robot.interact(addRegion::fire);
+		assertFalse(save.isDisabled());
+		robot.interact(save::fire);
+
+		// The new Answer and its explanation are persisted together.
+		// The session then advances to the previously answered MCQ.
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> candidates.getItems().size() == 1 && candidates.getValue() != null
+						&& candidates.getValue().getId() == answered.getId() && answers.isEditingAnswer());
+		Question savedNew = repository.findById(unanswered.getId()).orElseThrow();
+		assertEquals("B", savedNew.getAnswer().getAnswerText());
+		assertEquals(1, savedNew.getAnswer().getRegions().size());
+		assertTrue(ordinaryQuestions.getItems().stream().noneMatch(question -> question.getId() == unanswered.getId()));
+		RadioButton answerC = lookup(robot, "#answer-choice-c", RadioButton.class);
+		assertTrue(answerC.isSelected());
+		assertTrue(save.isDisabled());
+		dragRegionOnDisplayedPage(robot);
+		robot.interact(addRegion::fire);
+		robot.interact(save::fire);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> !candidates.getParent().isVisible() && !answers.isEditingAnswer());
+		Question savedExisting = repository.findById(answered.getId()).orElseThrow();
+		assertEquals(existingAnswerId, savedExisting.getAnswer().getId());
+		assertEquals("C", savedExisting.getAnswer().getAnswerText());
+		assertEquals(1, savedExisting.getAnswer().getRegions().size());
+
+		// Ordinary capture continues with the written-response Question.
+		assertNotNull(ordinaryQuestions.getValue());
+		assertEquals(written.getId(), ordinaryQuestions.getValue().getId());
+
+		// The protected Answer has not been altered.
+		Question unchanged = repository.findById(protectedMcq.getId()).orElseThrow();
+		assertEquals(protectedAnswerId, unchanged.getAnswer().getId());
+		assertEquals("D", unchanged.getAnswer().getAnswerText());
+		assertTrue(unchanged.getAnswer().getRegions().isEmpty());
+
+		// A fresh explanation session must reconstruct work from persistence,
+		// not from the previous session's candidate list.
+		robot.interact(() -> {
+			ordinaryQuestions.getSelectionModel().clearSelection();
+			ordinaryQuestions.setValue(null);
+			refreshAnswerQuestionsForTest(repository.findAll());
+		});
+		robot.interact(begin::fire);
+		Label status = lookup(robot, "#selected-answer-question", Label.class);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> status.getText().startsWith("No editable MCQs"));
+		assertFalse(candidates.getParent().isVisible());
 	}
 
 	@Test

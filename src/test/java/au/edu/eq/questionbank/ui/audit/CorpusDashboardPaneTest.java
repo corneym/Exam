@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -2634,6 +2635,58 @@ class CorpusDashboardPaneTest {
 		robot.interact(totalQuestions::fire);
 		assertEquals(2, exams.getItems().size());
 		assertTrue(exams.getItems().stream().anyMatch(status -> status.exam().getId() == fixture.activeExam.getId()));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void unansweredMcqsAppearInExplanationWorkAndRouteToCapture(FxRobot robot) {
+		ExamBooklet booklet = fixture.activePaper;
+		AnswerFile explanations = new AnswerFile(950, fixture.activeExam, "Solutions",
+				new SourceDocument(951, "Chemistry/2024/solutions.pdf"), true);
+		Question unanswered = fixture.question(952, booklet, "1", QuestionResponseType.MULTIPLE_CHOICE, true, false);
+		Question answered = fixture.question(953, booklet, "2", QuestionResponseType.MULTIPLE_CHOICE, true, false);
+		answered.setAnswer(new Answer(954, "B", List.of()));
+		Question explained = fixture.question(955, booklet, "3", QuestionResponseType.MULTIPLE_CHOICE, true, false);
+		explained.setAnswer(new Answer(956, "C", List.of(new AnswerRegion(explanations, 1, 0.10, 0.10, 0.70, 0.20))));
+		Question written = fixture.question(957, booklet, "4", QuestionResponseType.WRITTEN_RESPONSE, true, false);
+		List<Question> sourceQuestions = List.of(unanswered, answered, explained, written);
+		BookletCorpusStatus bookletStatus = BookletCorpusAudit.assess(booklet, sourceQuestions, explanations, true);
+		ExamCorpusStatus examStatus = ExamCorpusAudit.assess(fixture.activeExam, new ExamAssetExpectations(1, 1, 1, 1),
+				List.of(bookletStatus));
+		AtomicReference<Question> routed = new AtomicReference<>();
+		robot.interact(() -> {
+			pane.setMcqExplanationCaptureHandler(routed::set);
+			pane.replaceData(List.of(examStatus), sourceQuestions);
+		});
+		Button missingExplanations = robot.lookup("#corpus-dashboard-summary-missing-mcq-explanations").queryButton();
+		assertEquals("2 Missing MCQ explanations", missingExplanations.getText());
+		robot.interact(missingExplanations::fire);
+		TableView<QuestionCorpusWorkItem> questions = robot.lookup("#corpus-dashboard-question-work")
+				.queryAs(TableView.class);
+		assertEquals(2, questions.getItems().size());
+		assertEquals(Set.of(unanswered.getId(), answered.getId()),
+				questions.getItems().stream().map(item -> item.question().getId()).collect(Collectors.toSet()));
+		QuestionCorpusWorkItem unansweredItem = questions.getItems().stream()
+				.filter(item -> item.question().getId() == unanswered.getId()).findFirst().orElseThrow();
+		robot.interact(() -> questions.getSelectionModel().select(unansweredItem));
+		Button selectedAction = robot.lookup("#corpus-dashboard-complete-answer").queryButton();
+		assertEquals("Capture Explanation", selectedAction.getText());
+		assertFalse(selectedAction.isDisabled());
+		robot.interact(selectedAction::fire);
+		assertNotNull(routed.get());
+		assertEquals(unanswered.getId(), routed.get().getId());
+		routed.set(null);
+		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
+		TableView<BookletCorpusStatus> booklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
+		robot.interact(() -> {
+			exams.getSelectionModel().selectFirst();
+			booklets.getSelectionModel().selectFirst();
+		});
+		Button bookletAction = robot.lookup("#corpus-dashboard-capture-mcq-explanations").queryButton();
+		assertFalse(bookletAction.isDisabled());
+		robot.interact(bookletAction::fire);
+		assertNotNull(routed.get());
+		assertEquals(unanswered.getId(), routed.get().getId());
 	}
 
 	@Test

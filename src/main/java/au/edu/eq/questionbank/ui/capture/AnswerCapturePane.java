@@ -380,18 +380,17 @@ public final class AnswerCapturePane extends VBox {
 			return false;
 		}
 		if (editingAnswerQuestion == null) {
-
-			// An explanation session waiting at its selector owns no unsaved Answer edit.
 			return true;
 		}
-		String storedAnswer = editingAnswerQuestion.getAnswer().getAnswerText();
+
+		// An unanswered MCQ has no stored choice to restore.
+		String storedAnswer = editingAnswerQuestion.hasAnswer() ? editingAnswerQuestion.getAnswer().getAnswerText()
+				: null;
 		String currentAnswer = currentAnswerText();
 		String storedChoice = storedAnswer == null ? "" : storedAnswer.strip();
 		String currentChoice = currentAnswer == null ? "" : currentAnswer.strip();
 
-		// Opening a candidate restores its persisted A-D choice. Changing that choice
-		// is
-		// still unsaved Answer work even if no explanation rectangle has been accepted.
+		// A new or changed A-D choice constitutes unsaved Answer work.
 		return storedChoice.equalsIgnoreCase(currentChoice);
 	}
 
@@ -672,26 +671,7 @@ public final class AnswerCapturePane extends VBox {
 		if (!question.hasAnswer()) {
 			throw new IllegalArgumentException("Question does not have an answer to edit");
 		}
-		if (contributorBaselineAnswerIds.contains(question.getAnswer().getId())) {
-			return false;
-		}
-		if (!answerTransitionAllowed.getAsBoolean()) {
-			return false;
-		}
-
-		// Existing-Answer editing owns its own completion
-		// lifecycle and selector state until Save or Cancel.
-		clearAnswerCaptureCompletion();
-		clearPendingAnswerRegions();
-		editingAnswerQuestion = question;
-		answerEditCompletedHandler = editCompletedHandler;
-		unansweredQuestionField.setDisable(true);
-		setUnansweredQuestionSilently(question);
-		applyUnansweredQuestionChange(question);
-		showFirstStoredAnswerRegionPage(question);
-		saveAnswerButton.setText("Update Answer");
-		setVisibleAndManaged(cancelAnswerEditButton, true);
-		return true;
+		return beginAnswerEdit(question, editCompletedHandler);
 	}
 
 	/**
@@ -1035,6 +1015,32 @@ public final class AnswerCapturePane extends VBox {
 		refreshMcqExplanationActionState();
 	}
 
+	private boolean beginAnswerEdit(Question question, Runnable editCompletedHandler) {
+		if (answerSaveInProgress) {
+			return false;
+		}
+		if (question.hasAnswer() && contributorBaselineAnswerIds.contains(question.getAnswer().getId())) {
+			return false;
+		}
+		if (!answerTransitionAllowed.getAsBoolean()) {
+			return false;
+		}
+
+		// Existing Answers and new explanation-capture Answers share
+		// the same editor lifecycle and target ownership.
+		clearAnswerCaptureCompletion();
+		clearPendingAnswerRegions();
+		editingAnswerQuestion = question;
+		answerEditCompletedHandler = editCompletedHandler;
+		unansweredQuestionField.setDisable(true);
+		setUnansweredQuestionSilently(question);
+		applyUnansweredQuestionChange(question);
+		showFirstStoredAnswerRegionPage(question);
+		saveAnswerButton.setText(question.hasAnswer() ? "Update Answer" : "Save Answer");
+		setVisibleAndManaged(cancelAnswerEditButton, true);
+		return true;
+	}
+
 	private void beginAnswerSave() {
 
 		// Freeze the complete Answer pane while one persistence transaction owns its
@@ -1306,18 +1312,17 @@ public final class AnswerCapturePane extends VBox {
 		captureMcqExplanationsButton.setId("capture-mcq-explanations");
 		captureMcqExplanationsButton.setMinWidth(Region.USE_PREF_SIZE);
 		captureMcqExplanationsButton.setDisable(true);
-		captureMcqExplanationsButton.setTooltip(
-				new Tooltip("Capture missing marking-PDF explanation regions for answered multiple-choice Questions."));
+		captureMcqExplanationsButton.setTooltip(new Tooltip("Capture missing MCQ explanation regions, including the "
+				+ "A-D Answer where it has not yet been captured."));
 		mcqExplanationQuestionField.setId("mcq-explanation-question");
-		mcqExplanationQuestionField.setPromptText("Select answered MCQ");
+		mcqExplanationQuestionField.setPromptText("Select MCQ");
 		mcqExplanationQuestionField.setConverter(QUESTION_CODE_CONVERTER);
 		mcqExplanationQuestionField.setMaxWidth(Double.MAX_VALUE);
 		finishMcqExplanationCaptureButton.setId("finish-mcq-explanations");
 		finishMcqExplanationCaptureButton.setMinWidth(Region.USE_PREF_SIZE);
 
-		// The retrofit selector replaces the normal entry action only while the
-		// explicit
-		// MCQ-explanation workflow is active.
+		// The explanation selector replaces the ordinary selector
+		// while the explicit explanation workflow is active.
 		HBox.setHgrow(mcqExplanationQuestionField, Priority.ALWAYS);
 		mcqExplanationSelectionControls.getChildren().setAll(mcqExplanationQuestionField,
 				finishMcqExplanationCaptureButton);
@@ -1495,8 +1500,7 @@ public final class AnswerCapturePane extends VBox {
 		mcqExplanationMode = true;
 		mcqExplanationReturnQuestion = unansweredQuestionField.getValue();
 
-		// Ordinary unanswered capture and retrofit selection are separate explicit
-		// modes. Hide the ordinary selector rather than presenting two active targets.
+		// The explanation session temporarily owns Answer selection.
 		setVisibleAndManaged(unansweredQuestionField, false);
 		setVisibleAndManaged(captureMcqExplanationsButton, false);
 		setVisibleAndManaged(mcqExplanationSelectionControls, true);
@@ -1508,10 +1512,10 @@ public final class AnswerCapturePane extends VBox {
 			restoringMcqExplanationSelection = false;
 		}
 
-		// Clear ordinary Answer presentation while retaining its queue for return when
-		// retrofit mode ends.
+		// Retain the ordinary queue but remove its current editor target.
+		setUnansweredQuestionSilently(null);
 		applyUnansweredQuestionChange(null, false);
-		selectedAnswerQuestionLabel.setText("Select an answered MCQ to capture explanation regions.");
+		selectedAnswerQuestionLabel.setText("Select an MCQ with a missing explanation.");
 		if (preferredQuestionId == null) {
 			return;
 		}
@@ -1519,7 +1523,7 @@ public final class AnswerCapturePane extends VBox {
 				.filter(candidate -> candidate.getId() == preferredQuestionId.longValue()).findFirst().orElse(null);
 		if (preferred != null) {
 
-			// Dashboard entry owns an exact work item, so begin that edit immediately.
+			// Dashboard entry starts at the explicitly selected Question.
 			mcqExplanationQuestionField.setValue(preferred);
 		}
 	}
@@ -1595,6 +1599,7 @@ public final class AnswerCapturePane extends VBox {
 		answerEditCompletedHandler = () -> {
 		};
 		boolean explanationEdit = mcqExplanationMode;
+		Question completedQuestion = editingAnswerQuestion;
 		editingAnswerQuestion = null;
 		clearPendingAnswerRegions();
 		clearMultipleChoiceAnswer();
@@ -1602,11 +1607,20 @@ public final class AnswerCapturePane extends VBox {
 		cancelAnswerEditButton.setManaged(false);
 		saveAnswerButton.setText("Save Answer");
 		if (explanationEdit) {
+			if (mcqExplanationEditSaved && completedQuestion != null) {
 
-			// Every explanation candidate in one retrofit session belongs to the same
-			// AnswerFile. Keep that already-open document and its current page alive while
-			// advancing to the next candidate.
+				// Combined capture may have created an Answer for a Question
+				// that was also present in the ordinary unanswered queue.
+				List<Question> remaining = unansweredQuestionField.getItems().stream()
+						.filter(question -> question.getId() != completedQuestion.getId()).toList();
+				replaceUnansweredQuestionsSilently(remaining, null);
+			} else {
+				setUnansweredQuestionSilently(null);
+			}
+
+			// Keep the current PDF and page available for the next explanation.
 			unansweredQuestionField.setDisable(true);
+			refreshSaveButtonState();
 			return completedHandler;
 		}
 		answerFile = null;
@@ -1669,21 +1683,18 @@ public final class AnswerCapturePane extends VBox {
 		}
 		Question returnQuestion = mcqExplanationReturnQuestion;
 		resetMcqExplanationPresentation();
-
-		// Return to the ordinary unanswered queue without rereading the Question bank.
-		// The queue remained intact while retrofit editing temporarily used the same
-		// Answer editor.
 		Question matchingReturnQuestion = null;
 		if (returnQuestion != null) {
 			matchingReturnQuestion = unansweredQuestionField.getItems().stream()
 					.filter(candidate -> candidate.getId() == returnQuestion.getId()).findFirst().orElse(null);
+
+			// Combined capture may have answered the original return target.
+			// Continue with the first remaining unanswered Question instead.
+			if (matchingReturnQuestion == null && !unansweredQuestionField.getItems().isEmpty()) {
+				matchingReturnQuestion = unansweredQuestionField.getItems().getFirst();
+			}
 		}
-		restoringUnansweredQuestionSelection = true;
-		try {
-			unansweredQuestionField.setValue(matchingReturnQuestion);
-		} finally {
-			restoringUnansweredQuestionSelection = false;
-		}
+		setUnansweredQuestionSilently(matchingReturnQuestion);
 		applyUnansweredQuestionChange(matchingReturnQuestion);
 	}
 
@@ -1728,21 +1739,21 @@ public final class AnswerCapturePane extends VBox {
 			return;
 		}
 
-		// Recheck Answer ownership before exposing the
-		// background-loaded explanation candidates.
-		List<Question> editableCandidates = candidates.stream().filter(Question::hasAnswer)
-				.filter(question -> !contributorBaselineAnswerIds.contains(question.getAnswer().getId())).toList();
+		// A missing Answer may be created, but an issued baseline
+		// Answer must remain immutable.
+		List<Question> editableCandidates = candidates.stream().filter(question -> !question.hasAnswer()
+				|| !contributorBaselineAnswerIds.contains(question.getAnswer().getId())).toList();
 		if (editableCandidates.isEmpty()) {
 			selectedAnswerQuestionLabel
-					.setText("No MCQs in this booklet are missing " + "required explanation regions.");
+					.setText(candidates.isEmpty() ? "No MCQs in this booklet are missing required explanation regions."
+							: "No editable MCQs in this booklet are missing required explanation regions.");
 			return;
 		}
 		if (preferredQuestionId != null && editableCandidates.stream()
 				.noneMatch(candidate -> candidate.getId() == preferredQuestionId.longValue())) {
 
-			// Do not substitute another Question when the
-			// explicitly requested candidate is unavailable.
-			selectedAnswerQuestionLabel.setText("The selected MCQ no longer requires " + "explanation capture.");
+			// Do not silently replace the explicitly requested Dashboard item.
+			selectedAnswerQuestionLabel.setText("The selected MCQ is no longer available for explanation capture.");
 			return;
 		}
 		enterMcqExplanationCapture(editableCandidates, preferredQuestionId);
@@ -1755,18 +1766,20 @@ public final class AnswerCapturePane extends VBox {
 		}
 		mcqExplanationEditingQuestion = question;
 		mcqExplanationEditSaved = false;
-		boolean started = editAnswer(question, this::completeMcqExplanationEdit);
-		if (!started) {
 
-			// A rejected transition owns no candidate and changes nothing in the
-			// retrofit list.
+		// Both new Answers and existing Answers use the same
+		// explanation-edit completion lifecycle.
+		boolean started = beginAnswerEdit(question, this::completeMcqExplanationEdit);
+		if (!started) {
 			mcqExplanationEditingQuestion = null;
 			mcqExplanationEditSaved = false;
 			clearMcqExplanationSelection();
 			return;
 		}
-
-		// editAnswer now owns the selected Question until Save or Cancel completes.
+		if (!question.hasAnswer()) {
+			selectedAnswerQuestionLabel
+					.setText(answerStatusPrefix(question) + " — select A-D and add an explanation region.");
+		}
 		mcqExplanationQuestionField.setDisable(true);
 		finishMcqExplanationCaptureButton.setDisable(true);
 	}
@@ -1849,27 +1862,16 @@ public final class AnswerCapturePane extends VBox {
 		Objects.requireNonNull(activeBooklet, "activeBooklet");
 		AnswerFile assignedAnswerFile = answerWriter.findAnswerFile(activeBooklet);
 		if (assignedAnswerFile == null || !assignedAnswerFile.hasAnswerExplanations()) {
-
-			// A booklet without declared explanation material has no explanation
-			// requirement and must never inherit candidates from another booklet.
 			return List.of();
 		}
 		return questions.stream().filter(question -> subject.equals(question.getExam().getSubject()))
 				.filter(question -> question.getBooklet().getId() == activeBooklet.getId())
-				.filter(this::isMultipleChoiceQuestion).filter(Question::hasAnswer).filter(question -> {
+				.filter(this::isMultipleChoiceQuestion)
 
-					// Retrofit requires an authoritative A-D Answer. Invalid legacy text
-					// remains ordinary Answer-correction work.
-					String answerText = question.getAnswer().getAnswerText();
-					String validationError = AnswerCaptureValidator.findError(new AnswerCaptureValidator.State(true,
-							QuestionResponseType.MULTIPLE_CHOICE, false, answerText, 0));
-					return validationError == null;
-				}).filter(question -> {
-
-					// Only genuinely missing explanations belong in the work queue. Already
-					// explained MCQs remain authoritative and are not re-presented as work.
-					return question.getAnswer().getRegions().isEmpty();
-				}).sorted(QuestionSourceOrder.comparator()).toList();
+				// Explanation work includes both unanswered MCQs
+				// and previously answered MCQs without explanation regions.
+				.filter(question -> !question.hasAnswer() || question.getAnswer().getRegions().isEmpty())
+				.sorted(QuestionSourceOrder.comparator()).toList();
 	}
 
 	private void loadNextAnswerDocument(Question question) {
@@ -2210,10 +2212,14 @@ public final class AnswerCapturePane extends VBox {
 
 	private void restoreMcqExplanationCandidateAfterCancel() {
 
-		// Cancel leaves the candidate in the current session and returns control to
-		// explicit selection.
+		// Cancel leaves the candidate outstanding but removes its editor target.
 		clearMcqExplanationSelection();
-		selectedAnswerQuestionLabel.setText("Select an answered MCQ to capture explanation regions.");
+		setUnansweredQuestionSilently(null);
+		updateMultipleChoiceAnswerVisibility(null);
+		updateAnswerRegionControlsVisibility(null);
+		updateAnswerPdfControlsVisibility(null);
+		refreshSaveButtonState();
+		selectedAnswerQuestionLabel.setText("Select an MCQ with a missing explanation.");
 	}
 
 	private void restoreUnansweredQuestionSelection(Question previousQuestion) {
