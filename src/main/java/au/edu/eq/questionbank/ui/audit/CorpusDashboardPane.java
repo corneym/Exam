@@ -1901,8 +1901,8 @@ public final class CorpusDashboardPane extends VBox {
 				.setTooltip(new Tooltip("Show Questions that have not been classified to a Descriptor."));
 		sharedContextButton.setId("corpus-dashboard-summary-shared-context");
 		missingMcqExplanationButton.setId("corpus-dashboard-summary-missing-mcq-explanations");
-		missingMcqExplanationButton
-				.setTooltip(new Tooltip("Show answered MCQs still missing required explanation regions."));
+		missingMcqExplanationButton.setTooltip(new Tooltip(
+				"Show MCQs still missing required explanation regions, " + "including MCQs without an Answer."));
 	}
 
 	private Button createAddExamToExistingCorpusButton() {
@@ -2268,14 +2268,8 @@ public final class CorpusDashboardPane extends VBox {
 			return false;
 		}
 
-		// Reuse the same ordinary Answer audit that supplies booklet explanation
-		// eligibility. A malformed or missing A-D Answer remains ordinary Answer work.
-		if (!QuestionCorpusAudit.assess(question).answerComplete()) {
-			return false;
-		}
-
-		// For eligible MCQs, at least one persisted Answer region is the explanation.
-		return question.getAnswer().getRegions().isEmpty();
+		// Explanation completeness is independent of A-D Answer completeness.
+		return !question.hasAnswer() || question.getAnswer().getRegions().isEmpty();
 	}
 
 	private boolean isQuestionReadOnly(Question question) {
