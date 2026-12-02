@@ -60,8 +60,8 @@ The tag-triggered workflow validates the tag format, annotated tag type, source 
 
 Before packaging, the workflow requires:
 
-- The reusable Linux CI workflow: all non-UI partitions and ten JavaFX UI partitions.
-- Ten separate Windows headless JavaFX UI partitions using Monocle.
+- The reusable Linux CI workflow: sixteen non-UI partitions and fifteen JavaFX UI partitions, checked by discovery-only coverage guards.
+- Fifteen separate Windows headless JavaFX UI partitions using Monocle, matching the Linux UI partitions and Maven headless profile.
 - Spotless and strict Javadoc generation (`failOnWarnings=true`).
 
 The Windows packaging job runs release-version regression tests, installs pinned WiX 7.0.0 and its Util extension, builds a fresh Java 25 application image with jmods and packages that image into an MSI. It checks the matching POM/tag/installer filename and versioned JAR, the existence of the launcher, the expected unsigned status of the MSI and launcher, and the unchanged launcher SHA-256 across packaging.
