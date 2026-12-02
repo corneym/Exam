@@ -36,8 +36,17 @@
 		<section>
 			<h2>Deleting a Subject</h2>
 			<p>
-				Choose Delete beside the Working Subject selector to remove the selected
-				Subject. The confirmation identifies whether it is locally authoritative
+				Select the Working Subject, open <strong>File → Options</strong>, check
+				<strong>Enable Subject Deletion</strong> and Save. Then choose
+				<strong>File → Delete Subject…</strong> to remove the currently selected
+				Subject. Cancelling Options leaves the previous setting unchanged; saving
+				with the checkbox cleared hides the menu action. This setting lasts only
+				for the current session and is off at every application start. Invoking the
+				action immediately hides it and resets the setting, even if confirmation
+				is cancelled or deletion fails. Re-enable it in Options for another attempt.
+			</p>
+			<p>
+				The confirmation identifies whether the Subject is locally authoritative
 				or an imported read-only copy. Cancel leaves all data unchanged. Once
 				deletion starts it cannot be cancelled. The application first creates and
 				verifies a full backup; a backup failure prevents deletion.

@@ -34,6 +34,7 @@ class SuiteConfigurationTest {
 		List<String> ci = workflowSuites("ci.yml");
 		assertEquals(Stream.concat(ui.stream(), nonUi.stream()).sorted().toList(), ci);
 		assertEquals(ui, workflowSuites("release.yml"));
+		assertEquals(ui, workflowSuites("windows-ui-diagnostic.yml"));
 	}
 
 	@Test

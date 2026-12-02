@@ -603,7 +603,10 @@ class ContributorAssignmentDashboardWorkflowTest {
 		new ContributionExporter(worker, new ManagedDataLayout(contributor.dataRoot())).export(assignmentId, original);
 		byte[] originalBytes = Files.readAllBytes(original);
 		Path inbox = Files.createDirectory(root.resolve("contribution-inbox"));
-		Path incoming = Files.copy(original, inbox.resolve("incoming.examwork"));
+
+		// Match a local file chooser path even when Windows gives JUnit an 8.3 temp
+		// alias.
+		Path incoming = Files.copy(original, inbox.resolve("incoming.examwork")).toRealPath();
 		restartForContributionImportTest(robot, coordinator, new Subject(1, "Biology"));
 		awaitAssignedDashboard(robot);
 		awaitContributionImportState(false);
@@ -691,7 +694,10 @@ class ContributorAssignmentDashboardWorkflowTest {
 		var physics = LegacyAssignmentCaptureFixture.create(physicsRoot);
 		Path original = physicsRoot.resolve("physics.examwork");
 		Path inbox = Files.createDirectory(root.resolve("delete-inbox"));
-		Path incoming = Files.copy(original, inbox.resolve("physics.examwork"));
+
+		// Match a local file chooser path even when Windows gives JUnit an 8.3 temp
+		// alias.
+		Path incoming = Files.copy(original, inbox.resolve("physics.examwork")).toRealPath();
 		byte[] originalBytes = Files.readAllBytes(original);
 		Platform.runLater(() -> invoke("startContributorAssignmentInstallation",
 				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,

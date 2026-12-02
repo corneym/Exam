@@ -1,4 +1,4 @@
-name: Windows UI Diagnostic
+name: Windows UI Verification
 
 on:
   push:
@@ -11,10 +11,45 @@ permissions:
   contents: read
 
 jobs:
-  windows-dashboard:
-    name: Windows Dashboard Workflow Tests
+  windows-ui:
+    name: Windows UI - ${{ matrix.name }}
     runs-on: windows-2025
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Guarded against the release matrix and Maven profile by SuiteConfigurationTest.
+      matrix:
+        include:
+          - name: fast-search
+            suite: FastUISearchTests.java
+          - name: fast-dashboard
+            suite: FastUIDashboardTests.java
+          - name: fast-remaining
+            suite: FastUITests.java
+          - name: fast-authoring
+            suite: FastUIAuthoringTests.java
+          - name: fast-preview
+            suite: FastUIPreviewTests.java
+          - name: capture-answers
+            suite: WorkflowCaptureTests.java
+          - name: capture-questions
+            suite: WorkflowCaptureQuestionTests.java
+          - name: state-context
+            suite: WorkflowStateEditingTests.java
+          - name: state-selection
+            suite: WorkflowStateEditingSelectionTests.java
+          - name: application-dashboard
+            suite: WorkflowApplicationTests.java
+          - name: application-layout
+            suite: WorkflowApplicationLayoutTests.java
+          - name: application-curriculum
+            suite: WorkflowApplicationCurriculumTests.java
+          - name: application-assignment
+            suite: WorkflowAssignmentTests.java
+          - name: application-export
+            suite: WorkflowExportTests.java
+          - name: application-lifecycle
+            suite: WorkflowLifecycleTests.java
 
     steps:
       - name: Check out source
@@ -27,10 +62,10 @@ jobs:
           java-version: '25'
           cache: maven
 
-      - name: Execute Windows Dashboard tests
+      - name: Execute isolated Windows Monocle UI suite
         shell: pwsh
         env:
-          SUITE: WorkflowApplicationTests.java
+          SUITE: ${{ matrix.suite }}
         run: |
           & .\mvnw.cmd -Pheadless-ui-tests "-Dtest.suite=**/$env:SUITE" test
           if ($LASTEXITCODE -ne 0) {
@@ -41,6 +76,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: windows-dashboard-test-reports
+          name: windows-ui-${{ matrix.name }}-test-reports
           path: target/surefire-reports/
           retention-days: 7

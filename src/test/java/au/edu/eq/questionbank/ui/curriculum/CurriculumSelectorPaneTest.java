@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.testfx.api.FxRobot;
 import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
@@ -29,6 +30,9 @@ import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
 import au.edu.eq.questionbank.repository.curriculum.InMemoryCurriculumRepository;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
+import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
+import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.curriculum.DescriptorLookupService.DescriptorMatch;
 import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
 import javafx.scene.Scene;
@@ -62,6 +66,44 @@ public class CurriculumSelectorPaneTest {
 	private Topic topic31;
 	private Topic topic32;
 	private Unit unit3;
+
+	@Test
+	void selectingUnchangedCodeDoesNotReadLockedDatabase(FxRobot robot, @TempDir Path directory) throws Exception {
+		SqliteDatabase database = new SqliteDatabase(directory.resolve("curriculum.db"));
+		database.initialiseSchema();
+		SqliteCurriculumWriter writer = new SqliteCurriculumWriter(database);
+		Subject subject = writer.insertSubject("Physics");
+		SyllabusVersion version = writer.insertSyllabusVersion(subject, "2026", true);
+		writer.insertUnit(version, "1", "Mechanics", 1);
+		AtomicReference<TextField> code = new AtomicReference<>();
+		robot.interact(() -> {
+			CurriculumSelectionModel selection = new CurriculumSelectionModel(new SqliteCurriculumRepository(database));
+			CurriculumSelectorPane selector = new CurriculumSelectorPane(selection);
+			selector.selectSubject(subject);
+			pane.getScene().setRoot(selector);
+			code.set((TextField) selector.lookup("#curriculum-code"));
+			code.get().setText("1");
+			assertEquals("1", code.get().getText());
+			code.get().positionCaret(0);
+		});
+		WaitForAsyncUtils.waitForFxEvents();
+		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
+			statement.execute("BEGIN EXCLUSIVE");
+			try {
+
+				// Focus and selection must remain usable while a writer holds the database.
+				robot.interact(() -> {
+					code.get().selectAll();
+					assertEquals("1", code.get().getSelectedText());
+					code.get().positionCaret(1);
+					assertEquals(1, code.get().getCaretPosition());
+					assertEquals("1", code.get().getText());
+				});
+			} finally {
+				statement.execute("ROLLBACK");
+			}
+		}
+	}
 
 	@Test
 	public void changingSyllabusClearsCodeAndClassificationButRetainsSubject(FxRobot robot) {

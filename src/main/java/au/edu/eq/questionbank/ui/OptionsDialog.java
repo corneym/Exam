@@ -26,8 +26,9 @@ final class OptionsDialog extends Dialog<ButtonType> {
 	private static final int FORM_PADDING = 10;
 	private final TextField dataRootField = new TextField();
 	private final CheckBox diagnosticsCheckBox = new CheckBox("Collect routine performance diagnostics");
+	private final CheckBox subjectDeletionCheckBox = new CheckBox("Enable Subject Deletion");
 
-	OptionsDialog(Stage owner, Path currentDataRoot, boolean diagnosticsEnabled) {
+	OptionsDialog(Stage owner, Path currentDataRoot, boolean diagnosticsEnabled, boolean subjectDeletionEnabled) {
 		if (owner == null) {
 			throw new NullPointerException("owner");
 		}
@@ -58,6 +59,12 @@ final class OptionsDialog extends Dialog<ButtonType> {
 		grid.add(new Label("Performance:"), 0, 1);
 		grid.add(diagnosticsCheckBox, 1, 1, 2, 1);
 		grid.add(restartNote, 1, 2, 2, 1);
+		subjectDeletionCheckBox.setId("subject-deletion-enabled");
+		subjectDeletionCheckBox.setSelected(subjectDeletionEnabled);
+		grid.add(subjectDeletionCheckBox, 1, 3, 2, 1);
+		Label deletionNote = new Label("Applies immediately for this session. Resets when Delete Subject is invoked.");
+		deletionNote.setWrapText(true);
+		grid.add(deletionNote, 1, 4, 2, 1);
 		GridPane.setHgrow(dataRootField, Priority.ALWAYS);
 		getDialogPane().setContent(grid);
 	}
@@ -82,6 +89,10 @@ final class OptionsDialog extends Dialog<ButtonType> {
 
 	boolean isPerformanceDiagnosticsEnabled() {
 		return diagnosticsCheckBox.isSelected();
+	}
+
+	boolean isSubjectDeletionEnabled() {
+		return subjectDeletionCheckBox.isSelected();
 	}
 
 	private void browseForDataRoot(Stage owner) {

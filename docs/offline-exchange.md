@@ -1,6 +1,6 @@
 # Offline Work Assignments, Contributions and Subject Snapshots
 
-> Operating contract reconciled after #301, #303, #317 and the #340 legacy-completion correction. See [current implementation status](development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) and [historical Sprint 24 verification](design/sprint-24-offline-exchange.md). Source changes and release publication are separate checkpoints; consult the release notes for installer availability.
+> Operating contract reconciled after the Sprint 26 lifecycle work and #302, #304, #307, #308 and #309. See [current implementation status](development-roadmap.md#sprint-26--contributor-lifecycle-and-exchange-simplification) and [historical Sprint 24 verification](design/sprint-24-offline-exchange.md). Source changes and release publication are separate checkpoints; consult the release notes for installer availability.
 
 ## One application, independent data roots
 
@@ -11,7 +11,7 @@ Coordinator, contributor (worker) and Head of Department (HoD) describe responsi
 - Exchange packages use `.examwork` files. Transfer packages outside the managed data root using an approved means of file transfer. The sender and receiver need not be online at the same time.
 - Treat packages as educational data containing records and potentially source PDFs. Only distribute them to authorised recipients. Keep production, testing and development data roots separate.
 
-For testing, prepare a restored production backup in a disposable coordinator root and empty contributor and HoD roots. Do not pre-create Subjects in empty receiving banks. In Eclipse, the JVM argument `-Deqb.config.file="D:/ExamTesting/contributor.properties"` selects an existing alternate properties file containing, for example, `data.root=D:/ExamTesting/Contributor`. Use a different configuration and root for each instance. This is a development/test convenience, not an application role switch.
+For development and acceptance testing, prepare synthetic data in a disposable coordinator root and empty contributor and HoD roots. Never use production data for development testing. Do not pre-create Subjects in empty receiving banks. In Eclipse, the JVM argument `-Deqb.config.file="D:/ExamTesting/contributor.properties"` selects an existing alternate properties file containing, for example, `data.root=D:/ExamTesting/Contributor`. Use a different configuration and root for each instance. This is a development/test convenience, not an application role switch.
 
 ## Coordinator: issue a Work Assignment
 
@@ -59,7 +59,7 @@ Import Contribution availability is gated by outstanding coordinator assignments
 
 Ordinary assessment, capture, asset, legacy-import and curriculum mutation APIs enforce imported-Subject authority in addition to the UI. Ownership is resolved from persisted records rather than trusting stale or forged object associations. Approved import/refresh remains the authorised replacement route.
 
-**Current limitation:** direct Exam/Assets PDF inspection is not yet available in the HoD context. Curriculum editing is deliberately disabled. Search and normal question inspection remain available. See #304 for read-only asset viewing and standalone PDF menu cleanup.
+Choose **View Exam / Assets** to inspect Question and Answer booklets, metadata, associations and source PDFs in an imported Subject. The same read-only route supports active contributors and assigned coordinator Exams. Structural edits and capture activation remain unavailable in inspection mode. Editable coordinator Exams retain **Manage Exam / Assets**. Redundant standalone Open PDF / Close PDF menu actions have been removed (#304).
 
 ## HoD: subsequent Subject refresh
 
@@ -71,28 +71,22 @@ Keep the HoD bank and its accepted Subject intact between imports.
 4. The application creates a verified full backup before mutation, applies the supported authoritative graph and managed-asset changes, records accepted freshness and reloads the Dashboard. Other Subjects must remain unchanged.
 5. An exact already-accepted archive is a non-duplicating replay. Older or foreign snapshots cannot rewind accepted authority. A newer identical snapshot can advance accepted freshness without duplicating content.
 
-Refresh supports additions, corrections, removals and managed-file replacement within its validated scope. Complex natural-key conflicts involving surviving dependencies and shared-resource conflicts can be refused safely; do not resolve such failures by overwriting files or directly editing SQLite. The comparison currently contains low-level change records; a more readable presentation is tracked in #308.
+Refresh supports additions, corrections, removals and managed-file replacement within its validated scope. Complex natural-key conflicts involving surviving dependencies and shared-resource conflicts can be refused safely; do not resolve such failures by overwriting files or directly editing SQLite. The comparison presents grouped, human-readable Exam, Booklet, Question, curriculum and asset changes with summary counts (#308). Approval remains bound to the exact archive and inspected destination.
 
 ## Backup, migration and recovery
 
-Schema v52 and `.examwork` package format v1 remain unchanged by #317; no migration or format bump was introduced. Existing locally authoritative Subjects remain local unless authority is deliberately recorded by import. Earlier Subject-first layout migration is a separate prerequisite where applicable.
+The current database schema is v53 and `.examwork` package format remains v1. The #317 simplification itself did not change the then-current v52 schema or package format. Upgrade through the application migration path; never downgrade a database in place. Existing locally authoritative Subjects remain local unless authority is deliberately recorded by import. Earlier Subject-first layout migration is a separate prerequisite where applicable.
 
 Historical compatibility is distinct from operational support: `IMPORT_RECEIPT` archives remain recognisable and validated, but receipt acknowledgement is explicitly unavailable. Historical receipt tables, immutable triggers, migrations and multiple-return lineage remain preserved. Older assignments' optional `reconciliation_evidence` is still validated without applying its mappings; new assignments omit it. Active coordinator arrival receipts are durable intake evidence, not exchanged receipt packages.
 
 Back up production data before upgrading or transferring it to a new installation. Imports that mutate a corpus create automatic full pre-import backups under `backups/pre-import/` in the receiving data root. Publication journals and validated recovery protect database and managed-file consistency across failures; do not delete journal or staging evidence to force an operation through. Backups are not substitutes for retaining original exchange archives.
 
-The application does not currently delete imported package files automatically. Retain them outside the managed data root until no longer required; safe cleanup is tracked in #309. In particular, do not delete a worker's original published Contribution when it may need to be resent.
+After verified successful import, the application may offer **Delete imported file** for the exact, unchanged incoming local copy; **Keep file** is the default. Preview, cancellation, failed import and already-imported replay do not authorise cleanup. Unsafe paths, managed data, locally originated outbound archives and files whose identity or content changed are protected. A deletion failure does not undo or misrepresent a committed import. Keep the sender's original published Contribution for resend, and retain an unchanged assignment archive if it may need reimporting (#309).
 
 ## Accepted release limitations and follow-up
 
-The maintainer accepted these remaining limitations for the initial multi-Subject deployment. The contributor disposal and scope findings (#301, #303) are implemented and no longer belong in this list.
+The former initial-deployment findings #302, #304, #307, #308 and #309 are implemented. Dashboard activation was measured under #302; its accepted coordinator timing variation remains recorded in that issue. Read-only asset inspection, mixed-Exam MCQ completion, meaningful refresh comparisons and optional incoming-file cleanup are included in the current source. Source integration does not establish installed-release acceptance; see the final #321 verification and release decision.
 
-| Issue | Limitation / improvement |
-| --- | --- |
-| [#302](https://github.com/corneym/Exam/issues/302) | Delay before applicable Dashboard capture controls enable after returning from capture. |
-| [#304](https://github.com/corneym/Exam/issues/304) | HoD read-only asset/PDF inspection and redundant standalone PDF menu actions. |
-| [#307](https://github.com/corneym/Exam/issues/307) | Mixed-Exam MCQ Answer/Explanation capture workflow and outstanding-work reporting. |
-| [#308](https://github.com/corneym/Exam/issues/308) | Subject refresh comparison needs meaningful human-readable records. |
-| [#309](https://github.com/corneym/Exam/issues/309) | Safe cleanup of successfully imported package files. |
+For mixed-Exam MCQs, Answer and Explanation work remains explicit: a missing Answer does not hide an outstanding Explanation. Dashboard counts and continuation distinguish unanswered, answered-but-unexplained and completed Questions (#307).
 
 Do not bypass integrity validation to force a conflicting assignment installation. Preserve unsent work and original published Contributions, and use the issue tracker for any unanticipated failure.

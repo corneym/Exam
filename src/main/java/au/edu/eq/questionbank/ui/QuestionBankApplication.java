@@ -307,6 +307,8 @@ public class QuestionBankApplication extends Application {
 	private volatile long protectedOperationGeneration;
 	private MenuItem examBuilderMenuItem;
 	private MenuItem contributionImportMenuItem;
+	private MenuItem deleteSubjectMenuItem;
+	private boolean subjectDeletionEnabled;
 
 	// Application configuration and lifecycle.
 	private ApplicationConfig applicationConfig;
@@ -2508,7 +2510,6 @@ public class QuestionBankApplication extends Application {
 		// to the question-bank database and then changes the authoritative Working
 		// Subject.
 		selectorPane.setAddSubjectAction(() -> addSubject(primaryStage, database, selectorPane));
-		selectorPane.setDeleteSubjectAction(() -> deleteWorkingSubject(primaryStage));
 		return selectorPane;
 	}
 
@@ -2568,9 +2569,14 @@ public class QuestionBankApplication extends Application {
 	/** Builds the primary File menu for documents and application maintenance. */
 	private Menu createFileMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu fileMenu = createMenu("_File");
+		deleteSubjectMenuItem = createMenuItem("_Delete Subject…", () -> deleteWorkingSubject(primaryStage));
+		deleteSubjectMenuItem.setId("delete-subject");
+		deleteSubjectMenuItem.setVisible(subjectDeletionEnabled);
+		deleteSubjectMenuItem.disableProperty().bind(curriculumSelectorPane.selectedSubjectProperty().isNull());
 		fileMenu.getItems().setAll(createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
 				createMenuItem("_Restore Backup...", () -> restoreBackup(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("Op_tions...", () -> showOptions(primaryStage, config)),
+				deleteSubjectMenuItem,
 				new SeparatorMenuItem(), createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
 		return fileMenu;
 	}
@@ -2860,6 +2866,12 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void deleteWorkingSubject(Stage owner) {
+		if (!subjectDeletionEnabled) {
+			return;
+		}
+
+		// Consume the session-only permission before validation or any modal dialog.
+		setSubjectDeletionEnabled(false);
 		if (workingSubject == null || packageImportInProgress || !allowWorkingSubjectChange()) {
 			return;
 		}
@@ -6549,7 +6561,8 @@ public class QuestionBankApplication extends Application {
 					failureMessage(exception));
 			return;
 		}
-		OptionsDialog dialog = new OptionsDialog(primaryStage, config.dataRoot(), currentDiagnosticsPreference);
+		OptionsDialog dialog = new OptionsDialog(primaryStage, config.dataRoot(), currentDiagnosticsPreference,
+				subjectDeletionEnabled);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6559,6 +6572,7 @@ public class QuestionBankApplication extends Application {
 			boolean diagnosticsEnabled = dialog.isPerformanceDiagnosticsEnabled();
 			boolean dataRootChanged = !dataRoot.equals(config.dataRoot());
 			boolean diagnosticsChanged = diagnosticsEnabled != currentDiagnosticsPreference;
+			setSubjectDeletionEnabled(dialog.isSubjectDeletionEnabled());
 			if (!dataRootChanged && !diagnosticsChanged) {
 				return;
 			}
@@ -6577,6 +6591,11 @@ public class QuestionBankApplication extends Application {
 		} catch (IllegalArgumentException exception) {
 			showAlert(Alert.AlertType.ERROR, "Options", "The data location is invalid.", exception.getMessage());
 		}
+	}
+
+	private void setSubjectDeletionEnabled(boolean enabled) {
+		subjectDeletionEnabled = enabled;
+		deleteSubjectMenuItem.setVisible(enabled);
 	}
 
 	private void showQuestionSearch(Stage primaryStage, ApplicationConfig config) {

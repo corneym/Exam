@@ -54,7 +54,7 @@ The project uses the Maven Wrapper. From Git Bash on Windows:
 ./mvnw.cmd javadoc:javadoc
 ```
 
-The GitHub Actions pipeline runs automated non-UI and JavaFX/UI coverage in bounded suites (11 non-UI shards, 10 UI shards and the non-UI aggregate check at the Sprint 24 checkpoint). The formal Windows release gate is `scripts/build-release.ps1`; it includes additional checks and packaging stages. The installer signing process is **not yet implemented**.
+The GitHub Actions pipeline runs sixteen non-UI partitions, fifteen JavaFX/UI partitions and the non-UI aggregate check. Discovery-only guards verify complete, unique coverage and consistency across Maven, CI and release selections. Windows UI Verification runs the release UI partition selection without packaging an installer. The production release workflow and its Windows verification gates are described in [Release build](release-build.md). The installer signing process is **not yet implemented**.
 
 ## Documentation upkeep
 
