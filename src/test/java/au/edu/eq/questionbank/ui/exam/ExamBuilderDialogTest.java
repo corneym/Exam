@@ -1808,6 +1808,14 @@ class ExamBuilderDialogTest {
 					() -> state.set("Generation: " + robot.lookup("#exam-builder-status").queryAs(Label.class).getText()
 							+ "; preview: " + robot.lookup("#exam-builder-preview-status").tryQuery()
 									.map(node -> ((Label) node).getText()).orElse("not displayed")));
+			Thread.getAllStackTraces().forEach((thread, stack) -> {
+				if (thread.getName().equals("mock-examination-generation")) {
+					System.err.println("Generation worker " + thread.threadId() + ": " + thread.getState());
+					for (StackTraceElement frame : stack) {
+						System.err.println("\tat " + frame);
+					}
+				}
+			});
 			throw new AssertionError("Expected preview of " + filename + ". " + state.get(), failure);
 		}
 	}
