@@ -138,6 +138,8 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # Bound Windows downloads separately from the two reusable Linux matrices.
+      max-parallel: 8
       # Keep these test suites in step with the existing ci.yml matrix.
       matrix:
         include:
