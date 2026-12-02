@@ -8,7 +8,6 @@
 module au.edu.eq.questionbank {
 
 	requires java.desktop;
-	requires java.naming;
 	requires java.prefs;
 	requires java.sql;
 	requires java.xml;
@@ -26,7 +25,6 @@ module au.edu.eq.questionbank {
 	requires org.apache.poi.ooxml;
 	requires org.apache.poi.poi;
 	requires java.management;
-	requires jdk.compiler;
 
 	opens au.edu.eq.questionbank;
 	opens au.edu.eq.questionbank.admin;
