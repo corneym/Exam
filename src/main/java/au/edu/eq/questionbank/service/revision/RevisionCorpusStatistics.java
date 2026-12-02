@@ -1,5 +1,9 @@
 package au.edu.eq.questionbank.service.revision;
 
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+
 /**
  * Completeness statistics for one revision corpus.
  * <p>
@@ -16,10 +20,20 @@ public final class RevisionCorpusStatistics {
 	private final int renderableQuestions;
 	private final int sharedContextReviewQuestions;
 	private final int uniqueApplicableQuestions;
+	private final Set<Long> mockReservationSnapshot;
+	private final Map<Long, Set<Long>> mockReservationWithheldByUnit;
 
 	RevisionCorpusStatistics(int applicablePlacements, int uniqueApplicableQuestions, int renderableQuestions,
 			int missingQuestionRegionQuestions, int questionsWithAnswers, int questionsWithoutAnswers,
 			int sharedContextReviewQuestions) {
+		this(applicablePlacements, uniqueApplicableQuestions, renderableQuestions, missingQuestionRegionQuestions,
+				questionsWithAnswers, questionsWithoutAnswers, sharedContextReviewQuestions, Set.of(), Map.of());
+	}
+
+	RevisionCorpusStatistics(int applicablePlacements, int uniqueApplicableQuestions, int renderableQuestions,
+			int missingQuestionRegionQuestions, int questionsWithAnswers, int questionsWithoutAnswers,
+			int sharedContextReviewQuestions, Set<Long> mockReservationSnapshot,
+			Map<Long, Set<Long>> mockReservationWithheldByUnit) {
 		if (applicablePlacements < 0 || uniqueApplicableQuestions < 0 || renderableQuestions < 0
 				|| missingQuestionRegionQuestions < 0 || questionsWithAnswers < 0 || questionsWithoutAnswers < 0
 				|| sharedContextReviewQuestions < 0) {
@@ -27,7 +41,7 @@ public final class RevisionCorpusStatistics {
 		}
 		if (renderableQuestions + missingQuestionRegionQuestions != uniqueApplicableQuestions) {
 			throw new IllegalArgumentException(
-					"Renderable and missing-region counts must equal unique applicable questions");
+					"Renderable and missing-region counts must equal " + "unique applicable questions");
 		}
 		if (questionsWithAnswers + questionsWithoutAnswers != uniqueApplicableQuestions) {
 			throw new IllegalArgumentException("Answer counts must equal unique applicable questions");
@@ -39,6 +53,11 @@ public final class RevisionCorpusStatistics {
 		this.questionsWithAnswers = questionsWithAnswers;
 		this.questionsWithoutAnswers = questionsWithoutAnswers;
 		this.sharedContextReviewQuestions = sharedContextReviewQuestions;
+		this.mockReservationSnapshot = Set.copyOf(mockReservationSnapshot);
+		Map<Long, Set<Long>> immutableWithheld = new HashMap<>();
+		mockReservationWithheldByUnit
+				.forEach((unitId, questionIds) -> immutableWithheld.put(unitId, Set.copyOf(questionIds)));
+		this.mockReservationWithheldByUnit = Map.copyOf(immutableWithheld);
 	}
 
 	/**
@@ -57,6 +76,19 @@ public final class RevisionCorpusStatistics {
 	 */
 	public int getMissingQuestionRegionQuestions() {
 		return missingQuestionRegionQuestions;
+	}
+
+	/**
+	 * Counts distinct otherwise-applicable Questions withheld because of current
+	 * annual mock examination reservations, including protected multipart and
+	 * Shared Context relationships.
+	 *
+	 * Questions applicable to multiple selected Units are counted only once.
+	 *
+	 * @return unique withheld Question count
+	 */
+	public int getMockReservationWithheldQuestions() {
+		return Math.toIntExact(mockReservationWithheldByUnit.values().stream().flatMap(Set::stream).distinct().count());
 	}
 
 	/**
@@ -103,5 +135,13 @@ public final class RevisionCorpusStatistics {
 	 */
 	public int getUniqueApplicableQuestions() {
 		return uniqueApplicableQuestions;
+	}
+
+	Set<Long> mockReservationSnapshot() {
+		return mockReservationSnapshot;
+	}
+
+	Map<Long, Set<Long>> mockReservationWithheldByUnit() {
+		return mockReservationWithheldByUnit;
 	}
 }

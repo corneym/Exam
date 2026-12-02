@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -17,10 +19,11 @@ import au.edu.eq.questionbank.model.CurriculumLevel;
 import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.Subject;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScopeResolver;
+import au.edu.eq.questionbank.ui.model.SqliteMockExamStore;
 
 /**
  * SQLite persistence for explicit Question-specific output exclusions.
@@ -29,30 +32,30 @@ public final class SqliteQuestionOutputApplicabilityRepository implements Questi
 
 	private static final int BULK_EXCLUSION_BATCH_SIZE = 400;
 	private final SqliteDatabase database;
+	private final SqliteMockExamStore mockExamStore;
 
 	/**
-	 * Creates an output-applicability repository backed by the supplied database.
+	 * Creates an output-applicability repository backed by the supplied database
+	 * using the local calendar.
 	 *
 	 * @param database initialised Question Bank database
-	 * @throws NullPointerException if {@code database} is {@code null}
+	 * @throws NullPointerException if database is null
 	 */
 	public SqliteQuestionOutputApplicabilityRepository(SqliteDatabase database) {
-		if (database == null) {
-			throw new NullPointerException("database");
-		}
-		this.database = database;
+		this(database, Clock.systemDefaultZone());
 	}
 
 	/**
-	 * Resolves operational output scope from the same database as applicability.
+	 * Creates an output-applicability repository using a supplied clock for annual
+	 * mock examination reservation checks.
 	 *
-	 * @param subject requested Subject
-	 * @return fresh permitted output scope
-	 * @throws IllegalStateException if authority is unavailable or output is
-	 *                               prohibited
+	 * @param database initialised Question Bank database
+	 * @param clock    clock defining the current cohort calendar year
+	 * @throws NullPointerException if either argument is null
 	 */
-	public ContributorCorpusScope resolveCorpusScope(Subject subject) {
-		return new ContributorCorpusScopeResolver(database).requireOutput(subject);
+	public SqliteQuestionOutputApplicabilityRepository(SqliteDatabase database, Clock clock) {
+		this.database = Objects.requireNonNull(database, "database");
+		this.mockExamStore = new SqliteMockExamStore(database, Objects.requireNonNull(clock, "clock"));
 	}
 
 	@Override
@@ -131,6 +134,91 @@ public final class SqliteQuestionOutputApplicabilityRepository implements Questi
 		Map<Long, Set<Long>> immutable = new HashMap<>();
 		exclusions.forEach((questionId, nodeIds) -> immutable.put(questionId, Set.copyOf(nodeIds)));
 		return Map.copyOf(immutable);
+	}
+
+	/**
+	 * Resolves Questions withheld from revision output because of active mock
+	 * examination reservations in the current cohort year.
+	 *
+	 * Multipart Questions and Questions sharing protected context are withheld
+	 * together. No Question data or reservation records are modified.
+	 *
+	 * @param subject Working Subject
+	 * @return immutable set of withheld Question identifiers
+	 * @throws IllegalStateException if reservations cannot be resolved
+	 * @throws NullPointerException  if subject is null
+	 */
+	public Set<Long> findMockReservedQuestionIds(Subject subject) {
+		Objects.requireNonNull(subject, "subject");
+		try {
+			Set<Long> withheld = new HashSet<>(mockExamStore.lockedQuestionIds(subject, mockExamStore.currentYear()));
+			if (withheld.isEmpty()) {
+				return Set.of();
+			}
+			record QuestionLinks(long questionId, long sourceId, long contextId) {
+			}
+			List<QuestionLinks> links = new ArrayList<>();
+
+			// Read relationship identifiers without reconstructing the Question
+			// corpus or loading captured image content.
+			try (Connection connection = database.openConnection();
+					PreparedStatement statement = connection.prepareStatement("""
+							SELECT q.id,
+							       q.source_question_id,
+							       q.shared_context_id
+							FROM questions q
+							JOIN exam_booklets b ON b.id = q.booklet_id
+							JOIN exams e ON e.id = b.exam_id
+							WHERE e.subject_id = ?
+							""")) {
+				statement.setLong(1, subject.getId());
+				try (ResultSet rows = statement.executeQuery()) {
+					while (rows.next()) {
+						links.add(new QuestionLinks(rows.getLong(1), rows.getLong(2), rows.getLong(3)));
+					}
+				}
+			}
+
+			// Extend protection through actual SourceQuestion and Shared Context
+			// relationships. SQLite NULL identifiers are represented here by zero.
+			int previousSize;
+			do {
+				previousSize = withheld.size();
+				Set<Long> protectedSources = new HashSet<>();
+				Set<Long> protectedContexts = new HashSet<>();
+				for (QuestionLinks link : links) {
+					if (!withheld.contains(link.questionId())) {
+						continue;
+					}
+					if (link.sourceId() > 0) {
+						protectedSources.add(link.sourceId());
+					}
+					if (link.contextId() > 0) {
+						protectedContexts.add(link.contextId());
+					}
+				}
+				for (QuestionLinks link : links) {
+					if (protectedSources.contains(link.sourceId()) || protectedContexts.contains(link.contextId())) {
+						withheld.add(link.questionId());
+					}
+				}
+			} while (withheld.size() != previousSize);
+			return Set.copyOf(withheld);
+		} catch (SQLException exception) {
+			throw new IllegalStateException("Could not read annual mock examination reservations", exception);
+		}
+	}
+
+	/**
+	 * Resolves operational output scope from the same database as applicability.
+	 *
+	 * @param subject requested Subject
+	 * @return fresh permitted output scope
+	 * @throws IllegalStateException if authority is unavailable or output is
+	 *                               prohibited
+	 */
+	public ContributorCorpusScope resolveCorpusScope(Subject subject) {
+		return new ContributorCorpusScopeResolver(database).requireOutput(subject);
 	}
 
 	@Override

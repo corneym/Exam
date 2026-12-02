@@ -19,6 +19,7 @@ import au.edu.eq.questionbank.model.Unit;
 import au.edu.eq.questionbank.service.revision.RevisionCorpus;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusScope;
+import au.edu.eq.questionbank.service.revision.RevisionCorpusStatistics;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlan;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
 import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
@@ -125,15 +126,17 @@ public final class RevisionExportService {
 
 	/**
 	 * Builds and validates a revision site in a sibling staging directory, then
-	 * moves it to a destination that must not already exist. Failed staging output
-	 * is removed; publication uses an atomic move when supported by the filesystem.
+	 * publishes it after revalidating operational authority and annual mock
+	 * examination reservations.
 	 *
 	 * @param request  the subject and new destination directory
 	 * @param progress synchronous progress callback on the exporting thread
-	 * @return the published location and corpus statistics
-	 * @throws IOException          if the destination exists or export cannot
-	 *                              complete
-	 * @throws NullPointerException if either argument is null
+	 * @return published location and corpus statistics
+	 * @throws IOException           if the destination exists or export cannot
+	 *                               complete
+	 * @throws IllegalStateException if output authority or reservation eligibility
+	 *                               cannot be established or has changed
+	 * @throws NullPointerException  if either argument is null
 	 */
 	public RevisionExportResult export(RevisionExportRequest request, RevisionExportProgressListener progress)
 			throws IOException {
@@ -145,9 +148,7 @@ public final class RevisionExportService {
 		}
 		ContributorCorpusScope authority = requireOutputScope(request.getSubject());
 
-		// Capture one identity for the whole export. Page generation and SCORM
-		// packaging must not obtain separate wall-clock values as a long-running
-		// export progresses.
+		// Capture one identity for the entire export.
 		RevisionExportIdentity exportIdentity = nextExportIdentity();
 		Path destination = request.getDestination().toAbsolutePath().normalize();
 		validateDestination(destination);
@@ -158,7 +159,7 @@ public final class RevisionExportService {
 		Files.createDirectories(parent);
 		String destinationName = destination.getFileName().toString();
 
-		// Stage beside the destination so publication can use a same-filesystem move.
+		// Stage beside the destination to permit a same-filesystem move.
 		Path staging = parent.resolve(destinationName + ".staging-" + UUID.randomUUID()).normalize();
 		if (!staging.getParent().equals(parent)) {
 			throw new IOException("Revision export staging directory escaped destination parent");
@@ -172,9 +173,6 @@ public final class RevisionExportService {
 			corpus = fullCorpus;
 		}
 		progress.update("Planning revision presentation...", 0, 0);
-
-		// Legacy/internal callers may still use automatic safe grouping. New UI exports
-		// carry the user's explicit choice.
 		RevisionPresentationPlan presentationPlan;
 		if (request.hasGroupingMode()) {
 			presentationPlan = presentationPlanner.plan(corpus, request.getGroupingMode());
@@ -198,21 +196,22 @@ public final class RevisionExportService {
 					sharedContextAssets, exportIdentity);
 			List<Path> htmlFiles = htmlRenderer.render(corpus, staging);
 			progress.update("Validating export...", 0, 0);
-
-			// Check the complete site before exposing it at the requested destination.
 			validator.validate(staging, corpus, htmlFiles, questionAssets, answerAssets, sharedContextAssets);
 			progress.update("Publishing export...", 0, 0);
 			if (!authority.equals(requireOutputScope(request.getSubject()))) {
-				throw new IOException("Corpus authority changed during revision generation. Retry the export.");
+				throw new IOException("Corpus authority changed during revision generation. " + "Retry the export.");
 			}
+
+			// Reject stale eligibility before exposing generated content.
+			requireUnchangedMockReservations(request.getSubject(), corpus.getStatistics());
 			promote(staging, destination);
 			promoted = true;
 			progress.update("Export complete.", 1, 1);
 			return new RevisionExportResult(destination, corpus.getStatistics(), exportIdentity);
 		} finally {
 
-			// Only unfinished staging belongs to cleanup; successful publication retains
-			// the destination.
+			// Successful publication retains the destination; failed generation
+			// removes only the unfinished staging directory.
 			if (!promoted && Files.exists(staging)) {
 				deleteRecursively(staging);
 			}
@@ -231,18 +230,6 @@ public final class RevisionExportService {
 		}
 		RevisionCorpus corpus = corpusBuilder.build(subject);
 		return corpusScope.findNonEmptyUnits(corpus);
-	}
-
-	/**
-	 * Resolves fresh output authority for enclosing output workflows.
-	 *
-	 * @param subject requested Subject
-	 * @return current permitted scope
-	 * @throws IllegalStateException if authority cannot be established or output is
-	 *                               prohibited
-	 */
-	public ContributorCorpusScope requireOutputScope(Subject subject) {
-		return corpusBuilder.requireOutputScope(subject);
 	}
 
 	/**
@@ -281,6 +268,32 @@ public final class RevisionExportService {
 		RevisionCorpus fullCorpus = corpusBuilder.build(subject);
 		RevisionCorpus scopedCorpus = corpusScope.selectUnits(fullCorpus, selectedUnitIds);
 		return presentationPlanner.isDescriptorGroupingAvailable(scopedCorpus);
+	}
+
+	/**
+	 * Resolves fresh output authority for enclosing output workflows.
+	 *
+	 * @param subject requested Subject
+	 * @return current permitted scope
+	 * @throws IllegalStateException if authority cannot be established or output is
+	 *                               prohibited
+	 */
+	public ContributorCorpusScope requireOutputScope(Subject subject) {
+		return corpusBuilder.requireOutputScope(subject);
+	}
+
+	/**
+	 * Verifies that annual mock examination eligibility still matches the corpus
+	 * used to generate revision output.
+	 *
+	 * @param subject    requested Subject
+	 * @param statistics original generated corpus statistics
+	 * @throws IllegalStateException if authority or reservation eligibility is
+	 *                               unavailable or has changed
+	 * @throws NullPointerException  if either argument is null
+	 */
+	public void requireUnchangedMockReservations(Subject subject, RevisionCorpusStatistics statistics) {
+		corpusBuilder.requireUnchangedMockReservations(subject, statistics);
 	}
 
 	private void deleteRecursively(Path root) throws IOException {
