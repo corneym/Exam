@@ -105,8 +105,10 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.RadioButton;
+import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.TitledPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Modality;
@@ -583,25 +585,43 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		robot.interact(() -> {
 			assertEquals("subject-snapshot-refresh-confirmation", preview.getId());
 			assertEquals("Refresh " + subjectName, preview.getHeaderText());
-			assertTrue(preview.getContent() instanceof TextArea);
-			TextArea comparison = (TextArea) preview.getContent();
-			assertEquals("subject-snapshot-refresh-comparison", comparison.getId());
+			Label authority = (Label) preview.lookup("#subject-refresh-authority");
+			assertNotNull(authority);
+			for (String expected : List.of("Eligible newer snapshot", "Latest accepted snapshot:", "Incoming snapshot:",
+					"The originating installation remains authoritative.",
+					"The destination Subject will remain read-only.")) {
+				assertTrue(authority.getText().contains(expected),
+						"Missing refresh authority information: " + expected);
+			}
+			TableView<?> summary = (TableView<?>) preview.lookup("#subject-refresh-summary");
+			assertNotNull(summary);
+			assertFalse(summary.isEditable());
+			assertFalse(summary.getItems().isEmpty());
+			List<String> columns = summary.getColumns().stream().map(TableColumn::getText).toList();
+			assertTrue(columns.containsAll(List.of("Content", "Added", "Corrected")));
+
+			// Neither of these application refresh fixtures removes content.
+			assertFalse(columns.contains("Removed"));
+			TextArea comparison = (TextArea) preview.lookup("#subject-snapshot-refresh-comparison");
+			assertNotNull(comparison);
 			assertFalse(comparison.isEditable());
-			String content = comparison.getText();
-			for (String expected : List.of("Eligible newer snapshot", "Originating installation:",
-					"Originating Subject identity:", "Latest accepted snapshot:", "Incoming snapshot:",
-					"Accepted package:", "Incoming package:", "The originating installation remains authoritative.",
-					"The destination Subject will remain read-only.", "RECORD COMPARISON", "Additions:", "Updates:",
-					"Removals:", "Revision-only changes:", "Unchanged:", "MANAGED ASSET COMPARISON",
-					"Subject names cannot change during refresh.",
+			TitledPane technical = (TitledPane) preview.lookup("#subject-refresh-technical-details");
+			assertNotNull(technical);
+			assertFalse(technical.isExpanded());
+			String technicalContent = ((TextArea) technical.getContent()).getText();
+			for (String expected : List.of("Originating installation:", "Originating Subject identity:",
+					"Accepted package:", "Incoming package:")) {
+				assertTrue(technicalContent.contains(expected), "Missing technical authority information: " + expected);
+			}
+			Label notice = (Label) preview.lookup("#subject-refresh-notice");
+			assertNotNull(notice);
+			for (String expected : List.of("Subject names cannot change during refresh.",
 					"A verified full backup will be created automatically",
 					"Cancelling now will not change the database")) {
-				assertTrue(content.contains(expected), "Missing refresh comparison information: " + expected);
+				assertTrue(notice.getText().contains(expected), "Missing refresh safety information: " + expected);
 			}
-			ButtonType approve = preview.getButtonTypes().stream()
-					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OK_DONE).findFirst().orElseThrow();
-			assertEquals("Approve Subject Refresh", approve.getText());
-			assertTrue(preview.getButtonTypes().contains(ButtonType.CANCEL));
+			assertEquals(List.of(SubjectRefreshReviewDialog.APPROVE, ButtonType.CANCEL), preview.getButtonTypes());
+			assertFalse(preview.lookupButton(SubjectRefreshReviewDialog.APPROVE).isDisabled());
 		});
 		return preview;
 	}
@@ -2332,21 +2352,25 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		startSnapshotImport(this, newerArchive);
 		DialogPane preview = assertSnapshotRefreshPreview(robot, "Engineering");
 		robot.interact(() -> {
-			String comparison = ((TextArea) preview.getContent()).getText();
-			assertTrue(comparison.contains(originalAuthority.originInstallationId().toString()), comparison);
-			assertTrue(comparison.contains(originalAuthority.originSubjectPortableId().toString()), comparison);
-			assertTrue(comparison.contains(originalAuthority.latestPackageId().toString()), comparison);
-			assertTrue(comparison.contains(inspection.fingerprint().packageId().toString()), comparison);
-			assertTrue(comparison.contains("Question:"), comparison);
-			assertTrue(comparison.contains("marks: 2 → 5"), comparison);
-			assertTrue(comparison.contains("Update: subjects/Engineering/exams/questions.pdf"), comparison);
-			assertTrue(comparison.contains("""
-					Asset totals:
-					Additions: 0
-					Updates: 1
-					Removals: 0
-					Unchanged: 2
-					"""), comparison);
+			TitledPane technical = (TitledPane) preview.lookup("#subject-refresh-technical-details");
+			String technicalContent = ((TextArea) technical.getContent()).getText();
+			assertTrue(technicalContent.contains(originalAuthority.originInstallationId().toString()));
+			assertTrue(technicalContent.contains(originalAuthority.originSubjectPortableId().toString()));
+			assertTrue(technicalContent.contains(originalAuthority.latestPackageId().toString()));
+			assertTrue(technicalContent.contains(inspection.fingerprint().packageId().toString()));
+			TextArea details = (TextArea) preview.lookup("#subject-snapshot-refresh-comparison");
+			String comparison = details.getText();
+			assertTrue(comparison.contains("QCAA 2025 — External Assessment / Paper 1"), comparison);
+			assertTrue(comparison.contains("Corrected: Question 1"), comparison);
+			assertTrue(comparison.contains("Marks: 2 → 5"), comparison);
+			assertTrue(comparison.contains("Corrected: Source PDF — questions.pdf"), comparison);
+
+			// Technical authority identities must not dominate the ordinary review.
+			assertFalse(comparison.contains(originalAuthority.originInstallationId().toString()));
+			assertFalse(comparison.contains(originalAuthority.originSubjectPortableId().toString()));
+			TableView<?> summary = (TableView<?>) preview.lookup("#subject-refresh-summary");
+			assertTrue(summary.getItems().contains(new SubjectRefreshReviewModel.Summary("Questions", 0, 1, 0, 0)));
+			assertTrue(summary.getItems().contains(new SubjectRefreshReviewModel.Summary("Assets", 0, 1, 0, 0)));
 		});
 
 		// Even a comparison containing actual record and asset
@@ -2478,18 +2502,16 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		startSnapshotImport(this, newerArchive);
 		DialogPane preview = assertSnapshotRefreshPreview(robot, "Engineering");
 		robot.interact(() -> {
-			String comparison = ((TextArea) preview.getContent()).getText();
-			assertTrue(comparison.contains("The reviewed content is unchanged."));
+			TextArea details = (TextArea) preview.lookup("#subject-snapshot-refresh-comparison");
+			String comparison = details.getText();
+			assertTrue(comparison.contains("No changes to Subject content."));
 			assertTrue(comparison.contains("Approval will advance the accepted snapshot evidence"));
-			assertTrue(comparison.contains("""
-					Record totals:
-					Additions: 0
-					Updates: 0
-					Removals: 0
-					Revision-only changes: 0
-					"""));
-			assertTrue(comparison.contains("No changed records."));
-			assertTrue(comparison.contains("No changed managed assets."));
+			assertTrue(comparison.contains("without modifying existing records or asset bytes."));
+			TableView<?> summary = (TableView<?>) preview.lookup("#subject-refresh-summary");
+			assertEquals(List.of(new SubjectRefreshReviewModel.Summary("Total changes", 0, 0, 0, 0)),
+					summary.getItems());
+			assertEquals(List.of("Content", "Added", "Corrected"),
+					summary.getColumns().stream().map(TableColumn::getText).toList());
 		});
 		assertEquals(originalCounts, snapshotGraphCounts(database));
 		assertEquals(originalBackups, snapshotBackupFiles(applicationConfig));
@@ -2521,8 +2543,8 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		startSnapshotImport(this, newerArchive);
 		DialogPane secondPreview = assertSnapshotRefreshPreview(robot, "Engineering");
 		robot.interact(() -> {
-			String comparison = ((TextArea) secondPreview.getContent()).getText();
-			assertTrue(comparison.contains("The reviewed content is unchanged."));
+			TextArea comparison = (TextArea) secondPreview.lookup("#subject-snapshot-refresh-comparison");
+			assertTrue(comparison.getText().contains("No changes to Subject content."));
 		});
 		fireSnapshotDialogButton(robot, secondPreview, ButtonBar.ButtonData.OK_DONE);
 		awaitSnapshotRefreshSuccess(robot, "Engineering");
