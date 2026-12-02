@@ -78,8 +78,8 @@ abstract class ContributionArchiveFixture {
 	@TempDir
 	Path directory;
 
-	Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> activeIdentities(
-			SqliteDatabase database) throws SQLException {
+	Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> activeIdentities(SqliteDatabase database)
+			throws SQLException {
 		var identities = new SqlitePortableIdentityRepository(database);
 		Map<EntityType, Map<Long, SqlitePortableIdentityRepository.Identity>> result = new HashMap<>();
 		for (EntityType type : EntityType.values()) {
@@ -228,8 +228,8 @@ abstract class ContributionArchiveFixture {
 		return fixture(includeOriginalImage, includeReviewedBooklets, false);
 	}
 
-	Fixture fixture(boolean includeOriginalImage, boolean includeReviewedBooklets,
-			boolean includeUnansweredQuestion) throws Exception {
+	Fixture fixture(boolean includeOriginalImage, boolean includeReviewedBooklets, boolean includeUnansweredQuestion)
+			throws Exception {
 		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
 		ApplicationConfig contributor = ApplicationConfig.fromDataRoot(directory.resolve("contributor"));
 		Files.createDirectories(coordinator.dataRoot());
@@ -551,15 +551,14 @@ abstract class ContributionArchiveFixture {
 		}
 	}
 
-	void mergeRefreshContribution(SqliteDatabase master, ManagedDataLayout layout, Path contribution)
-			throws Exception {
+	void mergeRefreshContribution(SqliteDatabase master, ManagedDataLayout layout, Path contribution) throws Exception {
 		UUID packageId = new MasterContributionIntake(master).receive(contribution).received().packageId();
 		var review = new MasterContributionDecisionLedger(master).recordMerge(packageId);
 		new MasterContributionApplicationCoordinator(master).execute(review.reviewId(), contribution, layout);
 	}
 
-	PendingPublication pendingPublication(Fixture fixture, ContributionPublicationJournal.State state,
-			String filename) throws Exception {
+	PendingPublication pendingPublication(Fixture fixture, ContributionPublicationJournal.State state, String filename)
+			throws Exception {
 		insertContributorQuestion(fixture, "Uncertain publication work");
 		Path databaseBackup = directory.resolve(filename + ".before-publication.db");
 		fixture.contributor().createConsistentSnapshot(databaseBackup);
@@ -978,8 +977,7 @@ abstract class ContributionArchiveFixture {
 		assertTrue(snapshot.delta().candidates().isEmpty());
 	}
 
-	void restoreContributorFixture(Fixture fixture, Path databaseBackup, Path subjectsBackup)
-			throws IOException {
+	void restoreContributorFixture(Fixture fixture, Path databaseBackup, Path subjectsBackup) throws IOException {
 		Path databasePath = ApplicationConfig.fromDataRoot(fixture.contributorRoot()).databasePath();
 		Files.deleteIfExists(Path.of(databasePath + "-wal"));
 		Files.deleteIfExists(Path.of(databasePath + "-shm"));
@@ -995,7 +993,7 @@ abstract class ContributionArchiveFixture {
 	record Fixture(SqliteDatabase master, SqliteDatabase contributor, Path contributorRoot, UUID assignmentId) {
 	}
 
-	record PendingPublication(ContributionPublicationJournal journal,
-			ContributionPublicationJournal.Attempt attempt, ExamWorkManifest manifest, Path destination, Path staging) {
+	record PendingPublication(ContributionPublicationJournal journal, ContributionPublicationJournal.Attempt attempt,
+			ExamWorkManifest manifest, Path destination, Path staging) {
 	}
 }

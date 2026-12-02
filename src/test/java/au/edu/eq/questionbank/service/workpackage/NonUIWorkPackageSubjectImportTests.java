@@ -5,12 +5,12 @@ import org.junit.platform.suite.api.SelectClasses;
 import org.junit.platform.suite.api.Suite;
 
 /**
- * Runs Subject snapshot export, import, refresh, publication, authority
- * validation tests.
+ * Runs Subject graph import, refresh planning and deletion regressions.
  */
 @Suite
-@SelectClasses({ PortableSemanticImportIntegrationTest.class, SubjectImportAssetStagerTest.class, SubjectImportCurriculumMappingsTest.class,
-		SubjectImportGraphWriterAssignmentTest.class, SubjectImportSnapshotFingerprintTest.class, SubjectRefreshChangeClassifierTest.class,
+@SelectClasses({ PortableSemanticImportIntegrationTest.class, SubjectImportAssetStagerTest.class,
+		SubjectImportCurriculumMappingsTest.class, SubjectImportGraphWriterAssignmentTest.class,
+		SubjectImportSnapshotFingerprintTest.class, SubjectRefreshChangeClassifierTest.class,
 		SubjectRefreshIdentityNormaliserTest.class, SubjectRefreshPlanTest.class, SubjectDeletionServiceTest.class })
 @ExcludeTags("ui")
 public class NonUIWorkPackageSubjectImportTests {

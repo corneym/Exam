@@ -43,13 +43,12 @@ class SuiteConfigurationTest {
 		var document = factory.newDocumentBuilder().parse(Path.of("pom.xml").toFile());
 		var xpath = XPathFactory.newInstance().newXPath();
 		assertEquals("**/NonUITests.java", xpath.evaluate("/project/properties/test.suite", document).trim());
-		assertEquals("**/UITests.java", xpath.evaluate(
-				"/project/profiles/profile[id='ui-tests']/properties/test.suite", document).trim());
-		String headless = xpath.evaluate(
-				"/project/profiles/profile[id='headless-ui-tests']/properties/test.suite", document);
-		assertEquals(names(UiSuitePartitionCoverageTest.PARTITIONS),
-				Arrays.stream(headless.trim().split(",")).map(String::trim)
-						.map(value -> value.replace("**/", "")).sorted().toList());
+		assertEquals("**/UITests.java",
+				xpath.evaluate("/project/profiles/profile[id='ui-tests']/properties/test.suite", document).trim());
+		String headless = xpath.evaluate("/project/profiles/profile[id='headless-ui-tests']/properties/test.suite",
+				document);
+		assertEquals(names(UiSuitePartitionCoverageTest.PARTITIONS), Arrays.stream(headless.trim().split(","))
+				.map(String::trim).map(value -> value.replace("**/", "")).sorted().toList());
 	}
 
 	@Test
@@ -57,8 +56,8 @@ class SuiteConfigurationTest {
 		Set<String> discovered = SuitePartitionCoverage.discover(DiscoveryProbe.class);
 		assertEquals(Set.of("method:" + DiscoveryProbe.class.getName() + "#disabled()",
 				"method:" + DiscoveryProbe.class.getName() + "#parameterised(int)"), discovered);
-		assertTrue(SuitePartitionCoverage.discover(DisabledProbe.class).contains(
-				"method:" + DisabledProbe.class.getName() + "#disabledByClass()"));
+		assertTrue(SuitePartitionCoverage.discover(DisabledProbe.class)
+				.contains("method:" + DisabledProbe.class.getName() + "#disabledByClass()"));
 	}
 
 	private static List<String> names(Class<?>[] suites) {
@@ -67,14 +66,16 @@ class SuiteConfigurationTest {
 
 	private static List<String> workflowSuites(String filename) throws Exception {
 		String workflow = Files.readString(Path.of(".github", "workflows", filename));
-		List<String> suites = Pattern.compile("(?m)^\\s+suite: (\\w+Tests\\.java)\\s*$").matcher(workflow)
-				.results().map(match -> match.group(1)).sorted().toList();
+		List<String> suites = Pattern.compile("(?m)^\\s+suite: ([^\\s#]+)").matcher(workflow).results()
+				.map(match -> match.group(1)).sorted().toList();
 		assertEquals(suites.size(), new TreeSet<>(suites).size(), "Duplicate workflow matrix suite");
 		return suites;
 	}
 
-	// These fixtures deliberately fail if the guard ever executes instead of discovers.
+	// These fixtures deliberately fail if the guard ever executes instead of
+	// discovers.
 	static class DiscoveryProbe {
+
 		@Disabled("Discovery fixture: must remain visible in the inventory")
 		@Test
 		void disabled() {
@@ -90,6 +91,7 @@ class SuiteConfigurationTest {
 
 	@Disabled("Discovery fixture: class-level disabling must not hide methods")
 	static class DisabledProbe {
+
 		@Test
 		void disabledByClass() {
 			throw new AssertionError("Discovery executed a disabled class");

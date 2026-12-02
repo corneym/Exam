@@ -58,8 +58,8 @@ final class SuitePartitionCoverage {
 	}
 
 	static Set<String> discover(Class<?> suite) {
-		TestPlan plan = LauncherFactory.create().discover(LauncherDiscoveryRequestBuilder.request()
-				.selectors(DiscoverySelectors.selectClass(suite)).build());
+		TestPlan plan = LauncherFactory.create().discover(
+				LauncherDiscoveryRequestBuilder.request().selectors(DiscoverySelectors.selectClass(suite)).build());
 		Set<String> identifiers = new TreeSet<>();
 		Set<String> disabled = new TreeSet<>();
 		for (TestIdentifier root : plan.getRoots()) {
@@ -71,8 +71,8 @@ final class SuitePartitionCoverage {
 
 					// Parameterised methods are containers at discovery time, not test leaves.
 					// Keep them, and disabled methods, in the required inventory.
-					String method = "method:" + methodSource.getClassName() + "#" + methodSource.getMethodName()
-							+ "(" + methodSource.getMethodParameterTypes() + ")";
+					String method = "method:" + methodSource.getClassName() + "#" + methodSource.getMethodName() + "("
+							+ methodSource.getMethodParameterTypes() + ")";
 					identifiers.add(method);
 					if (AnnotationSupport.isAnnotated(methodSource.getJavaClass(), Disabled.class)
 							|| AnnotationSupport.isAnnotated(methodSource.getJavaMethod(), Disabled.class)) {

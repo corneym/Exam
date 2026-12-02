@@ -13,7 +13,13 @@ import au.edu.eq.questionbank.service.workpackage.NonUIWorkPackageSubjectPublica
 
 class NonUiSuitePartitionCoverageTest {
 
-	static final Class<?>[] PARTITIONS = { NonUIRepositoryAssessmentTests.class, NonUIRepositoryCurriculumTests.class, NonUIRepositoryIdentityTests.class, NonUIRepositorySqliteTests.class, NonUIWorkPackageArchivesTests.class, NonUIWorkPackageApplicationTests.class, NonUIWorkPackagePublicationTests.class, NonUIWorkPackageAssignmentsTests.class, NonUIWorkPackageContributionsTests.class, NonUIWorkPackageSubjectImportTests.class, NonUIWorkPackageSubjectCoordinatorTests.class, NonUIWorkPackageSubjectPublicationTests.class, NonUIServiceTests.class, NonUIServiceRecoveryTests.class, NonUICoreTests.class, NonUIImportOutputTests.class };
+	static final Class<?>[] PARTITIONS = { NonUIRepositoryAssessmentTests.class, NonUIRepositoryCurriculumTests.class,
+			NonUIRepositoryIdentityTests.class, NonUIRepositorySqliteTests.class, NonUIWorkPackageArchivesTests.class,
+			NonUIWorkPackageApplicationTests.class, NonUIWorkPackagePublicationTests.class,
+			NonUIWorkPackageAssignmentsTests.class, NonUIWorkPackageContributionsTests.class,
+			NonUIWorkPackageSubjectImportTests.class, NonUIWorkPackageSubjectCoordinatorTests.class,
+			NonUIWorkPackageSubjectPublicationTests.class, NonUIServiceTests.class, NonUIServiceRecoveryTests.class,
+			NonUICoreTests.class, NonUIImportOutputTests.class };
 
 	@Test
 	void everyNonUiTestIsAssignedExactlyOnce() {
