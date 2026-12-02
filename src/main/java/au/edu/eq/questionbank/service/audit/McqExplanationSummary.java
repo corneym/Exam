@@ -5,8 +5,9 @@ package au.edu.eq.questionbank.service.audit;
  *
  * @param explanationCapableBookletCount booklets whose assigned AnswerFile
  *                                       declares explanation material
- * @param eligibleQuestionCount          answered MCQs eligible for explanation
- *                                       capture
+ * @param eligibleQuestionCount          all MCQs requiring explanations,
+ *                                       regardless of ordinary Answer
+ *                                       completeness
  * @param capturedExplanationCount       eligible MCQs with captured explanation
  *                                       regions
  */
@@ -34,13 +35,9 @@ public record McqExplanationSummary(int explanationCapableBookletCount, int elig
 	/**
 	 * Returns eligible MCQs that have no captured explanation regions.
 	 *
-	 * @return outstanding optional explanation count
+	 * @return outstanding required explanation count
 	 */
 	public int missingExplanationCount() {
-
-		// Ordinary A-D Answer completeness remains unchanged. This separate count
-		// identifies outstanding explanation work required by explanation-capable
-		// booklets.
 		return eligibleQuestionCount - capturedExplanationCount;
 	}
 }
