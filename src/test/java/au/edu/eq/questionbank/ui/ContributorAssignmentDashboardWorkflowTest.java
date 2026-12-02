@@ -1078,6 +1078,7 @@ class ContributorAssignmentDashboardWorkflowTest {
 		ComboBox<SqliteContributorAssignmentSessionRepository.Session> assignments = field("assignmentSelector",
 				ComboBox.class);
 		CorpusDashboardPane originalDashboard = field("corpusDashboardPane", CorpusDashboardPane.class);
+		DashboardRefreshProgress progress = field("corpusDashboardRefreshProgress", DashboardRefreshProgress.class);
 		Supplier<List<Question>> originalLoader = field("workingSubjectQuestionSnapshotLoader", Supplier.class);
 		CountDownLatch entered = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
@@ -1094,10 +1095,21 @@ class ContributorAssignmentDashboardWorkflowTest {
 			robot.interact(() -> assignments.getSelectionModel().select(second));
 			assertTrue(entered.await(10, TimeUnit.SECONDS));
 
+			// Progress must already be available during the preliminary
+			// capture refresh, before the Dashboard snapshot worker starts.
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> WaitForAsyncUtils.asyncFx(() -> progress.isPending() && progress.isVisible()).get());
+			robot.interact(() -> {
+				assertTrue(originalDashboard.isDisabled());
+				assertTrue(progress.isPending());
+			});
+
 			// Supersede the blocked assignment refresh without waiting
 			// for its background retrieval to finish.
 			robot.interact(() -> assignments.getSelectionModel().select(first));
 			awaitDashboardExam(robot, first.examLocalId(), 2);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> WaitForAsyncUtils.asyncFx(() -> !progress.isPending() && !progress.isVisible()).get());
 			assertEquals(first.assignmentId(), sessions().active().orElseThrow().assignmentId());
 			release.countDown();
 			Thread worker = obsoleteWorker.get();
@@ -1112,6 +1124,11 @@ class ContributorAssignmentDashboardWorkflowTest {
 				assertEquals(1, exams.getItems().size());
 				assertEquals(first.examLocalId(), exams.getItems().getFirst().exam().getId());
 				assertFalse(originalDashboard.isDisabled());
+
+				// The obsolete callback cannot reacquire progress or alter
+				// the current assignment's capture snapshots.
+				assertFalse(progress.isPending());
+				assertFalse(progress.isVisible());
 				assertCaptureSnapshots(first.examLocalId());
 			});
 		} finally {
