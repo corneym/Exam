@@ -75,6 +75,9 @@ final class SqlitePortableIdentityAudit {
 	}
 
 	private static void verifyAliasTargets(Connection connection) throws SQLException {
+		String deletionJoin = tableExists(connection, "subject_deletion_entities") ? """
+				LEFT JOIN subject_deletion_entities deleted ON deleted.portable_id = a.canonical_portable_id
+				""" : "LEFT JOIN portable_entity_retirements deleted ON 1 = 0";
 		String cacheEvictionJoin = tableExists(connection, "portable_entity_cache_evictions") ? """
 				LEFT JOIN portable_entity_cache_evictions evicted
 				    ON evicted.portable_id = a.canonical_portable_id
@@ -90,10 +93,12 @@ final class SqlitePortableIdentityAudit {
 				LEFT JOIN portable_entity_retirements retired
 				    ON retired.portable_id = a.canonical_portable_id
 				%s
+				%s
 				WHERE (
 				    live.portable_id IS NULL
 				    AND retired.portable_id IS NULL
 				    AND evicted.portable_id IS NULL
+				    AND deleted.portable_id IS NULL
 				)
 				   OR (
 				    live.portable_id IS NOT NULL
@@ -107,8 +112,9 @@ final class SqlitePortableIdentityAudit {
 				    evicted.portable_id IS NOT NULL
 				    AND evicted.entity_type <> a.entity_type
 				)
+				   OR (deleted.portable_id IS NOT NULL AND deleted.entity_type <> a.entity_type)
 				LIMIT 1
-				""").formatted(cacheEvictionJoin))) {
+				""").formatted(cacheEvictionJoin, deletionJoin))) {
 			throw new SQLException("Alias targets a missing or incorrect canonical entity");
 		}
 		if (exists(connection, """

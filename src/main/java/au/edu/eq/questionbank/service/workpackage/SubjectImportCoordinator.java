@@ -147,6 +147,8 @@ public final class SubjectImportCoordinator {
 
 						// Revalidate absence by both name and originating identity.
 						requireNewSubjectDestination(connection, plan.reviewedIncoming());
+						UUID deletionId = SubjectReinstallation.eligible(connection, database,
+								new SubjectImportSnapshotFingerprint().inspectEvidence(staged.archive()));
 						requireNewSubjectProviders(connection, plan, decoded);
 						gate.requireIntact(packageId, backup);
 						journal.publishFiles(packageId);
@@ -159,6 +161,11 @@ public final class SubjectImportCoordinator {
 
 						// Authority, graph and terminal history commit atomically.
 						recordNewSubjectAuthority(connection, plan, canonical);
+						if (deletionId != null) {
+							SubjectDeletionStore.execute(connection,
+									"INSERT INTO subject_reinstallations VALUES (?, ?)", deletionId.toString(),
+									packageId.toString());
+						}
 						connection.commit();
 						committed = true;
 					} catch (SQLException | IOException | RuntimeException failure) {
