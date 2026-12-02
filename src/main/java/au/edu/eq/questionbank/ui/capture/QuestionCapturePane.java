@@ -236,6 +236,7 @@ public final class QuestionCapturePane extends VBox {
 	private PdfSession sharedContextPreviewSession;
 	private Runnable questionSaveCommittedHandler = () -> {
 	};
+	private long issuedImportedQuestionId = -1L;
 
 	/**
 	 * Creates the question-capture workflow and its repository integration.
@@ -1202,13 +1203,17 @@ public final class QuestionCapturePane extends VBox {
 		// Question-side work without entering ordinary new-Question capture.
 		newQuestionCaptureActive = false;
 		questionWorkBox.setDisable(false);
+		boolean issued = isIssuedImportedQuestion();
 		questionCodeField.setText(question.getQuestionCode());
 		marksField.setText(Integer.toString(question.getMarks()));
 		if (question.hasSharedContext()) {
 			sharedContextCapturePane.selectContext(question.getSharedContext());
 		}
 		curriculumSelectorPane.selectClassificationPath(question.getClassification());
-		curriculumSelectorPane.setClassificationControlsDisabled(false);
+
+		// Coordinator-issued classification is authoritative.
+		// Ordinary locally owned imported Questions remain editable.
+		curriculumSelectorPane.setClassificationControlsDisabled(issued);
 		curriculumSelectorPane.setSyllabusContextLocked(true);
 		cancelQuestionEditButton.setVisible(false);
 		cancelQuestionEditButton.setManaged(false);
@@ -1216,7 +1221,7 @@ public final class QuestionCapturePane extends VBox {
 		questionCodeField.setDisable(true);
 		marksField.setDisable(true);
 		loadResponseType(question);
-		setResponseTypeDisabled(false);
+		setResponseTypeDisabled(issued);
 		refreshSharedContextControls();
 	}
 
@@ -1454,6 +1459,32 @@ public final class QuestionCapturePane extends VBox {
 		updateMarksFieldForResponseType();
 	}
 
+	private String assignedCompletionValidationError(Question question, SharedQuestionContext selectedContext,
+			boolean pendingContext) {
+		if (question.isSourceCaptureRequired()) {
+			return "Source recapture requires coordinator action.";
+		}
+		if (!question.getContentParts().isEmpty()) {
+			return "Existing coordinator-owned Question content " + "cannot be replaced.";
+		}
+		if (pendingContext) {
+			return "Only the coordinator may create Shared Context " + "for an assigned Question.";
+		}
+		if (selectedContext != null
+				&& (!question.hasSharedContext() || selectedContext.getId() != question.getSharedContext().getId())) {
+			return "Only the coordinator may change the assigned " + "Shared Context relationship.";
+		}
+		if (question.isSharedContextUnresolved()) {
+			return "The issued Question requires missing Shared Context. "
+					+ "The coordinator must resolve this metadata.";
+		}
+
+		// An absent Shared Context is authoritative when the issued
+		// Question does not require one. Do not infer a relationship
+		// from another Question or SourceQuestion.
+		return null;
+	}
+
 	private List<Question> backfillDerivedSourceQuestions(long parentOperationId) {
 		List<Question> questions;
 		try (PerformanceOperation corpus = performanceRecorder.start("capture.question.imported.backfill.corpus",
@@ -1476,6 +1507,13 @@ public final class QuestionCapturePane extends VBox {
 					}
 					String sourceCode = SourceQuestionCodeParser.derive(question.getQuestionCode());
 					if (sourceCode == null) {
+						continue;
+					}
+
+					// Check authority before creating a SourceQuestion
+					// or attempting to repair the existing relationship.
+					// A missing issued relationship remains coordinator-owned.
+					if (!questionCaptureService.canAutomaticallyRepairQuestionRelationships(question)) {
 						continue;
 					}
 					ExamBooklet booklet = question.getBooklet();
@@ -1622,6 +1660,26 @@ public final class QuestionCapturePane extends VBox {
 			return sharedContextCapturePane.canAcceptAutomaticClipboardImage();
 		}
 		return currentSelection == null;
+	}
+
+	private boolean canAutomaticallyReconcileSharedContext(SourceQuestion sourceQuestion, List<Question> questions) {
+		long sourceId = sourceQuestion.getId();
+		for (Question question : questions) {
+			if (!question.hasSourceQuestion() || question.getSourceQuestion().getId() != sourceId) {
+				continue;
+			}
+			if (question.hasSharedContext()) {
+				continue;
+			}
+
+			// Source-wide reconciliation updates every missing link.
+			// One protected Question makes the entire automatic
+			// relationship repair inappropriate.
+			if (!questionCaptureService.canAutomaticallyRepairQuestionRelationships(question)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private void cancelLegacyQuestionSplit() {
@@ -1959,12 +2017,30 @@ public final class QuestionCapturePane extends VBox {
 	}
 
 	private void configureImportedQuestionSavePresentation(Question question) {
+		if (isIssuedImportedQuestion()) {
+			saveQuestionButton.setText("Save Question");
+			String validationError = assignedCompletionValidationError(question,
+					sharedContextCapturePane.getSelectedContext(),
+					sharedContextCapturePane.hasPendingAutomaticContext());
+			if (validationError != null) {
+				showCaptureHint(validationError);
+				return;
+			}
+			if (question.getResponseType() == QuestionResponseType.UNKNOWN) {
+				showCaptureHint("Capture or paste the Question content. " + "Response type is unresolved and must be "
+						+ "corrected by the coordinator.");
+				return;
+			}
+			showCaptureHint("Capture or paste the Question content. " + "Question metadata is coordinator-owned.");
+			return;
+		}
 		if (question.isSourceCaptureRequired()) {
 			saveQuestionButton.setText("Save Recapture");
 
-			// Independent image content remains valid after PDF replacement; only the
-			// source-dependent PDF content must be captured again.
-			showCaptureHint("The Question PDF was replaced. Preserved image content is shown below; "
+			// Independent image content remains valid after PDF
+			// replacement; only source-dependent PDF content
+			// must be captured again.
+			showCaptureHint("The Question PDF was replaced. " + "Preserved image content is shown below; "
 					+ "capture at least one replacement PDF region.");
 			return;
 		}
@@ -2483,8 +2559,15 @@ public final class QuestionCapturePane extends VBox {
 		if (sharedContextLookupError != null) {
 			return sharedContextLookupError;
 		}
+		if (isIssuedImportedQuestion()) {
+
+			// Issued Question validation uses only the coordinator's
+			// existing relationship, not inferred sibling relationships.
+			return assignedCompletionValidationError(importedQuestion, sharedContextCapturePane.getSelectedContext(),
+					sharedContextCapturePane.isCaptureMode() || sharedContextCapturePane.hasPendingAutomaticContext());
+		}
 		if (sharedContextCapturePane.isCaptureMode()) {
-			return "Capture the shared context region and click Add Context before saving the question.";
+			return "Capture the shared context region and click " + "Add Context before saving the question.";
 		}
 		String sourceCode = SourceQuestionCodeParser.derive(questionCodeField.getText());
 		ExamBooklet booklet = bookletSupplier.get();
@@ -2774,6 +2857,14 @@ public final class QuestionCapturePane extends VBox {
 		if (refreshingSharedContextControls) {
 			return;
 		}
+
+		// An issued Question cannot establish or change a Shared Context
+		// relationship, even if a programmatic selection reaches this listener.
+		if (isIssuedImportedQuestion()) {
+			setSharedContextCheckBoxSelected(false);
+			refreshSaveButtonState();
+			return;
+		}
 		try {
 			if (isNewIndependentMcqCapture()) {
 				handleIndependentMcqSharedContextOptionChanged(selected);
@@ -2818,6 +2909,10 @@ public final class QuestionCapturePane extends VBox {
 			return true;
 		}
 		return currentSharedContextContentParts().contains(new ImageSharedContextContentPart(pngBytes));
+	}
+
+	private boolean isIssuedImportedQuestion() {
+		return importedQuestion != null && importedQuestion.getId() == issuedImportedQuestionId;
 	}
 
 	private boolean isNewIndependentMcqCapture() {
@@ -2895,17 +2990,33 @@ public final class QuestionCapturePane extends VBox {
 
 	private void loadImportedQuestion(Question question) {
 		Question previousQuestion = importedQuestion;
+		long previousIssuedQuestionId = issuedImportedQuestionId;
 		if (question != previousQuestion && hasAcceptedRegions() && !questionTargetChangeAllowed.getAsBoolean()) {
 			restoreImportedQuestionSelection(previousQuestion);
 			return;
 		}
 		if (question != null) {
 
-			// Publish the intended target before booklet activation. Activating a different
-			// Working Subject can rebuild this queue.
+			// Determine ownership before publishing the new target.
+			// Listeners triggered during booklet activation must already
+			// know whether the target's metadata is coordinator-owned.
+			boolean issued;
+			try {
+				issued = questionCaptureService.isIssuedQuestionInActiveAssignment(question.getId());
+			} catch (IllegalStateException failure) {
+				restoreImportedQuestionSelection(previousQuestion);
+				showAlert(Alert.AlertType.ERROR, "Question ownership could not be established.",
+						"The selected Question cannot be opened for capture.", failure);
+				return;
+			}
+			issuedImportedQuestionId = issued ? question.getId() : -1L;
+
+			// Publish the intended target before booklet activation.
+			// Activating a different Working Subject can rebuild this queue.
 			importedQuestion = question;
 			if (!importedQuestionActivationHandler.test(question)) {
 				importedQuestion = previousQuestion;
+				issuedImportedQuestionId = previousIssuedQuestionId;
 				restoreImportedQuestionSelection(previousQuestion);
 				return;
 			}
@@ -2914,6 +3025,7 @@ public final class QuestionCapturePane extends VBox {
 			}
 		} else {
 			importedQuestion = null;
+			issuedImportedQuestionId = -1L;
 		}
 		clearRegions();
 		sharedContextCapturePane.refreshForCurrentBooklet();
@@ -2929,9 +3041,9 @@ public final class QuestionCapturePane extends VBox {
 		}
 		if (importedQuestion.isSourceCaptureRequired()) {
 
-			// Replacement has already deleted obsolete PDF regions. Any remaining content
-			// is independent image content and must form the starting assembly for
-			// recapture rather than being discarded.
+			// Replacement has already deleted obsolete PDF regions.
+			// Any remaining content is independent image content and
+			// must form the starting assembly for recapture.
 			pendingContentParts.addAll(importedQuestion.getContentParts());
 			refreshRegionPreviews();
 			setRegionCountLabel(pendingContentParts.size());
@@ -3318,6 +3430,13 @@ public final class QuestionCapturePane extends VBox {
 						// same context. No transaction is necessary.
 						continue;
 					}
+
+					// Automatic repair must never change a coordinator-issued
+					// Question or another Question outside writable authority.
+					// Preserve the entire group when repair is prohibited.
+					if (!canAutomaticallyReconcileSharedContext(sourceQuestion, questions)) {
+						continue;
+					}
 					try (PerformanceOperation apply = performanceRecorder
 							.start("capture.question.imported.reconcile.apply", scan.id())) {
 						try {
@@ -3415,6 +3534,26 @@ public final class QuestionCapturePane extends VBox {
 			sharedContextCapturePane.cancelAutomaticContext();
 		}
 		showMcqSharedContextOption();
+	}
+
+	private void refreshIssuedSharedContextControls() {
+
+		// Discard transient context state belonging to an earlier capture
+		// target. Only the issued relationship may be displayed.
+		clearIndependentMcqSharedContextState();
+		hideSharedContextControls();
+		firstRegionSharedContextCheckBox.setDisable(true);
+		if (importedQuestion.hasSharedContext()) {
+			sharedContextCapturePane.selectContext(importedQuestion.getSharedContext());
+			showSharedContextStatus("Assigned shared context — coordinator-owned.");
+			return;
+		}
+		if (importedQuestion.isSharedContextUnresolved()) {
+			showSharedContextRequiredStatus(
+					"Shared context is unresolved. " + "The coordinator must correct this metadata.");
+			return;
+		}
+		showSharedContextStatus("No shared context assigned — coordinator-owned.");
 	}
 
 	private void refreshMultipartSharedContextControls(long parentOperationId) {
@@ -3557,7 +3696,12 @@ public final class QuestionCapturePane extends VBox {
 		// An error from a previous Question code must not persist
 		// after the user changes code or the stored data is corrected.
 		sharedContextLookupError = null;
-		if (isNewIndependentMcqCapture()) {
+		if (isIssuedImportedQuestion()) {
+
+			// Issued Questions use only their existing relationships.
+			// Ordinary capture inference must not augment those relationships.
+			refreshIssuedSharedContextControls();
+		} else if (isNewIndependentMcqCapture()) {
 			refreshIndependentMcqSharedContextControls();
 		} else {
 			clearIndependentMcqSharedContextState();
@@ -3873,8 +4017,13 @@ public final class QuestionCapturePane extends VBox {
 
 	private QuestionResponseType selectedResponseType() {
 
-		// No selected radio button represents an unresolved response type.
+		// An issued UNKNOWN response type must remain UNKNOWN.
+		// Capturing missing Question content does not authorise
+		// the contributor to resolve coordinator-owned metadata.
 		if (responseTypeGroup.getSelectedToggle() == null) {
+			if (isIssuedImportedQuestion() && importedQuestion.getResponseType() == QuestionResponseType.UNKNOWN) {
+				return QuestionResponseType.UNKNOWN;
+			}
 			return null;
 		}
 		return (QuestionResponseType) responseTypeGroup.getSelectedToggle().getUserData();
@@ -4445,13 +4594,16 @@ public final class QuestionCapturePane extends VBox {
 			return;
 		}
 		String validationError = findQuestionDetailsValidationError();
+		if (validationError == null && isIssuedImportedQuestion()) {
+			validationError = findSharedContextValidationError();
+		}
 		if (validationError == null && sharedContextCapturePane.isCaptureMode()) {
-			validationError = "Capture the shared context region and click Add Context before continuing.";
+			validationError = "Capture the shared context region and click " + "Add Context before continuing.";
 		}
 		if (validationError == null && legacySplitCaptureState != null && legacySplitCaptureState.definition
 				.sharedContextChoice() == LegacyQuestionSplitDialog.SharedContextChoice.CAPTURE_NEW_SHARED_CONTEXT
 				&& !sharedContextCapturePane.hasPendingAutomaticRegion()) {
-			validationError = "Capture the shared context before continuing with the split.";
+			validationError = "Capture the shared context before continuing " + "with the split.";
 		}
 		if (validationError != null) {
 			showAlert(Alert.AlertType.WARNING, "Question is incomplete.", validationError);
@@ -4462,9 +4614,9 @@ public final class QuestionCapturePane extends VBox {
 			return;
 		}
 
-		// Only ordinary new capture may add a previously unknown top-level
-		// Question. Decide once the code and content are valid, before Save
-		// starts any background persistence or busy overlay.
+		// Only ordinary new capture may add a previously unknown
+		// top-level Question. Decide once the code and content
+		// are valid, before Save starts background persistence.
 		if (!confirmNewTopLevelQuestionBeyondExpected()) {
 			return;
 		}
@@ -4472,7 +4624,15 @@ public final class QuestionCapturePane extends VBox {
 	}
 
 	private String validateStoredQuestion(SqliteQuestionCaptureService.Request request) {
-		if (request.operation() != SqliteQuestionCaptureService.Operation.IMPORTED) {
+		if (request.operation() == SqliteQuestionCaptureService.Operation.IMPORTED) {
+
+			// Re-evaluate authoritative ownership on the background
+			// worker rather than trusting cached JavaFX control state.
+			if (questionCaptureService.isIssuedQuestionInActiveAssignment(request.existingQuestion().getId())) {
+				return assignedCompletionValidationError(request.existingQuestion(), request.selectedSharedContext(),
+						request.pendingSharedContext() != null);
+			}
+		} else {
 			Long excludedQuestionId = request.existingQuestion() == null ? null : request.existingQuestion().getId();
 			boolean duplicate = questionCaptureService.hasConflictingQuestionCode(request.booklet(),
 					request.questionCode(), excludedQuestionId);

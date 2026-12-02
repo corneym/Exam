@@ -1,6 +1,5 @@
 package au.edu.eq.questionbank.ui;
 
-import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -36,6 +35,7 @@ import au.edu.eq.questionbank.ApplicationPaths;
 import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.ConfigurationException;
 import au.edu.eq.questionbank.ManagedDataLayout;
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.diagnostics.PerformanceCorpusCheckpointRecorder;
 import au.edu.eq.questionbank.diagnostics.PerformanceDiagnosticsPreferences;
 import au.edu.eq.questionbank.diagnostics.PerformanceFxStallProbe;
@@ -974,7 +974,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void applyDashboardAuthority(CorpusDashboardPane dashboard, CorpusDashboardSnapshot snapshot) {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.authority.publish")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.authority.publish")) {
 			UUID expectedAssignmentId = activeAssignmentContext == null ? null
 					: activeAssignmentContext.session().assignmentId();
 			if (!Objects.equals(expectedAssignmentId, snapshot.assignmentId())) {
@@ -3996,7 +3996,7 @@ public class QuestionBankApplication extends Application {
 				// Preserve the existing Dashboard layout and publish
 				// the refreshed data and authority in the same FX callback.
 				corpusDashboardPane.setApplicabilityReviewState(snapshot.reviewedBookletIds());
-				try (var selection = DashboardPerformanceScope.start("dashboard.selection.restore")) {
+				try (var _ = DashboardPerformanceScope.start("dashboard.selection.restore")) {
 					corpusDashboardPane.replaceData(snapshot.examStatuses(), snapshot.questions(),
 							snapshot.mappingCoverages(), snapshot.curriculumAvailable(), preferredQuestionId);
 				}
@@ -5621,6 +5621,11 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void showContributorAssignmentInstallationFailure(Throwable failure) {
+		showAlert(Alert.AlertType.ERROR, "Import Contributor Assignment", "The assignment could not be installed.",
+				failureMessage(failure), failure);
+	}
+
 	private void showCorpusDashboardBookletQuestionCorrection(Question question) {
 
 		// Dashboard Capture Questions was pressed on a selected
@@ -5629,7 +5634,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showCorpusDashboardHome() {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.visibility")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.visibility")) {
 			if (applicationBody == null || corpusDashboardHomePane == null) {
 				return;
 			}
@@ -7141,8 +7146,19 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive) {
-		Task<WorkAssignmentInstallationCoordinator.Result> task = new ApplicationBackgroundTask<>(
-				() -> new WorkAssignmentInstallationCoordinator(config).install(archive));
+		Task<WorkAssignmentInstallationCoordinator.Result> task = new ApplicationBackgroundTask<>(() -> {
+			var installer = new WorkAssignmentInstallationCoordinator(config);
+			try {
+				return installer.install(archive);
+			} catch (WorkAssignmentInstallationCoordinator.ProviderApprovalRequiredException required) {
+
+				// Ordinary assignment installation authorises compatible
+				// shared-provider reconciliation. The service revalidates
+				// the exact archive, identities and revision evidence
+				// before committing the approved mapping.
+				return installer.install(archive, required.approval());
+			}
+		});
 		startContributorAssignmentInstallation(primaryStage, task);
 	}
 
@@ -7165,8 +7181,9 @@ public class QuestionBankApplication extends Application {
 					+ "after all records and assets have been committed.");
 			progress.getDialogPane().setGraphic(new ProgressIndicator(ProgressIndicator.INDETERMINATE_PROGRESS));
 
-			// Hide affects presentation only. The operation owns the application until
-			// installation and the subsequent capture/Dashboard refresh have finished.
+			// Hiding the progress dialog does not interrupt installation.
+			// The operation retains ownership until installation and the
+			// subsequent application refresh have completed.
 			progress.getButtonTypes().setAll(new ButtonType("Hide", ButtonBar.ButtonData.CANCEL_CLOSE));
 			task.setOnSucceeded(_ -> {
 				progress.close();
@@ -7180,9 +7197,7 @@ public class QuestionBankApplication extends Application {
 			task.setOnFailed(_ -> {
 				finishContributorAssignmentInstallation(request);
 				progress.close();
-				showAlert(Alert.AlertType.ERROR, "Import Contributor Assignment",
-						"The assignment could not be installed.", failureMessage(task.getException()),
-						task.getException());
+				showContributorAssignmentInstallationFailure(task.getException());
 			});
 			task.setOnCancelled(_ -> {
 				finishContributorAssignmentInstallation(request);

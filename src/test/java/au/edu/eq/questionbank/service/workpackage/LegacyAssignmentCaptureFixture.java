@@ -16,19 +16,35 @@ import au.edu.eq.questionbank.importer.legacy.LegacyQuestionMetadataImporter;
 import au.edu.eq.questionbank.model.ExamBookletQuestionFormat;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.QuestionRegion;
-import au.edu.eq.questionbank.service.document.SourceDocumentHashService;
+import au.edu.eq.questionbank.model.QuestionResponseType;
+import au.edu.eq.questionbank.model.SharedContextStatus;
+import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
+import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
-import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionCaptureService;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteSharedQuestionContextRepository;
+import au.edu.eq.questionbank.repository.assessment.SqliteSourceQuestionRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
+import au.edu.eq.questionbank.service.document.SourceDocumentHashService;
 
 public record LegacyAssignmentCaptureFixture(ApplicationConfig coordinator, SqliteDatabase database,
 		ApplicationConfig contributor, SqliteDatabase contributorDatabase, UUID assignment) {
 
 	public static LegacyAssignmentCaptureFixture create(Path directory) throws Exception {
+		return create(directory, false);
+	}
+
+	public static Question question(SqliteDatabase database, String code) {
+		return new SqliteQuestionRepository(database).findAll().stream()
+				.filter(question -> question.getQuestionCode().equals(code)).findFirst().orElseThrow();
+	}
+
+	public static LegacyAssignmentCaptureFixture create(Path directory, boolean unresolvedMultipartResponseType)
+			throws Exception {
 		var coordinator = ApplicationConfig.fromDataRoot(directory.resolve("coordinator"));
 		Files.createDirectories(coordinator.dataRoot());
 		var database = new SqliteDatabase(coordinator.databasePath());
@@ -59,7 +75,7 @@ public record LegacyAssignmentCaptureFixture(ApplicationConfig coordinator, Sqli
 				new SourceDocumentHashService().sha256(answerPdf));
 		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
 			statement.executeUpdate(
-					"UPDATE exams SET expected_question_booklet_count = 1, expected_answer_file_count = 1");
+					"UPDATE exams SET " + "expected_question_booklet_count = 1, " + "expected_answer_file_count = 1");
 		}
 		Path workbook = directory.resolve("legacy.xlsx");
 		try (var book = new XSSFWorkbook()) {
@@ -84,6 +100,22 @@ public record LegacyAssignmentCaptureFixture(ApplicationConfig coordinator, Sqli
 		}
 		new LegacyQuestionMetadataImporter(database).importWorkbook(workbook, "Physics", "2019");
 		new SqliteQuestionCaptureService(database).save(request(question(database, "10")));
+		if (unresolvedMultipartResponseType) {
+
+			// Establish deliberately unresolved coordinator metadata
+			// in this disposable fixture before issuing the assignment.
+			// The worker database and immutable baseline are never altered.
+			try (var connection = database.openConnection(); var statement = connection.prepareStatement("""
+					UPDATE questions
+					SET response_type = 'UNKNOWN'
+					WHERE id = ?
+					""")) {
+				statement.setLong(1, question(database, "6a").getId());
+				if (statement.executeUpdate() != 1) {
+					throw new IllegalStateException("Could not prepare unresolved Question fixture");
+				}
+			}
+		}
 		UUID assignment = UUID.randomUUID();
 		Path archive = directory.resolve("physics.examwork");
 		new WorkAssignmentIssuanceService(database, layout).issue(new WorkAssignmentExporter.Request(booklet.getExam(),
@@ -94,12 +126,91 @@ public record LegacyAssignmentCaptureFixture(ApplicationConfig coordinator, Sqli
 		contributorDatabase.initialiseSchema();
 		assertTrue(new SqliteQuestionRepository(contributorDatabase).findAll().isEmpty());
 		new WorkAssignmentInstallationCoordinator(contributor).install(archive);
+		if (unresolvedMultipartResponseType) {
+			assertTrue(question(contributorDatabase, "6a").getResponseType() == QuestionResponseType.UNKNOWN);
+		}
 		return new LegacyAssignmentCaptureFixture(coordinator, database, contributor, contributorDatabase, assignment);
 	}
 
-	public static Question question(SqliteDatabase database, String code) {
-		return new SqliteQuestionRepository(database).findAll().stream()
-				.filter(question -> question.getQuestionCode().equals(code)).findFirst().orElseThrow();
+	public static LegacyAssignmentCaptureFixture createWithIncompleteRelationships(Path directory) throws Exception {
+		var initial = create(directory.resolve("initial"));
+		var database = initial.database();
+
+// Release the initial disposable assignment through the
+// normal coordinator lifecycle before preparing new metadata.
+		new WorkAssignmentLedger(database).closeWithoutReturn(initial.assignment(),
+				"Prepare incomplete relationship regression fixture");
+		Question original = question(database, "6a");
+		assertTrue(original.hasSourceQuestion());
+		var booklet = original.getBooklet();
+		var sourceQuestion = original.getSourceQuestion();
+		var contextRepository = new SqliteSharedQuestionContextRepository(database);
+		var context = contextRepository.save(booklet, "Question 6 assigned context",
+				List.of(new SharedQuestionContextRegion(1, .1, .05, .7, .1)));
+		var writer = new SqliteQuestionWriter(database);
+
+// Question 6a has no context, but another part of its
+// SourceQuestion already has an established context.
+		writer.insertQuestion(booklet, "6b", "", 4, List.of(), original.getClassification(), false, sourceQuestion,
+				context, QuestionResponseType.WRITTEN_RESPONSE);
+
+// Question 6c deliberately lacks the derived SourceQuestion
+// relationship that ordinary imported-queue repair would create.
+		writer.insertQuestion(booklet, "6c", "", 4, List.of(), original.getClassification(), false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+
+// Question 6d explicitly requires missing Shared Context.
+// This defect belongs to the coordinator and must not
+// be resolved by the contributor.
+		writer.insertQuestion(booklet, "6d", "", 4, List.of(), original.getClassification(), true, sourceQuestion, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		new SqliteSourceQuestionRepository(database).updateSharedContextStatus(sourceQuestion,
+				SharedContextStatus.PRESENT);
+		UUID assignment = UUID.randomUUID();
+		Path archive = directory.resolve("incomplete-relationships.examwork");
+		new WorkAssignmentIssuanceService(database, new ManagedDataLayout(initial.coordinator().dataRoot()))
+				.issue(new WorkAssignmentExporter.Request(booklet.getExam(), assignment, UUID.randomUUID(),
+						"Relationship regression contributor", true, archive));
+		var contributor = ApplicationConfig.fromDataRoot(directory.resolve("relationship-contributor"));
+		Files.createDirectories(contributor.dataRoot());
+		var contributorDatabase = new SqliteDatabase(contributor.databasePath());
+		contributorDatabase.initialiseSchema();
+		assertTrue(new SqliteQuestionRepository(contributorDatabase).findAll().isEmpty());
+		new WorkAssignmentInstallationCoordinator(contributor).install(archive);
+		return new LegacyAssignmentCaptureFixture(initial.coordinator(), database, contributor, contributorDatabase,
+				assignment);
+	}
+
+	public static LegacyAssignmentCaptureFixture createWithTwoUncapturedParts(Path directory) throws Exception {
+		var initial = create(directory.resolve("initial"));
+		var database = initial.database();
+
+		// Release the disposable initial assignment before preparing
+		// additional coordinator-owned Question metadata.
+		new WorkAssignmentLedger(database).closeWithoutReturn(initial.assignment(),
+				"Prepare multipart coordinator correction fixture");
+		Question original = question(database, "6a");
+		assertTrue(original.hasSourceQuestion());
+		var booklet = original.getBooklet();
+		var sourceQuestion = original.getSourceQuestion();
+
+		// Both parts are issued without Shared Context.
+		// The worker must capture their bodies independently.
+		new SqliteQuestionWriter(database).insertQuestion(booklet, "6b", "", original.getMarks(), List.of(),
+				original.getClassification(), false, sourceQuestion, null, QuestionResponseType.WRITTEN_RESPONSE);
+		UUID assignment = UUID.randomUUID();
+		Path archive = directory.resolve("multipart-correction.examwork");
+		new WorkAssignmentIssuanceService(database, new ManagedDataLayout(initial.coordinator().dataRoot()))
+				.issue(new WorkAssignmentExporter.Request(booklet.getExam(), assignment, UUID.randomUUID(),
+						"Multipart regression contributor", true, archive));
+		var contributor = ApplicationConfig.fromDataRoot(directory.resolve("multipart-contributor"));
+		Files.createDirectories(contributor.dataRoot());
+		var contributorDatabase = new SqliteDatabase(contributor.databasePath());
+		contributorDatabase.initialiseSchema();
+		assertTrue(new SqliteQuestionRepository(contributorDatabase).findAll().isEmpty());
+		new WorkAssignmentInstallationCoordinator(contributor).install(archive);
+		return new LegacyAssignmentCaptureFixture(initial.coordinator(), database, contributor, contributorDatabase,
+				assignment);
 	}
 
 	public static SqliteQuestionCaptureService.Request request(Question question) {

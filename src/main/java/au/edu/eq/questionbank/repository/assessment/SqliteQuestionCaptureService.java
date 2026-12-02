@@ -24,6 +24,7 @@ import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
 import au.edu.eq.questionbank.model.SourceQuestion;
 import au.edu.eq.questionbank.model.SourceQuestionCodeParser;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
+import au.edu.eq.questionbank.repository.sqlite.SqliteCoordinatorExamLockRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
 
@@ -53,6 +54,44 @@ public final class SqliteQuestionCaptureService {
 		this.questionWriter = new SqliteQuestionWriter(database);
 		this.sourceQuestionRepository = new SqliteSourceQuestionRepository(database);
 		this.sharedContextRepository = new SqliteSharedQuestionContextRepository(database);
+	}
+
+	/**
+	 * Determines whether automatic relationship repair may be attempted for a
+	 * persisted Question.
+	 * <p>
+	 * Coordinator-issued Questions, Questions outside the writable contributor
+	 * scope, imported read-only Questions and Questions belonging to locked
+	 * coordinator Exams are excluded.
+	 * <p>
+	 * This read-only decision is advisory. Transactional writers must independently
+	 * enforce the current authority rules.
+	 *
+	 * @param question persisted Question from the current corpus snapshot
+	 * @return true if automatic relationship repair may be attempted
+	 * @throws NullPointerException  if question is null
+	 * @throws IllegalStateException if authority information cannot be read
+	 */
+	public boolean canAutomaticallyRepairQuestionRelationships(Question question) {
+		Objects.requireNonNull(question, "question");
+		try (Connection connection = database.openConnection()) {
+			try {
+				new SqliteContributorBaselineWriteGuard().requireMutable(connection, EntityType.QUESTION,
+						question.getId());
+			} catch (IllegalStateException protectedQuestion) {
+
+				// Automatic repair is optional. An authority restriction
+				// must prevent repair without preventing inspection or
+				// permitted body-only capture.
+				return false;
+			}
+
+			// The coordinator must not repair metadata while the Exam
+			// is assigned to a contributor.
+			return new SqliteCoordinatorExamLockRepository(database).find(question.getExam().getId()).isEmpty();
+		} catch (SQLException failure) {
+			throw new IllegalStateException("Could not establish Question relationship repair authority", failure);
+		}
 	}
 
 	/**
@@ -196,6 +235,36 @@ public final class SqliteQuestionCaptureService {
 			}
 		} catch (SQLException failure) {
 			throw new IllegalStateException("Could not check stored Question code", failure);
+		}
+	}
+
+	/**
+	 * Determines whether a persisted Question belongs to the immutable baseline of
+	 * the currently selected contributor assignment.
+	 * <p>
+	 * This read-only query allows capture controls to distinguish
+	 * coordinator-issued Questions from contributor-created Questions. A false
+	 * result does not itself grant permission to modify a Question.
+	 *
+	 * @param questionId positive persisted Question identifier
+	 * @return true if the Question was issued in the active assignment
+	 * @throws IllegalArgumentException if the identifier is not positive
+	 * @throws IllegalStateException    if the Question is outside the permitted
+	 *                                  capture scope or its ownership cannot be
+	 *                                  determined
+	 */
+	public boolean isIssuedQuestionInActiveAssignment(long questionId) {
+		if (questionId < 1) {
+			throw new IllegalArgumentException("Question ID must be positive");
+		}
+		try (Connection connection = database.openConnection()) {
+
+			// Use the same authoritative baseline determination as
+			// initial assigned Question completion.
+			return new SqliteContributorBaselineWriteGuard().assignedQuestionBaseline(connection, questionId)
+					.isPresent();
+		} catch (SQLException failure) {
+			throw new IllegalStateException("Could not determine assigned Question ownership", failure);
 		}
 	}
 

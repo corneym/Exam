@@ -9,6 +9,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -74,26 +75,49 @@ public final class WorkAssignmentInstallationCoordinator {
 	 * Installs or safely reactivates a validated whole-Exam assignment.
 	 *
 	 * <p>
-	 * New installations publish their verified graph and baseline through the
-	 * existing managed-asset recovery protocol. Reimporting an unchanged,
-	 * previously removed assignment reuses its existing graph and evidence.
-	 *
-	 * <p>
-	 * Submitted assignments cannot be reopened for capture. Reimporting a
-	 * previously installed package never overwrites locally captured work. A new
-	 * assignment installs its complete authoritative baseline after any submitted
-	 * or explicitly removed unchanged predecessor has been disposed; historical
-	 * reconciliation is not consulted.
+	 * Newly discovered shared-provider equivalences require explicit approval
+	 * before installation can proceed.
 	 *
 	 * @param incomingArchive coordinator-issued .examwork archive
 	 * @return installation result, including replay and recovery information
-	 * @throws IOException          if validation, managed-asset publication or
-	 *                              recovery fails
-	 * @throws SQLException         if installation or contributor state cannot be
-	 *                              persisted
-	 * @throws NullPointerException if incomingArchive is null
+	 * @throws ProviderApprovalRequiredException if a new provider equivalence
+	 *                                           requires explicit approval
+	 * @throws IOException                       if validation, publication or
+	 *                                           recovery fails
+	 * @throws SQLException                      if installation or contributor
+	 *                                           state cannot be persisted
+	 * @throws NullPointerException              if incomingArchive is null
 	 */
 	public Result install(Path incomingArchive) throws IOException, SQLException {
+		return install(incomingArchive, null);
+	}
+
+	/**
+	 * Installs or safely reactivates a validated whole-Exam assignment using
+	 * explicitly approved shared-provider reconciliation evidence.
+	 *
+	 * <p>
+	 * Approval is bound to the exact reviewed archive and provider identities and
+	 * revisions. Provider conflicts are checked before predecessor disposal and
+	 * revalidated in the installation transaction.
+	 *
+	 * <p>
+	 * Reimporting an unchanged installed package does not overwrite captured
+	 * contributor work. Submitted assignments cannot be reopened.
+	 *
+	 * @param incomingArchive coordinator-issued .examwork archive
+	 * @param approval        explicitly reviewed provider equivalences, or null
+	 *                        when no new approval has been granted
+	 * @return installation result, including replay and recovery information
+	 * @throws ProviderApprovalRequiredException if a new provider equivalence
+	 *                                           requires explicit approval
+	 * @throws IOException                       if validation, approval,
+	 *                                           publication or recovery fails
+	 * @throws SQLException                      if installation or contributor
+	 *                                           state cannot be persisted
+	 * @throws NullPointerException              if incomingArchive is null
+	 */
+	public Result install(Path incomingArchive, ProviderApproval approval) throws IOException, SQLException {
 		Objects.requireNonNull(incomingArchive, "incomingArchive");
 		Path source = incomingArchive.toAbsolutePath().normalize();
 		Path root = config.dataRoot().resolve(".assignment-install-staging");
@@ -106,8 +130,8 @@ public final class WorkAssignmentInstallationCoordinator {
 			var inspection = new WorkAssignmentPackageInspector().inspect(source, ApplicationVersion.current(),
 					SqliteDatabase.latestSchemaVersion());
 
-			// Reject local Subject ownership before terminal-return disposal,
-			// predecessor replacement or managed-file publication can begin.
+			// Preserve the authoritative Subject boundary before any
+			// disposal or publication.
 			new WorkAssignmentInstallationAuthority(database).requireInstallable(inspection.manifest());
 			UUID assignmentId = inspection.manifest().assignmentId();
 			UUID packageId = inspection.manifest().packageId();
@@ -115,7 +139,7 @@ public final class WorkAssignmentInstallationCoordinator {
 				new ContributorAssignmentCorpusDisposalService(database, new ManagedDataLayout(config.dataRoot()))
 						.releaseSubmitted(assignmentId, lock);
 				throw new IOException("This assignment has already been submitted. "
-						+ "It cannot be reopened by importing the original work package.");
+						+ "It cannot be reopened by importing " + "the original work package.");
 			}
 			var existing = sessions.find(assignmentId);
 			if (existing.isPresent()) {
@@ -126,54 +150,35 @@ public final class WorkAssignmentInstallationCoordinator {
 						.orElseThrow(() -> new SQLException("Installed assignment visibility is unavailable"));
 				if (state == SqliteContributorAssignmentVisibilityRepository.State.SUBMITTED) {
 					throw new IOException("This assignment has already been submitted. "
-							+ "It cannot be reopened by importing the original work package.");
+							+ "It cannot be reopened by importing " + "the original work package.");
 				}
 				if (state == SqliteContributorAssignmentVisibilityRepository.State.REMOVED) {
 
-					// Reuse the original installation and its assets. Do not overwrite
-					// captured data or manufacture a new assignment identity.
+					// Reuse the original graph and immutable evidence.
 					new ContributorAssignmentRemovalService(database).reactivate(assignmentId);
 				}
 				sessions.select(assignmentId);
 				return new Result(assignmentId, packageId, true, false);
 			}
+			ProviderApproval required;
+
+			// Inspect the complete proposed identity mapping before disposing
+			// any predecessor or publishing incoming managed files.
+			try (Connection connection = database.openConnection()) {
+				connection.setAutoCommit(false);
+				required = AssignmentProviderReconciliation.prepare(connection, inspection);
+				connection.rollback();
+			}
+			if (approval == null && !required.providers().isEmpty()) {
+				throw new ProviderApprovalRequiredException(required);
+			}
+			if (approval != null && !approval.equals(required)) {
+				throw new PackageFormatException(
+						"Exam Provider reconciliation changed after review. " + "Review the assignment again.");
+			}
 			releaseSupersededAssignments(inspection, lock);
 			ManagedAssetPublicationRecovery.recoverPending(config, lock);
-			return installNew(source, inspection, lock);
-		}
-	}
-
-	private void releaseSupersededAssignments(WorkAssignmentPackageInspector.Inspection incoming,
-			ManagedAssetPublicationLock lock) throws SQLException, IOException {
-
-		// Fail on ambiguous or wrong-origin identities before disposing any
-		// predecessor.
-		// The graph writer resolves again in its publication transaction.
-		try (Connection connection = database.openConnection()) {
-			AssignmentIdentityProjection projection = new AssignmentIdentityProjection(connection,
-					incoming.manifest().originInstallationId(), incoming.baseline());
-			projection.canonicalRecords(incoming.baseline());
-			projection.canonicalAssets(incoming.assets());
-		}
-		UUID incomingAssignmentId = incoming.manifest().assignmentId();
-		UUID incomingExamId = incoming.manifest().scope().examIds().getFirst();
-		var visibility = new SqliteContributorAssignmentVisibilityRepository(database);
-		var disposal = new ContributorAssignmentCorpusDisposalService(database,
-				new ManagedDataLayout(config.dataRoot()));
-		for (var session : sessions.findAll()) {
-			if (session.assignmentId().equals(incomingAssignmentId)
-					|| !session.masterInstallationId().equals(incoming.manifest().originInstallationId())
-					|| !session.examPortableId().equals(incomingExamId)) {
-				continue;
-			}
-			var state = visibility.find(session.assignmentId())
-					.orElseThrow(() -> new SQLException("Installed predecessor visibility is unavailable"));
-			switch (state) {
-			case SUBMITTED -> disposal.releaseSubmitted(session.assignmentId(), lock);
-			case REMOVED -> disposal.releaseRemovedUnchanged(session.assignmentId(), lock);
-			case ACTIVE -> throw new PackageFormatException(
-					"Another active assignment already owns this Exam. Submit or remove it before installing a replacement.");
-			}
+			return installNew(source, inspection, required, lock);
 		}
 	}
 
@@ -197,7 +202,7 @@ public final class WorkAssignmentInstallationCoordinator {
 	}
 
 	private Result installNew(Path source, WorkAssignmentPackageInspector.Inspection original,
-			ManagedAssetPublicationLock lock) throws IOException, SQLException {
+			ProviderApproval approval, ManagedAssetPublicationLock lock) throws IOException, SQLException {
 		StagedAssignment staged = stager.stage(source);
 		UUID packageId = original.manifest().packageId();
 		UUID assignmentId = original.manifest().assignmentId();
@@ -218,9 +223,13 @@ public final class WorkAssignmentInstallationCoordinator {
 					new WorkAssignmentInstallationAuthority(database).requireInstallable(connection,
 							staged.inspection().manifest());
 
-					// Temporarily suspend the previous assignment
-					// within this transaction only. A rollback
-					// restores its selection automatically.
+					// Revalidate the approval under the writer reservation.
+					// Alias and revision evidence must commit or roll back
+					// together with the complete assignment installation.
+					AssignmentProviderReconciliation.persist(connection, database, staged.inspection(), approval);
+
+					// Temporarily suspend the previous assignment within this
+					// transaction only. Rollback restores its selection.
 					deactivateForInstallation(connection);
 					journal.publishFiles(packageId);
 					Map<Key, Long> installed = new SubjectImportGraphWriter(database).installAssignment(connection,
@@ -230,8 +239,8 @@ public final class WorkAssignmentInstallationCoordinator {
 					requireForeignKeys(connection);
 					journal.verifyPublished(packageId);
 
-					// Activation commits atomically with the
-					// complete graph and immutable session.
+					// Activation commits atomically with the graph, immutable
+					// session and approved identity reconciliation.
 					selectInstalledInTransaction(connection, assignmentId);
 					connection.commit();
 					committed = true;
@@ -285,6 +294,30 @@ public final class WorkAssignmentInstallationCoordinator {
 		return new LocalIds(requiredLocalId(installed, EntityType.SUBJECT, subject),
 				requiredLocalId(installed, EntityType.EXAM, exam),
 				requiredLocalId(installed, EntityType.SYLLABUS_VERSION, currentSyllabus), legacySyllabus);
+	}
+
+	private void releaseSupersededAssignments(WorkAssignmentPackageInspector.Inspection incoming,
+			ManagedAssetPublicationLock lock) throws SQLException, IOException {
+		UUID incomingAssignmentId = incoming.manifest().assignmentId();
+		UUID incomingExamId = incoming.manifest().scope().examIds().getFirst();
+		var visibility = new SqliteContributorAssignmentVisibilityRepository(database);
+		var disposal = new ContributorAssignmentCorpusDisposalService(database,
+				new ManagedDataLayout(config.dataRoot()));
+		for (var session : sessions.findAll()) {
+			if (session.assignmentId().equals(incomingAssignmentId)
+					|| !session.masterInstallationId().equals(incoming.manifest().originInstallationId())
+					|| !session.examPortableId().equals(incomingExamId)) {
+				continue;
+			}
+			var state = visibility.find(session.assignmentId())
+					.orElseThrow(() -> new SQLException("Installed predecessor visibility is unavailable"));
+			switch (state) {
+			case SUBMITTED -> disposal.releaseSubmitted(session.assignmentId(), lock);
+			case REMOVED -> disposal.releaseRemovedUnchanged(session.assignmentId(), lock);
+			case ACTIVE -> throw new PackageFormatException("Another active assignment already owns this Exam. "
+					+ "Submit or remove it before installing " + "a replacement.");
+			}
+		}
 	}
 
 	private long requiredLocalId(Map<Key, Long> installed, EntityType type, UUID portableId) throws SQLException {
@@ -356,6 +389,95 @@ public final class WorkAssignmentInstallationCoordinator {
 			throw new IOException("Contributor assignment staging root is unsafe");
 		}
 		return root;
+	}
+
+	/**
+	 * Reports that installation requires explicit review of compatible shared Exam
+	 * Provider identities before it can proceed.
+	 */
+	public static final class ProviderApprovalRequiredException extends IOException {
+
+		private static final long serialVersionUID = 1L;
+		private final transient ProviderApproval approval;
+
+		private ProviderApprovalRequiredException(ProviderApproval approval) {
+			super("Exam Provider reconciliation requires explicit approval: "
+					+ approval.providers().stream().map(ProviderReconciliation::providerName).toList());
+			this.approval = approval;
+		}
+
+		/**
+		 * Returns the exact archive-bound reconciliation evidence requiring explicit
+		 * review.
+		 *
+		 * @return immutable provider approval request
+		 */
+		public ProviderApproval approval() {
+			return approval;
+		}
+	}
+
+	/**
+	 * Exact content and revision evidence for two independently identified
+	 * representations of the same shared Exam Provider.
+	 *
+	 * @param providerName         exact matching provider name
+	 * @param originInstallationId issuing Coordinator installation
+	 * @param issuedPortableId     originating provider identity
+	 * @param issuedRevisionId     originating provider revision
+	 * @param canonicalPortableId  existing local canonical provider identity
+	 * @param canonicalRevisionId  existing local canonical provider revision
+	 * @param contentSha256        versioned provider content fingerprint
+	 */
+	public record ProviderReconciliation(String providerName, UUID originInstallationId, UUID issuedPortableId,
+			UUID issuedRevisionId, UUID canonicalPortableId, UUID canonicalRevisionId, String contentSha256) {
+
+		/**
+		 * Validates the required reconciliation identities and evidence.
+		 *
+		 * @throws IllegalArgumentException if the name, identities or fingerprint are
+		 *                                  invalid
+		 * @throws NullPointerException     if a required UUID is null
+		 */
+		public ProviderReconciliation {
+			if (providerName == null || providerName.isBlank()) {
+				throw new IllegalArgumentException("Exam Provider name is required");
+			}
+			Objects.requireNonNull(originInstallationId, "originInstallationId");
+			Objects.requireNonNull(issuedPortableId, "issuedPortableId");
+			Objects.requireNonNull(issuedRevisionId, "issuedRevisionId");
+			Objects.requireNonNull(canonicalPortableId, "canonicalPortableId");
+			Objects.requireNonNull(canonicalRevisionId, "canonicalRevisionId");
+			if (issuedPortableId.equals(canonicalPortableId)) {
+				throw new IllegalArgumentException("Provider reconciliation requires distinct identities");
+			}
+			if (contentSha256 == null || !contentSha256.matches("[0-9a-f]{64}")) {
+				throw new IllegalArgumentException("Invalid provider content SHA-256");
+			}
+		}
+	}
+
+	/**
+	 * Exact shared-provider approval request for a reviewed assignment archive.
+	 *
+	 * @param archiveSha256 SHA-256 digest of the reviewed assignment archive
+	 * @param providers     immutable list of provider equivalences requiring
+	 *                      explicit approval
+	 */
+	public record ProviderApproval(String archiveSha256, List<ProviderReconciliation> providers) {
+
+		/**
+		 * Validates the archive digest and defensively copies the equivalences.
+		 *
+		 * @throws IllegalArgumentException if the archive digest is invalid
+		 * @throws NullPointerException     if the provider list or an entry is null
+		 */
+		public ProviderApproval {
+			if (archiveSha256 == null || !archiveSha256.matches("[0-9a-f]{64}")) {
+				throw new IllegalArgumentException("Invalid assignment archive SHA-256");
+			}
+			providers = List.copyOf(Objects.requireNonNull(providers, "providers"));
+		}
 	}
 
 	/**

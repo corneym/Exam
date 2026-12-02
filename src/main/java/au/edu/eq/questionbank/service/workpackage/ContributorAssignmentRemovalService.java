@@ -1,6 +1,5 @@
 package au.edu.eq.questionbank.service.workpackage;
 
-import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +10,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository.State;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
@@ -125,22 +125,6 @@ public final class ContributorAssignmentRemovalService {
 		}
 	}
 
-	private boolean isDisposed(UUID assignmentId) throws SQLException {
-		try (Connection connection = database.openConnection();
-				PreparedStatement statement = connection.prepareStatement("""
-						SELECT 1
-						FROM corpus_disposal_operations
-						WHERE policy = 'CONTRIBUTOR_ASSIGNMENT'
-						  AND scope_id = ?
-						LIMIT 1
-						""")) {
-			statement.setString(1, assignmentId.toString());
-			try (var result = statement.executeQuery()) {
-				return result.next();
-			}
-		}
-	}
-
 	/**
 	 * Removes an unchanged, not-yet-submitted assignment from the active list.
 	 *
@@ -210,14 +194,30 @@ public final class ContributorAssignmentRemovalService {
 		}
 	}
 
+	private boolean isDisposed(UUID assignmentId) throws SQLException {
+		try (Connection connection = database.openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						SELECT 1
+						FROM corpus_disposal_operations
+						WHERE policy = 'CONTRIBUTOR_ASSIGNMENT'
+						  AND scope_id = ?
+						LIMIT 1
+						""")) {
+			statement.setString(1, assignmentId.toString());
+			try (var result = statement.executeQuery()) {
+				return result.next();
+			}
+		}
+	}
+
 	private void requireNoSavedChanges(UUID assignmentId) throws SQLException, IOException {
 		Path directory = Files.createTempDirectory("examwork-assignment-removal-");
 		Path snapshotPath = directory.resolve("contributor-snapshot.db");
 		try {
-			try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.snapshot")) {
+			try (var _ = DashboardPerformanceScope.start("dashboard.removal.snapshot")) {
 				database.createConsistentSnapshot(snapshotPath);
 			}
-			try (var diagnostic = DashboardPerformanceScope.start("dashboard.removal.delta")) {
+			try (var _ = DashboardPerformanceScope.start("dashboard.removal.delta")) {
 				var snapshot = new ContributionSnapshotReader(snapshotPath).read(assignmentId);
 				if (!snapshot.delta().candidates().isEmpty()) {
 					throw new IllegalStateException("This assignment contains saved work and cannot be removed. "
