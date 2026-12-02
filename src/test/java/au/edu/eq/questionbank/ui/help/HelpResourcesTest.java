@@ -15,7 +15,7 @@ class HelpResourcesTest {
 	private static final String HELP_ROOT = "/au/edu/eq/questionbank/help/";
 	private static final String[] REQUIRED_RESOURCES = { "index.html", "getting-started.html", "corpus-dashboard.html",
 			"exam-assets.html", "question-capture.html", "question-search.html", "curriculum.html",
-			"revision-output.html", "data-safety.html", "help.css" };
+			"revision-output.html", "examinations.html", "data-safety.html", "help.css" };
 
 	@Test
 	void allHelpResourcesArePackaged() {
@@ -102,6 +102,7 @@ class HelpResourcesTest {
 		assertTrue(html.contains("href=\"question-search.html\""));
 		assertTrue(html.contains("href=\"curriculum.html\""));
 		assertTrue(html.contains("href=\"revision-output.html\""));
+		assertTrue(html.contains("href=\"examinations.html\""));
 		assertTrue(html.contains("href=\"data-safety.html\""));
 	}
 
