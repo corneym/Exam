@@ -312,6 +312,28 @@ class SubjectDeletionServiceTest {
 	}
 
 	@Test
+	void pendingCleanupPreservesFilesInAReplacementSubjectsDirectory() throws Exception {
+		var config = source("replacement-directory");
+		var db = new SqliteDatabase(config.databasePath());
+		Path retained = config.dataRoot().resolve("subjects/Biology/legacy/retained.xlsx");
+		Files.createDirectories(retained.getParent());
+		Files.writeString(retained, "synthetic retained workbook");
+		var service = new SubjectDeletionService(config, point -> {
+			if (point == SubjectDeletionService.FaultPoint.AFTER_DATABASE_COMMIT)
+				throw new IOException("interrupted");
+		});
+		assertTrue(service.delete(service.inspect(1)).cleanupPending());
+		execute(db, "INSERT INTO subjects VALUES (2, 'Biology')");
+		var pending = ManagedAssetPublicationRecovery.recoverPending(config);
+		assertEquals(1, pending.size());
+		assertTrue(pending.getFirst().problem().contains("live Subject directory"));
+		assertEquals("synthetic retained workbook", Files.readString(retained));
+		assertEquals(1, count(db, "subjects"));
+		assertTrue(Files.exists(config.dataRoot().resolve("subjects/Biology/exams/questions.pdf")));
+		db.verifyIntegrity();
+	}
+
+	@Test
 	void fileChangedAfterBackupIsNotDeletedOrPublishedAsBackedUp() throws Exception {
 		var config = source("backup-race");
 		Path file = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");

@@ -39,6 +39,8 @@ final class SubjectDeletionAssets {
 			Path backupPath) throws SQLException, IOException {
 		Set<Path> preserved = new HashSet<>();
 		Set<Path> candidates = new HashSet<>();
+		Set<Path> otherSubjectRoots = liveSubjectRoots(connection, layout);
+		otherSubjectRoots.remove(layout.subjectDirectory(graph.subjectName()));
 		try (var statement = connection.createStatement();
 				var rows = statement.executeQuery(
 						"""
@@ -69,7 +71,7 @@ final class SubjectDeletionAssets {
 		}
 		try (var archive = new ZipFile(backupPath.toFile())) {
 			for (Path path : candidates) {
-				if (!preserved.contains(path)) {
+				if (!preserved.contains(path) && otherSubjectRoots.stream().noneMatch(path::startsWith)) {
 					String relative = layout.dataRoot().relativize(path).toString().replace('\\', '/');
 					String digest = hash(path);
 					var entry = archive.getEntry(relative);
@@ -92,6 +94,7 @@ final class SubjectDeletionAssets {
 		List<PendingCleanup> pending = new ArrayList<>();
 		try (ManagedAssetRecoveryReferences references = new ManagedAssetRecoveryReferences(config, lock)) {
 			Connection connection = references.connection();
+			Set<Path> liveRoots = liveSubjectRoots(connection, layout);
 			List<String> operations = new ArrayList<>();
 			try (var statement = connection.createStatement();
 					var rows = statement.executeQuery(
@@ -102,7 +105,7 @@ final class SubjectDeletionAssets {
 			}
 			for (String operation : operations) {
 				try {
-					releaseFiles(layout, references, operation, faults);
+					releaseFiles(layout, references, liveRoots, operation, faults);
 					SubjectDeletionStore.execute(connection,
 							"UPDATE subject_deletions SET state = 'COMPLETE' WHERE operation_id = ? AND state = 'CLEANUP'",
 							operation);
@@ -128,7 +131,8 @@ final class SubjectDeletionAssets {
 	}
 
 	private static void releaseFiles(ManagedDataLayout layout, ManagedAssetRecoveryReferences references,
-			String operation, SubjectDeletionService.FaultInjector faults) throws SQLException, IOException {
+			Set<Path> liveRoots, String operation, SubjectDeletionService.FaultInjector faults)
+			throws SQLException, IOException {
 		try (var statement = references.connection().prepareStatement(
 				"SELECT relative_path, content_sha256 FROM subject_deletion_assets WHERE operation_id = ? ORDER BY relative_path")) {
 			statement.setString(1, operation);
@@ -140,6 +144,13 @@ final class SubjectDeletionAssets {
 						throw new IOException("Pending Subject cleanup file has a live reference: " + path);
 					}
 					if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+
+						// A replacement Subject may own retained workbooks without individual
+						// database references. Directory reuse must never authorise their removal.
+						if (liveRoots.stream().anyMatch(path::startsWith)) {
+							throw new IOException(
+									"Pending Subject cleanup file is in a live Subject directory: " + path);
+						}
 						if (!hash(path).equals(rows.getString(2))) {
 							throw new IOException("Pending Subject cleanup file changed: " + path);
 						}
@@ -149,6 +160,17 @@ final class SubjectDeletionAssets {
 				}
 			}
 		}
+	}
+
+	private static Set<Path> liveSubjectRoots(Connection connection, ManagedDataLayout layout) throws SQLException {
+		Set<Path> roots = new HashSet<>();
+		try (var statement = connection.createStatement();
+				var rows = statement.executeQuery("SELECT subject_name FROM subjects")) {
+			while (rows.next()) {
+				roots.add(layout.subjectDirectory(rows.getString(1)));
+			}
+		}
+		return roots;
 	}
 
 	private static void requireOrdinaryPath(ManagedDataLayout layout, Path path) throws IOException {
