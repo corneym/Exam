@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -164,6 +165,65 @@ class BookletCorpusAuditTest {
 		assertFalse(status.questionPdfAvailable());
 		assertTrue(status.hasFinding(BookletCorpusFinding.MISSING_QUESTION_PDF));
 		assertSame(fixture.booklet, status.booklet());
+	}
+
+	@Test
+	void mixedBookletExplanationCoverageIncludesUnansweredMcqs() {
+		ExamBooklet booklet = new ExamBooklet(80, fixture.exam, "Mixed paper",
+				new SourceDocument(81, "Chemistry/2025/mixed.pdf"), ExamBookletQuestionFormat.MIXED, 15);
+		AnswerFile explanations = new AnswerFile(82, fixture.exam, "Solutions",
+				new SourceDocument(83, "Chemistry/2025/solutions.pdf"), true);
+		AnswerRegion explanationRegion = new AnswerRegion(explanations, 1, 0.10, 0.10, 0.70, 0.20);
+		List<Question> questions = new ArrayList<>();
+		for (int i = 1; i <= 10; i++) {
+			questions.add(fixture.multipleChoiceQuestion(100 + i, booklet, Integer.toString(i)));
+		}
+		for (int i = 11; i <= 15; i++) {
+			Question question = fixture.question(100 + i, booklet, Integer.toString(i), null);
+			question.setAnswer(new Answer(200 + i, null, List.of(explanationRegion)));
+			questions.add(question);
+		}
+
+		// All ten MCQs require explanations before any A-D Answers are captured.
+		BookletCorpusStatus initial = BookletCorpusAudit.assess(booklet, questions, explanations, true);
+		assertEquals(15, initial.encounteredTopLevelQuestionCount());
+		assertEquals(new McqExplanationCoverage(true, 10, 0), initial.mcqExplanationCoverage());
+		assertEquals(10, initial.questionSummary().missingAnswer());
+
+		// Capture three complete MCQ Answers with explanations.
+		for (int i = 0; i < 3; i++) {
+			questions.get(i).setAnswer(new Answer(201 + i, "A", List.of(explanationRegion)));
+		}
+		BookletCorpusStatus partial = BookletCorpusAudit.assess(booklet, questions, explanations, true);
+		assertEquals(new McqExplanationCoverage(true, 10, 3), partial.mcqExplanationCoverage());
+		assertEquals(7, partial.mcqExplanationCoverage().missingExplanationCount());
+		assertEquals(7, partial.questionSummary().missingAnswer());
+
+		// Capturing an A-D choice alone must not change explanation coverage.
+		questions.get(3).setAnswer(new Answer(204, "B", List.of()));
+		BookletCorpusStatus answerOnly = BookletCorpusAudit.assess(booklet, questions, explanations, true);
+		assertEquals(new McqExplanationCoverage(true, 10, 3), answerOnly.mcqExplanationCoverage());
+		assertEquals(6, answerOnly.questionSummary().missingAnswer());
+
+		// An existing explanation region counts independently of the A-D choice.
+		questions.get(4).setAnswer(new Answer(205, null, List.of(explanationRegion)));
+		BookletCorpusStatus explanationOnly = BookletCorpusAudit.assess(booklet, questions, explanations, true);
+		assertEquals(new McqExplanationCoverage(true, 10, 4), explanationOnly.mcqExplanationCoverage());
+		assertEquals(6, explanationOnly.questionSummary().missingAnswer());
+
+		// Complete all MCQ Answers and explanations.
+		for (int i = 0; i < 10; i++) {
+			questions.get(i).setAnswer(new Answer(201 + i, "A", List.of(explanationRegion)));
+		}
+		BookletCorpusStatus complete = BookletCorpusAudit.assess(booklet, questions, explanations, true);
+		assertEquals(new McqExplanationCoverage(true, 10, 10), complete.mcqExplanationCoverage());
+		assertEquals(0, complete.mcqExplanationCoverage().missingExplanationCount());
+		assertEquals(0, complete.questionSummary().missingAnswer());
+		assertFalse(complete.requiresAttention());
+
+		// Without the explanation declaration, no explanation work is required.
+		BookletCorpusStatus notRequired = BookletCorpusAudit.assess(booklet, questions, fixture.answerFile, true);
+		assertEquals(new McqExplanationCoverage(false, 0, 0), notRequired.mcqExplanationCoverage());
 	}
 
 	@Test
