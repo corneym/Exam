@@ -2,6 +2,9 @@ package au.edu.eq.questionbank.ui;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,8 +29,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import au.edu.eq.questionbank.service.workpackage.ExamWorkArchiveWriter;
+import au.edu.eq.questionbank.ManagedAssetPublicationLock;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkArchiveValidator;
+import au.edu.eq.questionbank.service.workpackage.ExamWorkArchiveWriter;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkAssetIndex;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkJsonlCodec;
 import au.edu.eq.questionbank.service.workpackage.ExamWorkManifest;
@@ -41,6 +45,54 @@ class WorkPackageImportRouteTest {
 	Path directory;
 
 	@Test
+	void deletesSuccessfullyImportedCopiesOfAllSupportedTypes() throws Exception {
+		Path managed = Files.createDirectory(directory.resolve("managed"));
+		for (ExamWorkPackageType type : List.of(ExamWorkPackageType.SUBJECT_SNAPSHOT,
+				ExamWorkPackageType.WORK_ASSIGNMENT, ExamWorkPackageType.CONTRIBUTION)) {
+			Path inbox = Files.createDirectory(directory.resolve(type.name()));
+			Path original = directory.resolve(type.name() + ".examwork");
+			ExamWorkManifest manifest = writeArchive(original, type);
+			byte[] originalBytes = Files.readAllBytes(original);
+			Path incoming = Files.copy(original, inbox.resolve(original.getFileName()));
+			var source = IncomingArchiveCleanup.capture(incoming, managed);
+			assertNotNull(source);
+			Path deleted = IncomingArchiveCleanup.delete(source, type, manifest.packageId(), sha256(originalBytes),
+					UUID.randomUUID(), "1.0.1", 24);
+			assertEquals(incoming, deleted);
+			assertTrue(Files.notExists(incoming));
+			assertArrayEquals(originalBytes, Files.readAllBytes(original));
+
+			// No permanent archive or temporary deletion directory remains.
+			try (var entries = Files.list(inbox)) {
+				assertTrue(entries.findAny().isEmpty());
+			}
+
+			// The sender's original remains available for reimport.
+			assertEquals(manifest, WorkPackageImportRoute.validate(original, "1.0.1", 24, type));
+
+			// A deleted incoming file cannot be selected for cleanup again.
+			assertNull(IncomingArchiveCleanup.capture(incoming, managed));
+		}
+	}
+
+	@Test
+	void historicalReceiptWithReceiptEntriesIsRecognisedAndExplicitlyUnavailable() throws Exception {
+		Path archive = writeHistoricalReceipt();
+		byte[] original = Files.readAllBytes(archive);
+		var manifest = new ExamWorkArchiveValidator().validate(archive, "1.3.1", 52);
+		assertEquals(ExamWorkPackageType.IMPORT_RECEIPT, manifest.packageType());
+		assertTrue(manifest.entries().stream().anyMatch(entry -> entry.role() == ExamWorkManifest.EntryRole.RECEIPT));
+		for (var route : List.of(ExamWorkPackageType.SUBJECT_SNAPSHOT, ExamWorkPackageType.WORK_ASSIGNMENT,
+				ExamWorkPackageType.CONTRIBUTION)) {
+			PackageFormatException failure = assertThrows(PackageFormatException.class,
+					() -> WorkPackageImportRoute.validate(archive, "1.3.1", 52, route));
+			assertTrue(failure.getMessage().contains("Import receipt acknowledgement is not available."),
+					failure.getMessage());
+		}
+		assertArrayEquals(original, Files.readAllBytes(archive));
+	}
+
+	@Test
 	void matchingPackageTypeDoesNotBypassArchiveValidation() throws Exception {
 		Path archive = directory.resolve("invalid-assignment.examwork");
 		Files.writeString(archive, "Not a valid ZIP archive");
@@ -52,6 +104,86 @@ class WorkPackageImportRouteTest {
 	void receiptCannotBeRequestedAsAnImportOperation() {
 		assertThrows(IllegalArgumentException.class,
 				() -> WorkPackageImportRoute.title(ExamWorkPackageType.IMPORT_RECEIPT));
+	}
+
+	@Test
+	void refusesChangedArchiveOrDifferentEvidence() throws Exception {
+		Path managed = Files.createDirectory(directory.resolve("managed"));
+		Path incoming = directory.resolve("incoming.examwork");
+		ExamWorkManifest manifest = writeArchive(incoming, ExamWorkPackageType.WORK_ASSIGNMENT);
+		byte[] original = Files.readAllBytes(incoming);
+		String digest = sha256(original);
+		UUID localInstallation = UUID.randomUUID();
+		var source = IncomingArchiveCleanup.capture(incoming, managed);
+		assertNotNull(source);
+		assertThrows(IOException.class, () -> IncomingArchiveCleanup.delete(source, ExamWorkPackageType.WORK_ASSIGNMENT,
+				UUID.randomUUID(), digest, localInstallation, "1.0.1", 24));
+		assertThrows(IOException.class, () -> IncomingArchiveCleanup.delete(source, ExamWorkPackageType.WORK_ASSIGNMENT,
+				manifest.packageId(), "0".repeat(64), localInstallation, "1.0.1", 24));
+		assertThrows(IOException.class, () -> IncomingArchiveCleanup.delete(source, ExamWorkPackageType.CONTRIBUTION,
+				manifest.packageId(), digest, localInstallation, "1.0.1", 24));
+		assertArrayEquals(original, Files.readAllBytes(incoming));
+		Files.writeString(incoming, "Replacement content");
+		assertThrows(IOException.class, () -> IncomingArchiveCleanup.delete(source, ExamWorkPackageType.WORK_ASSIGNMENT,
+				manifest.packageId(), digest, localInstallation, "1.0.1", 24));
+		assertEquals("Replacement content", Files.readString(incoming));
+		assertNoDeletionStaging(directory);
+	}
+
+	@Test
+	void refusesManagedEvidenceAndLocallyOriginatedContribution() throws Exception {
+		Path managed = Files.createDirectory(directory.resolve("managed"));
+		Path recoveryDirectory = Files.createDirectories(managed.resolve(".subject-import-staging"));
+		Path recoveryArchive = recoveryDirectory.resolve("incoming.examwork");
+		writeArchive(recoveryArchive, ExamWorkPackageType.SUBJECT_SNAPSHOT);
+		assertNull(IncomingArchiveCleanup.capture(recoveryArchive, managed));
+		assertTrue(Files.isRegularFile(recoveryArchive));
+		Path outbound = directory.resolve("outbound.examwork");
+		ExamWorkManifest manifest = writeArchive(outbound, ExamWorkPackageType.CONTRIBUTION);
+		byte[] original = Files.readAllBytes(outbound);
+		var source = IncomingArchiveCleanup.capture(outbound, managed);
+		assertNotNull(source);
+		assertThrows(IOException.class, () -> IncomingArchiveCleanup.delete(source, ExamWorkPackageType.CONTRIBUTION,
+				manifest.packageId(), sha256(original), manifest.originInstallationId(), "1.0.1", 24));
+		assertArrayEquals(original, Files.readAllBytes(outbound));
+		assertNoDeletionStaging(directory);
+	}
+
+	@Test
+	void refusesPendingPublication() throws Exception {
+		Path managed = Files.createDirectory(directory.resolve("managed"));
+		Path incoming = directory.resolve("subject.examwork");
+		ExamWorkManifest manifest = writeArchive(incoming, ExamWorkPackageType.SUBJECT_SNAPSHOT);
+		byte[] original = Files.readAllBytes(incoming);
+		String digest = sha256(original);
+		UUID localInstallation = UUID.randomUUID();
+		var source = IncomingArchiveCleanup.capture(incoming, managed);
+		assertNotNull(source);
+
+		// A committed import may still require managed publication recovery.
+		// Its external archive must remain untouched.
+		Files.createDirectories(managed.resolve(".subject-import-staging").resolve(manifest.packageId().toString()));
+		assertThrows(IOException.class, () -> IncomingArchiveCleanup.delete(source,
+				ExamWorkPackageType.SUBJECT_SNAPSHOT, manifest.packageId(), digest, localInstallation, "1.0.1", 24));
+		assertArrayEquals(original, Files.readAllBytes(incoming));
+		assertNoDeletionStaging(directory);
+	}
+
+	@Test
+	void refusesWhenPublicationLockIsHeld() throws Exception {
+		Path managed = Files.createDirectory(directory.resolve("managed"));
+		Path incoming = directory.resolve("contribution.examwork");
+		ExamWorkManifest manifest = writeArchive(incoming, ExamWorkPackageType.CONTRIBUTION);
+		byte[] original = Files.readAllBytes(incoming);
+		var source = IncomingArchiveCleanup.capture(incoming, managed);
+		assertNotNull(source);
+		try (var _ = ManagedAssetPublicationLock.acquire(managed)) {
+			assertThrows(IOException.class,
+					() -> IncomingArchiveCleanup.delete(source, ExamWorkPackageType.CONTRIBUTION, manifest.packageId(),
+							sha256(original), UUID.randomUUID(), "1.0.1", 24));
+		}
+		assertArrayEquals(original, Files.readAllBytes(incoming));
+		assertNoDeletionStaging(directory);
 	}
 
 	@Test
@@ -83,21 +215,47 @@ class WorkPackageImportRouteTest {
 		}
 	}
 
-	@Test
-	void historicalReceiptWithReceiptEntriesIsRecognisedAndExplicitlyUnavailable() throws Exception {
-		Path archive = writeHistoricalReceipt();
-		byte[] original = Files.readAllBytes(archive);
-		var manifest = new ExamWorkArchiveValidator().validate(archive, "1.3.1", 52);
-		assertEquals(ExamWorkPackageType.IMPORT_RECEIPT, manifest.packageType());
-		assertTrue(manifest.entries().stream().anyMatch(entry -> entry.role() == ExamWorkManifest.EntryRole.RECEIPT));
-		for (var route : List.of(ExamWorkPackageType.SUBJECT_SNAPSHOT, ExamWorkPackageType.WORK_ASSIGNMENT,
-				ExamWorkPackageType.CONTRIBUTION)) {
-			PackageFormatException failure = assertThrows(PackageFormatException.class,
-					() -> WorkPackageImportRoute.validate(archive, "1.3.1", 52, route));
-			assertTrue(failure.getMessage().contains("Import receipt acknowledgement is not available."),
-					failure.getMessage());
+	private void assertNoDeletionStaging(Path parent) throws IOException {
+		try (var entries = Files.list(parent)) {
+			assertFalse(entries.anyMatch(path -> path.getFileName().toString().startsWith(".examwork-delete-")));
 		}
-		assertArrayEquals(original, Files.readAllBytes(archive));
+		assertFalse(Files.exists(parent.resolve("Imported ExamWork")));
+	}
+
+	private String sha256(byte[] bytes) throws Exception {
+		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+	}
+
+	private ExamWorkManifest writeArchive(Path archive, ExamWorkPackageType type) throws Exception {
+		ByteArrayOutputStream indexOutput = new ByteArrayOutputStream();
+		ExamWorkJsonlCodec codec = new ExamWorkJsonlCodec();
+		codec.writeAssetIndex(new ExamWorkAssetIndex(List.of()), indexOutput);
+		byte[] indexBytes = indexOutput.toByteArray();
+		UUID subjectId = UUID.randomUUID();
+		ExchangeRecord record = new ExchangeRecord(ExchangeRecord.CURRENT_RECORD_VERSION, "SUBJECT", subjectId,
+				UUID.randomUUID(), null, new ObjectMapper().createObjectNode().put("subject_name", "Biology"));
+		ByteArrayOutputStream recordOutput = new ByteArrayOutputStream();
+		codec.writeRecords(List.of(record), recordOutput);
+		byte[] recordBytes = recordOutput.toByteArray();
+		String indexPath = ExamWorkAssetIndex.INDEX_PATH;
+		String recordPath = "records/subject.jsonl";
+		List<ExamWorkManifest.Entry> entries = List.of(
+				new ExamWorkManifest.Entry(indexPath, ExamWorkManifest.EntryRole.INDEX, indexBytes.length,
+						sha256(indexBytes)),
+				new ExamWorkManifest.Entry(recordPath, ExamWorkManifest.EntryRole.RECORDS, recordBytes.length,
+						sha256(recordBytes)));
+		boolean assigned = type == ExamWorkPackageType.WORK_ASSIGNMENT || type == ExamWorkPackageType.CONTRIBUTION;
+		UUID masterId = type == ExamWorkPackageType.SUBJECT_SNAPSHOT ? null : UUID.randomUUID();
+		ExamWorkManifest manifest = new ExamWorkManifest(ExamWorkManifest.CURRENT_FORMAT_VERSION, UUID.randomUUID(),
+				type, Instant.parse("2026-11-24T10:00:00Z"), UUID.randomUUID(), masterId, subjectId, "Biology",
+				assigned ? UUID.randomUUID() : null, assigned ? UUID.randomUUID() : null, "1.0.1", "1.0.1", 24, 24,
+				new ExamWorkManifest.Scope(ExamWorkManifest.ScopeLevel.SUBJECT, List.of(), List.of()), entries);
+		Map<String, ExamWorkArchiveWriter.EntrySource> sources = Map.of(indexPath,
+				() -> new ByteArrayInputStream(indexBytes), recordPath, () -> new ByteArrayInputStream(recordBytes));
+		try (OutputStream output = Files.newOutputStream(archive)) {
+			new ExamWorkArchiveWriter().write(manifest, sources, output);
+		}
+		return manifest;
 	}
 
 	private Path writeHistoricalReceipt() throws Exception {
@@ -165,41 +323,5 @@ class WorkPackageImportRouteTest {
 			new ExamWorkArchiveWriter().write(manifest, sources, output);
 		}
 		return archive;
-	}
-
-	private String sha256(byte[] bytes) throws Exception {
-		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-	}
-
-	private ExamWorkManifest writeArchive(Path archive, ExamWorkPackageType type) throws Exception {
-		ByteArrayOutputStream indexOutput = new ByteArrayOutputStream();
-		ExamWorkJsonlCodec codec = new ExamWorkJsonlCodec();
-		codec.writeAssetIndex(new ExamWorkAssetIndex(List.of()), indexOutput);
-		byte[] indexBytes = indexOutput.toByteArray();
-		UUID subjectId = UUID.randomUUID();
-		ExchangeRecord record = new ExchangeRecord(ExchangeRecord.CURRENT_RECORD_VERSION, "SUBJECT", subjectId,
-				UUID.randomUUID(), null, new ObjectMapper().createObjectNode().put("subject_name", "Biology"));
-		ByteArrayOutputStream recordOutput = new ByteArrayOutputStream();
-		codec.writeRecords(List.of(record), recordOutput);
-		byte[] recordBytes = recordOutput.toByteArray();
-		String indexPath = ExamWorkAssetIndex.INDEX_PATH;
-		String recordPath = "records/subject.jsonl";
-		List<ExamWorkManifest.Entry> entries = List.of(
-				new ExamWorkManifest.Entry(indexPath, ExamWorkManifest.EntryRole.INDEX, indexBytes.length,
-						sha256(indexBytes)),
-				new ExamWorkManifest.Entry(recordPath, ExamWorkManifest.EntryRole.RECORDS, recordBytes.length,
-						sha256(recordBytes)));
-		boolean assigned = type == ExamWorkPackageType.WORK_ASSIGNMENT || type == ExamWorkPackageType.CONTRIBUTION;
-		UUID masterId = type == ExamWorkPackageType.SUBJECT_SNAPSHOT ? null : UUID.randomUUID();
-		ExamWorkManifest manifest = new ExamWorkManifest(ExamWorkManifest.CURRENT_FORMAT_VERSION, UUID.randomUUID(),
-				type, Instant.parse("2026-11-24T10:00:00Z"), UUID.randomUUID(), masterId, subjectId, "Biology",
-				assigned ? UUID.randomUUID() : null, assigned ? UUID.randomUUID() : null, "1.0.1", "1.0.1", 24, 24,
-				new ExamWorkManifest.Scope(ExamWorkManifest.ScopeLevel.SUBJECT, List.of(), List.of()), entries);
-		Map<String, ExamWorkArchiveWriter.EntrySource> sources = Map.of(indexPath,
-				() -> new ByteArrayInputStream(indexBytes), recordPath, () -> new ByteArrayInputStream(recordBytes));
-		try (OutputStream output = Files.newOutputStream(archive)) {
-			new ExamWorkArchiveWriter().write(manifest, sources, output);
-		}
-		return manifest;
 	}
 }
