@@ -6,14 +6,11 @@ import org.junit.platform.suite.api.SelectPackages;
 import org.junit.platform.suite.api.Suite;
 
 /**
- * Runs application Dashboard, export, Subject snapshot and contributor
- * assignment workflow tests in the application CI shard.
+ * Runs Dashboard publication, refresh and snapshot reuse UI regressions.
  */
 @Suite
 @SelectPackages("au.edu.eq.questionbank.ui")
 @IncludeTags("workflow-ui")
-@IncludeClassNamePatterns(".*(CorpusDashboardWorkflowTest|ContributorAssignmentDashboardWorkflowTest|"
-		+ "CorpusDashboardRefreshProgressWorkflowTest|"
-		+ "EmptySubjectSnapshotDashboardWorkflowTest|ExportWorkflowTest|LegacyContributionReviewWorkflowTest)")
+@IncludeClassNamePatterns(".*(CorpusDashboardWorkflowTest|CorpusDashboardRefreshProgressWorkflowTest|EmptySubjectSnapshotDashboardWorkflowTest|CorpusDashboardSnapshotReuseTest)")
 public class WorkflowApplicationTests {
 }

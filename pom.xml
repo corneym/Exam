@@ -273,7 +273,7 @@
 			<properties>
 
 				<test.suite>
-					**/FastUITests.java,**/FastUISearchTests.java,**/FastUIDashboardTests.java,**/WorkflowCaptureTests.java,**/WorkflowCaptureQuestionTests.java,**/WorkflowStateEditingTests.java,**/WorkflowStateEditingSelectionTests.java,**/WorkflowApplicationTests.java,**/WorkflowApplicationLayoutTests.java,**/WorkflowApplicationCurriculumTests.java</test.suite>
+					**/FastUISearchTests.java,**/FastUIDashboardTests.java,**/FastUITests.java,**/FastUIAuthoringTests.java,**/FastUIPreviewTests.java,**/WorkflowCaptureTests.java,**/WorkflowCaptureQuestionTests.java,**/WorkflowStateEditingTests.java,**/WorkflowStateEditingSelectionTests.java,**/WorkflowApplicationTests.java,**/WorkflowApplicationLayoutTests.java,**/WorkflowApplicationCurriculumTests.java,**/WorkflowAssignmentTests.java,**/WorkflowExportTests.java,**/WorkflowLifecycleTests.java</test.suite>
 
 				<headless.test.jvm.args>
 					-Xmx4g

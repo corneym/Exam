@@ -9,13 +9,9 @@ import org.junit.platform.suite.api.Suite;
  * validation tests.
  */
 @Suite
-@SelectClasses({ PortableSemanticImportIntegrationTest.class, SubjectImportApprovalPlanTest.class,
-		SubjectImportAssetStagerTest.class, SubjectImportBackupGateTest.class,
-		SubjectImportCoordinatorIntegrationTest.class, SubjectImportCurriculumMappingsTest.class,
-		SubjectImportGraphWriterAssignmentTest.class, SubjectImportPublicationJournalTest.class,
-		SubjectImportSnapshotFingerprintTest.class, SubjectRefreshChangeClassifierTest.class,
-		SubjectRefreshIdentityNormaliserTest.class, SubjectRefreshPlanTest.class, SubjectSnapshotExporterTest.class,
-		SubjectSnapshotFreshnessTest.class, SubjectSnapshotIntakePreviewTest.class })
+@SelectClasses({ PortableSemanticImportIntegrationTest.class, SubjectImportAssetStagerTest.class, SubjectImportCurriculumMappingsTest.class,
+		SubjectImportGraphWriterAssignmentTest.class, SubjectImportSnapshotFingerprintTest.class, SubjectRefreshChangeClassifierTest.class,
+		SubjectRefreshIdentityNormaliserTest.class, SubjectRefreshPlanTest.class })
 @ExcludeTags("ui")
 public class NonUIWorkPackageSubjectImportTests {
 }

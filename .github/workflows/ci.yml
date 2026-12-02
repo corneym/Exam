@@ -46,34 +46,34 @@ jobs:
         include:
           - name: repository-assessment
             suite: NonUIRepositoryAssessmentTests.java
-
           - name: repository-curriculum
             suite: NonUIRepositoryCurriculumTests.java
-
           - name: repository-identity
             suite: NonUIRepositoryIdentityTests.java
-
           - name: repository-sqlite
             suite: NonUIRepositorySqliteTests.java
-
           - name: work-packages-archives
             suite: NonUIWorkPackageArchivesTests.java
-
+          - name: work-packages-application
+            suite: NonUIWorkPackageApplicationTests.java
+          - name: work-packages-publication
+            suite: NonUIWorkPackagePublicationTests.java
           - name: work-packages-assignments
             suite: NonUIWorkPackageAssignmentsTests.java
-
           - name: work-packages-contributions
             suite: NonUIWorkPackageContributionsTests.java
-
           - name: work-packages-subject-import
             suite: NonUIWorkPackageSubjectImportTests.java
-
+          - name: work-packages-subject-coordinator
+            suite: NonUIWorkPackageSubjectCoordinatorTests.java
+          - name: work-packages-subject-publication
+            suite: NonUIWorkPackageSubjectPublicationTests.java
           - name: services
             suite: NonUIServiceTests.java
-
+          - name: service-recovery
+            suite: NonUIServiceRecoveryTests.java
           - name: core
             suite: NonUICoreTests.java
-
           - name: import-output
             suite: NonUIImportOutputTests.java
 
@@ -132,33 +132,34 @@ jobs:
         include:
           - name: fast-search
             suite: FastUISearchTests.java
-
           - name: fast-dashboard
             suite: FastUIDashboardTests.java
-
           - name: fast-remaining
             suite: FastUITests.java
-
+          - name: fast-authoring
+            suite: FastUIAuthoringTests.java
+          - name: fast-preview
+            suite: FastUIPreviewTests.java
           - name: capture-answers
             suite: WorkflowCaptureTests.java
-
           - name: capture-questions
             suite: WorkflowCaptureQuestionTests.java
-
           - name: state-context
             suite: WorkflowStateEditingTests.java
-
           - name: state-selection
             suite: WorkflowStateEditingSelectionTests.java
-
           - name: application-dashboard
             suite: WorkflowApplicationTests.java
-
           - name: application-layout
             suite: WorkflowApplicationLayoutTests.java
-
           - name: application-curriculum
             suite: WorkflowApplicationCurriculumTests.java
+          - name: application-assignment
+            suite: WorkflowAssignmentTests.java
+          - name: application-export
+            suite: WorkflowExportTests.java
+          - name: application-lifecycle
+            suite: WorkflowLifecycleTests.java
 
     steps:
       - name: Check out repository

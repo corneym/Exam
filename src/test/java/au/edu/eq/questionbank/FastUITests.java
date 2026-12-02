@@ -14,7 +14,7 @@ import org.junit.platform.suite.api.Suite;
 @Suite
 @SelectPackages("au.edu.eq.questionbank")
 @IncludeClassNamePatterns(".*Test")
-@ExcludeClassNamePatterns(".*(QuestionSearchPaneTest|QuestionSearchDialogTest|CorpusDashboardPaneTest|CurriculumSelectorPaneTest)")
+@ExcludeClassNamePatterns(".*(QuestionSearchPaneTest|QuestionSearchDialogTest|CorpusDashboardPaneTest|CurriculumSelectorPaneTest|ExamBuilderDialogTest|CurriculumAuthoringApplicationRegressionTest|PersistedCurriculumAuthoringPaneTest|CurriculumMappingReviewDialogTest|CurriculumAuthoringPaneTest|ExamAssetsPanePreviewTest|PdfWorkspacePaneAsyncTest|SharedContextCapturePaneTest)")
 @ExcludeTags("workflow-ui")
 @IncludeTags("ui")
 public class FastUITests {

@@ -123,13 +123,13 @@ class SharedContextCapturePaneTest {
 
 	@Test
 	void acceptedRegionRemovesTransientPreviewFromLayout(FxRobot robot) {
-		robot.clickOn("#new-shared-context");
+		robot.interact(() -> ((Button) pane.lookup("#new-shared-context")).fire());
 		robot.interact(() -> pane.acceptSelection(
 				new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM, 1, 0.10, 0.10, 0.60, 0.20)));
 		ImageView currentPreview = robot.lookup("#shared-context-current-preview").queryAs(ImageView.class);
 		assertTrue(currentPreview.isVisible());
 		assertTrue(currentPreview.isManaged());
-		robot.clickOn("#add-shared-context-region");
+		robot.interact(() -> ((Button) pane.lookup("#add-shared-context-region")).fire());
 
 		// Once the selection becomes an accepted region, its separate transient
 		// preview must no longer reserve vertical space above the accepted list.
@@ -152,12 +152,12 @@ class SharedContextCapturePaneTest {
 
 	@Test
 	void cancelDiscardsManualCaptureWithoutPersistence(FxRobot robot) {
-		robot.clickOn("#new-shared-context");
+		robot.interact(() -> ((Button) pane.lookup("#new-shared-context")).fire());
 		assertTrue(pane.isCaptureMode());
 		robot.interact(() -> pane.acceptSelection(
 				new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM, 1, 0.1, 0.1, 0.5, 0.2)));
 		assertTrue(pane.hasCurrentSelection());
-		robot.clickOn("#cancel-shared-context");
+		robot.interact(() -> ((Button) pane.lookup("#cancel-shared-context")).fire());
 		assertFalse(pane.isCaptureMode());
 		assertFalse(pane.hasCurrentSelection());
 		assertFalse(pane.hasUnsavedContextCapture());
@@ -199,7 +199,7 @@ class SharedContextCapturePaneTest {
 				() -> pane.acceptSelection(new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM,
 						replacementRegion.pageNumber(), replacementRegion.x(), replacementRegion.y(),
 						replacementRegion.width(), replacementRegion.height())));
-		robot.clickOn("#add-shared-context-region");
+		robot.interact(() -> ((Button) pane.lookup("#add-shared-context-region")).fire());
 
 		// The replacement is only transient until Save Replacement is used.
 		assertTrue(pane.hasUnsavedContextCapture());
@@ -207,7 +207,7 @@ class SharedContextCapturePaneTest {
 		assertEquals(original.getId(), beforeCancel.getId());
 		assertEquals("Question 22 shared context", beforeCancel.getLabel());
 		assertEquals(List.of(originalRegion), beforeCancel.getRegions());
-		robot.clickOn("#cancel-shared-context");
+		robot.interact(() -> ((Button) pane.lookup("#cancel-shared-context")).fire());
 
 		// Cancelling the correction must discard only the transient replacement and
 		// notify the containing workflow that the correction operation has finished.
@@ -389,8 +389,8 @@ class SharedContextCapturePaneTest {
 				() -> pane.acceptSelection(new PdfWorkspacePane.RegionSelection(PdfWorkspacePane.DocumentMode.EXAM,
 						replacementRegion.pageNumber(), replacementRegion.x(), replacementRegion.y(),
 						replacementRegion.width(), replacementRegion.height())));
-		robot.clickOn("#add-shared-context-region");
-		robot.clickOn("#save-shared-context");
+		robot.interact(() -> ((Button) pane.lookup("#add-shared-context-region")).fire());
+		robot.interact(() -> ((Button) pane.lookup("#save-shared-context")).fire());
 		SharedQuestionContext replaced = repository.findByBooklet(booklet).getFirst();
 		assertEquals(original.getId(), replaced.getId());
 		assertEquals("Question 21 shared context", replaced.getLabel());
