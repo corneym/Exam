@@ -2164,8 +2164,8 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	private Button awaitDashboardAddExamReady(FxRobot robot) throws Exception {
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> evaluateOnFx(robot, () -> robot.lookup("#corpus-dashboard-add-exam").tryQuery()
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery()
 						.filter(node -> node instanceof Button button && button.isVisible() && !button.isDisabled())
 						.isPresent()));
 		return lookup(robot, "#corpus-dashboard-add-exam", Button.class);
