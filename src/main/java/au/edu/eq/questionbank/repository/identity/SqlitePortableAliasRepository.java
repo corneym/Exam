@@ -222,6 +222,12 @@ public final class SqlitePortableAliasRepository {
 		UUID canonical = alias.orElse(originPortableId);
 		boolean targetPresent = false;
 		boolean targetRecorded = false;
+		boolean deletionHistory;
+		try (var query = connection.createStatement();
+				var row = query.executeQuery(
+						"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subject_deletion_entities'")) {
+			deletionHistory = row.next();
+		}
 		try (PreparedStatement statement = connection.prepareStatement("""
 				SELECT portable_id, entity_type, retired FROM portable_entity_identities
 				WHERE portable_id IN (?, ?)
@@ -231,9 +237,11 @@ public final class SqlitePortableAliasRepository {
 				UNION ALL
 				SELECT portable_id, entity_type, 1 FROM portable_entity_cache_evictions
 				WHERE portable_id = ?
-				""")) {
+				""" + (deletionHistory
+				? " UNION ALL SELECT portable_id, entity_type, 1 FROM subject_deletion_entities WHERE portable_id = ?"
+				: ""))) {
 			statement.setString(1, originPortableId.toString());
-			for (int index = 2; index <= 4; index++) {
+			for (int index = 2; index <= (deletionHistory ? 5 : 4); index++) {
 				statement.setString(index, canonical.toString());
 			}
 			try (ResultSet rows = statement.executeQuery()) {

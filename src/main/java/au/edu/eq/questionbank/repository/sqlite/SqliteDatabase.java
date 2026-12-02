@@ -26,7 +26,7 @@ import java.util.stream.Stream;
  */
 public final class SqliteDatabase {
 
-	private static final int LATEST_SCHEMA_VERSION = 52;
+	private static final int LATEST_SCHEMA_VERSION = 53;
 	private static final List<String> VERSION_ONE_TABLES = List.of("schema_version", "subjects", "syllabus_versions",
 			"curriculum_nodes", "exam_providers", "source_documents", "exams", "exam_booklets", "questions",
 			"question_regions", "answer_files", "answers", "answer_regions");
@@ -639,10 +639,24 @@ public final class SqliteDatabase {
 			verifySchema(connection, 52);
 			return 52;
 		}
+		if (version == 52) {
+			SqlScriptExecutor.execute(connection, loadSubjectDeletionMigration());
+			SqlitePortableIdentitySchema.installSubjectDeletionTriggers(connection);
+			verifySchema(connection, 53);
+			return 53;
+		}
 		int nextVersion = version + 1;
 		String resource = String.format(Locale.ROOT, "/db/migration-v%02d-to-v%02d.sql", version, nextVersion);
 		executeMigration(connection, resource, nextVersion);
 		return nextVersion;
+	}
+
+	private String loadSubjectDeletionMigration() throws SQLException {
+		try {
+			return SqlResourceLoader.load("/db/migration-v52-to-v53.sql");
+		} catch (IOException failure) {
+			throw new SQLException("Cannot load Subject deletion migration", failure);
+		}
 	}
 
 	private int readSchemaVersion(Connection connection) throws SQLException {
@@ -994,6 +1008,9 @@ public final class SqliteDatabase {
 		}
 		if (version >= 52) {
 			verifyVersion52CorpusDisposalSchema(connection);
+		}
+		if (version >= 53) {
+			verifyVersion53SubjectDeletion(connection);
 		}
 	}
 
@@ -1977,6 +1994,43 @@ public final class SqliteDatabase {
 						: new String[] { "/db/migration-v42-to-v43.sql" });
 	}
 
+	private void verifyVersion53SubjectDeletion(Connection connection) throws SQLException {
+		verifyTableSchema(connection, "subject_deletion_states", List.of(column("state", true, 1)), List.of(),
+				List.of());
+		verifyTableSchema(connection, "subject_deletions",
+				List.of(column("operation_id", true, 1), column("subject_local_id", true, 0),
+						column("subject_portable_id", true, 0), column("subject_name", true, 0),
+						column("origin_installation_id", false, 0), column("origin_subject_id", false, 0),
+						column("latest_package_id", false, 0), column("backup_path", true, 0),
+						column("backup_sha256", true, 0), column("deleted_at", true, 0), column("state", true, 0)),
+				List.of(foreignKey("latest_package_id", "subject_import_packages", "package_id"),
+						foreignKey("state", "subject_deletion_states", "state")),
+				List.of());
+		verifyTableSchema(connection, "subject_deletion_entities",
+				List.of(column("operation_id", true, 1), column("entity_type", true, 2), column("local_id", true, 3),
+						column("portable_id", true, 0), column("revision_id", true, 0)),
+				List.of(foreignKey("operation_id", "subject_deletions", "operation_id"),
+						foreignKey("revision_id", "portable_revision_history", "revision_id")),
+				List.of(List.of("operation_id", "portable_id")));
+		verifyTableSchema(connection, "subject_deletion_assets",
+				List.of(column("operation_id", true, 1), column("relative_path", true, 2),
+						column("content_sha256", true, 0)),
+				List.of(foreignKey("operation_id", "subject_deletions", "operation_id")), List.of());
+		verifyTableSchema(connection, "subject_reinstallations",
+				List.of(column("operation_id", true, 1), column("package_id", true, 0)),
+				List.of(foreignKey("operation_id", "subject_deletions", "operation_id"),
+						foreignKey("package_id", "subject_import_packages", "package_id")),
+				List.of(List.of("package_id")));
+		SqliteMigrationTriggerVerifier.verify(connection, "trg_subject_deletion_", "Subject deletion",
+				"/db/migration-v52-to-v53.sql");
+		try (Statement statement = connection.createStatement();
+				ResultSet rows = statement.executeQuery("SELECT 1 FROM subject_deletions WHERE state = 'DELETING'")) {
+			if (rows.next()) {
+				throw new SQLException("Subject deletion permission escaped its transaction");
+			}
+		}
+	}
+
 	private void verifyVersion52CorpusDisposalSchema(Connection connection) throws SQLException {
 		verifyTableSchema(connection, "corpus_disposal_durable_states", List.of(column("state", true, 1)), List.of(),
 				List.of());
@@ -2098,7 +2152,10 @@ public final class SqliteDatabase {
 		verifyTableSchema(connection, "contributor_assignment_hidden",
 				List.of(column("assignment_id", true, 1), column("removed_at", true, 0)),
 				List.of(foreignKey("assignment_id", "contributor_assignment_sessions", "assignment_id")), List.of());
-		if (readSchemaVersion(connection) >= 50) {
+		if (readSchemaVersion(connection) >= 53) {
+			SqliteMigrationTriggerVerifier.verify(connection, "trg_operating_context_", "operating-context authority",
+					"/db/migration-v47-to-v48.sql", "/db/migration-v49-to-v50.sql", "/db/migration-v52-to-v53.sql");
+		} else if (readSchemaVersion(connection) >= 50) {
 			SqliteMigrationTriggerVerifier.verify(connection, "trg_operating_context_", "operating-context authority",
 					"/db/migration-v47-to-v48.sql", "/db/migration-v49-to-v50.sql");
 		} else {

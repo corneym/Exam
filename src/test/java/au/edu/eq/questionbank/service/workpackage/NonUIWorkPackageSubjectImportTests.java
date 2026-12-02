@@ -15,7 +15,7 @@ import org.junit.platform.suite.api.Suite;
 		SubjectImportGraphWriterAssignmentTest.class, SubjectImportPublicationJournalTest.class,
 		SubjectImportSnapshotFingerprintTest.class, SubjectRefreshChangeClassifierTest.class,
 		SubjectRefreshIdentityNormaliserTest.class, SubjectRefreshPlanTest.class, SubjectSnapshotExporterTest.class,
-		SubjectSnapshotFreshnessTest.class, SubjectSnapshotIntakePreviewTest.class })
+		SubjectSnapshotFreshnessTest.class, SubjectSnapshotIntakePreviewTest.class, SubjectDeletionServiceTest.class })
 @ExcludeTags("ui")
 public class NonUIWorkPackageSubjectImportTests {
 }

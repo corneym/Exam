@@ -174,7 +174,8 @@ public final class SubjectSnapshotIntakePreview {
 					|| manifest.scope().level() != ScopeLevel.SUBJECT) {
 				throw new PackageFormatException("The selected package is not a complete Subject snapshot.");
 			}
-			Fingerprint fingerprint = new SubjectImportSnapshotFingerprint().inspect(privateArchive);
+			SnapshotEvidence snapshotEvidence = new SubjectImportSnapshotFingerprint().inspectEvidence(privateArchive);
+			Fingerprint fingerprint = snapshotEvidence.fingerprint();
 			List<ExchangeRecord> records;
 			ExamWorkAssetIndex assets;
 			try (ZipFile archive = ZipFile.builder().setPath(privateArchive).get()) {
@@ -215,9 +216,16 @@ public final class SubjectSnapshotIntakePreview {
 							throw new PackageFormatException(
 									"This package was previously rejected " + "and cannot be replayed.");
 						}
+						if (existingSubjectId == null) {
+							throw new PackageFormatException(
+									"This package was already applied, but its Subject is no longer installed. Reinstallation requires a newly exported authoritative snapshot.");
+						}
 						state = State.ALREADY_IMPORTED;
 					} else {
 						state = existingSubjectId == null ? State.NEW_SUBJECT : State.EXISTING_SUBJECT;
+						if (existingSubjectId == null) {
+							SubjectReinstallation.eligible(connection, database, snapshotEvidence);
+						}
 					}
 					connection.commit();
 				} catch (SQLException | IOException | RuntimeException failure) {

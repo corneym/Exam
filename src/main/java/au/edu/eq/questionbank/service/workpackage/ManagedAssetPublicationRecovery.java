@@ -58,6 +58,8 @@ public final class ManagedAssetPublicationRecovery {
 			boolean recoverPlannedDisposals, boolean requireNoPlannedDisposal, UUID allowedPlannedAssignmentId)
 			throws IOException, SQLException {
 		lock.requireHeld(config.dataRoot());
+		SubjectDeletionAssets.recover(config, lock, _ -> {
+		});
 		new ContributionPublicationJournal(new SqliteDatabase(config.databasePath()),
 				new ManagedDataLayout(config.dataRoot())).recoverPending(lock);
 		var disposalRecovery = new ContributorAssignmentCorpusDisposalRecovery(config);

@@ -1088,6 +1088,7 @@ public final class HistoricalSchemaFixture {
 	 */
 	public static void removeVersion52Objects(Statement statement) throws SQLException {
 		Objects.requireNonNull(statement, "statement");
+		removeVersion53Objects(statement);
 		boolean present;
 		try (PreparedStatement lookup = statement.getConnection().prepareStatement("""
 				SELECT 1
@@ -1131,6 +1132,37 @@ public final class HistoricalSchemaFixture {
 		statement.execute("DROP TABLE corpus_disposal_operations");
 		statement.execute("DROP TABLE corpus_disposal_durable_states");
 		statement.execute("DROP TABLE portable_revision_history");
+	}
+
+	/**
+	 * Removes Subject deletion objects from a disposable historical fixture.
+	 *
+	 * @param statement fixture statement
+	 * @throws SQLException if cleanup fails
+	 */
+	public static void removeVersion53Objects(Statement statement) throws SQLException {
+		List<String> triggers = new ArrayList<>();
+		try (var query = statement.getConnection().createStatement();
+				var rows = query.executeQuery(
+						"SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_subject_deletion_%'")) {
+			while (rows.next()) {
+				triggers.add(rows.getString(1));
+			}
+		}
+		if (triggers.isEmpty()) {
+			return;
+		}
+		for (String trigger : triggers) {
+			statement.execute("DROP TRIGGER \"" + trigger + "\"");
+		}
+		SqlitePortableIdentitySchema.installCacheEvictionDeleteTriggers(statement.getConnection());
+		statement.execute("DROP TRIGGER trg_operating_context_authority_no_delete");
+		restoreMigrationTriggers(statement, "/db/migration-v47-to-v48.sql",
+				List.of("trg_operating_context_authority_no_delete"));
+		for (String table : List.of("subject_reinstallations", "subject_deletion_assets", "subject_deletion_entities",
+				"subject_deletions", "subject_deletion_states")) {
+			statement.execute("DROP TABLE " + table);
+		}
 	}
 
 	private static void dropAssignmentTriggers(Statement statement, String pattern) throws SQLException {

@@ -197,6 +197,7 @@ import au.edu.eq.questionbank.service.workpackage.MasterContributionReviewPlanne
 import au.edu.eq.questionbank.service.workpackage.PackageFormatException;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate;
+import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportCoordinator;
 import au.edu.eq.questionbank.service.workpackage.SubjectRefreshChangeClassifier;
 import au.edu.eq.questionbank.service.workpackage.SubjectRefreshChangeClassifier.ChangeKind;
@@ -2479,7 +2480,32 @@ public class QuestionBankApplication extends Application {
 		// to the question-bank database and then changes the authoritative Working
 		// Subject.
 		selectorPane.setAddSubjectAction(() -> addSubject(primaryStage, database, selectorPane));
+		selectorPane.setDeleteSubjectAction(() -> deleteWorkingSubject(primaryStage));
 		return selectorPane;
+	}
+
+	private void deleteWorkingSubject(Stage owner) {
+		if (workingSubject == null || packageImportInProgress || !allowWorkingSubjectChange()) {
+			return;
+		}
+		try {
+			var service = new SubjectDeletionService(applicationConfig);
+			var selection = service.inspect(workingSubject.getId());
+			packageImportInProgress = true;
+			SubjectDeletionDialog.show(owner, service, selection, _ -> {
+
+				// The ordinary Subject transition clears capture/PDF state and advances
+				// asynchronous generations so stale loads cannot restore deleted data.
+				curriculumSelectorPane.selectSubject(null);
+				curriculumSelectorPane.refreshSubjects();
+				examMetadataPane.refreshSubjects();
+				refreshAndShowCorpusDashboardHome();
+			}, () -> packageImportInProgress = false);
+		} catch (SQLException | RuntimeException failure) {
+			packageImportInProgress = false;
+			showAlert(Alert.AlertType.ERROR, "Delete Subject", "The Subject cannot be deleted.",
+					failureMessage(failure));
+		}
 	}
 
 	private PdfStore createExamPdfStore(ApplicationConfig config) {
