@@ -9,6 +9,7 @@ import java.lang.reflect.Constructor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -61,6 +62,27 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 			assertTrue(Long.parseLong(parent[6]) >= 0);
 			assertTrue(Long.parseLong(worker[6]) >= 0);
 		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "-revision, '', physics-biology-revision",
+			"-revision-scorm, .zip, physics-biology-revision-scorm.zip" })
+	void destinationNormalisesNamesAndSkipsFilesAndDirectories(String suffix, String extension, String expected)
+			throws Exception {
+		Path parent = Files.createTempDirectory("revision-names-");
+		Subject subject = new Subject(500, " --Physics & BIOLOGY-- ");
+		Class<?>[] types = { Path.class, Subject.class, String.class, String.class };
+		Path first = (Path) invoke(application, "revisionOutputDestination", types, parent.resolve("unused/.."),
+				subject, suffix, extension);
+		assertEquals(parent.resolve(expected), first);
+		Files.writeString(first, "existing file");
+		String base = "physics-biology" + suffix;
+		Files.createDirectory(parent.resolve(base + "-2" + extension));
+		assertEquals(parent.resolve(base + "-3" + extension),
+				invoke(application, "revisionOutputDestination", types, parent, subject, suffix, extension));
+		assertEquals(parent.resolve("subject-501" + suffix + extension), invoke(application,
+				"revisionOutputDestination", types, parent, new Subject(501, "!!!"), suffix, extension));
+		assertEquals("existing file", Files.readString(first));
 	}
 
 	@Test
@@ -501,50 +523,43 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		setField(application, "scormExportRunning", Boolean.FALSE);
 	}
 
-	@ParameterizedTest
-	@CsvSource({ "-revision, '', physics-biology-revision",
-			"-revision-scorm, .zip, physics-biology-revision-scorm.zip" })
-	void destinationNormalisesNamesAndSkipsFilesAndDirectories(String suffix, String extension, String expected)
-			throws Exception {
-		Path parent = Files.createTempDirectory("revision-names-");
-		Subject subject = new Subject(500, " --Physics & BIOLOGY-- ");
-		Class<?>[] types = { Path.class, Subject.class, String.class, String.class };
-		Path first = (Path) invoke(application, "revisionOutputDestination", types, parent.resolve("unused/.."),
-				subject, suffix, extension);
-		assertEquals(parent.resolve(expected), first);
-		Files.writeString(first, "existing file");
-		String base = "physics-biology" + suffix;
-		Files.createDirectory(parent.resolve(base + "-2" + extension));
-		assertEquals(parent.resolve(base + "-3" + extension),
-				invoke(application, "revisionOutputDestination", types, parent, subject, suffix, extension));
-		assertEquals(parent.resolve("subject-501" + suffix + extension), invoke(application,
-				"revisionOutputDestination", types, parent, new Subject(501, "!!!"), suffix, extension));
-		assertEquals("existing file", Files.readString(first));
+	@Override
+	@Start
+	void start(Stage stage) throws Exception {
+		super.start(stage);
 	}
 
 	@ParameterizedTest
 	@CsvSource({ "Export location:, chemistry-revision", "SCORM ZIP:, chemistry-revision-scorm.zip" })
 	void successStatisticsRetainUniqueQuestionMeanings(String locationLabel, String name) throws Exception {
-		Constructor<RevisionCorpusStatistics> constructor = RevisionCorpusStatistics.class
-				.getDeclaredConstructor(int.class, int.class, int.class, int.class, int.class, int.class, int.class);
+		Constructor<RevisionCorpusStatistics> constructor = RevisionCorpusStatistics.class.getDeclaredConstructor(
+				int.class, int.class, int.class, int.class, int.class, int.class, int.class, Set.class, Map.class);
 		constructor.setAccessible(true);
 
-		// Placements deliberately differ from unique Questions; every displayed count
-		// differs.
-		RevisionCorpusStatistics statistics = constructor.newInstance(20, 9, 7, 2, 5, 4, 3);
+		// Placements deliberately differ from unique Questions.
+		// Overlapping withheld Questions must be counted only once.
+		RevisionCorpusStatistics statistics = constructor.newInstance(20, 9, 7, 2, 5, 4, 3,
+				Set.of(101L, 102L, 103L, 104L, 105L, 106L),
+				Map.of(1L, Set.of(101L, 102L, 103L, 104L), 2L, Set.of(103L, 104L, 105L, 106L)));
 		Path destination = Path.of(name).toAbsolutePath();
 		String message = (String) invoke(application, "revisionExportSuccessMessage",
 				new Class<?>[] { String.class, Path.class, RevisionCorpusStatistics.class }, locationLabel, destination,
 				statistics);
-		assertEquals(locationLabel + "\n" + destination + "\n\nApplicable questions: 9\nExportable questions: 7\n"
-				+ "Awaiting question capture: 2\nQuestions without answers: 4\nShared context review flags: 3\n",
-				message);
-	}
+		assertEquals("""
+				%s
+				%s
 
-	@Override
-	@Start
-	void start(Stage stage) throws Exception {
-		super.start(stage);
+				Applicable questions: 9
+				Exportable questions: 7
+				Withheld for mock examinations: 6
+				Awaiting question capture: 2
+				Questions without answers: 4
+				Shared context review flags: 3
+
+				Mock reservation protection uses this installation's records.
+				Finalise mock examinations before generating revision resources.
+				Previously distributed resources cannot be recalled automatically.
+				""".formatted(locationLabel, destination), message);
 	}
 
 	private Subject selectWorkingSubject(FxRobot robot) throws Exception {
