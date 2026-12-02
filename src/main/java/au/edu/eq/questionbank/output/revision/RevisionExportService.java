@@ -10,10 +10,12 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.model.Unit;
 import au.edu.eq.questionbank.service.revision.RevisionCorpus;
@@ -129,14 +131,16 @@ public final class RevisionExportService {
 	 * publishes it after revalidating operational authority and annual mock
 	 * examination reservations.
 	 *
-	 * @param request  the subject and new destination directory
+	 * @param request  subject, curriculum selection and new destination directory
 	 * @param progress synchronous progress callback on the exporting thread
 	 * @return published location and corpus statistics
-	 * @throws IOException           if the destination exists or export cannot
-	 *                               complete
-	 * @throws IllegalStateException if output authority or reservation eligibility
-	 *                               cannot be established or has changed
-	 * @throws NullPointerException  if either argument is null
+	 * @throws IOException              if the destination exists or export cannot
+	 *                                  complete
+	 * @throws IllegalStateException    if output authority or reservation
+	 *                                  eligibility cannot be established or has
+	 *                                  changed
+	 * @throws IllegalArgumentException if the curriculum selection is invalid
+	 * @throws NullPointerException     if either argument is null
 	 */
 	public RevisionExportResult export(RevisionExportRequest request, RevisionExportProgressListener progress)
 			throws IOException {
@@ -167,8 +171,8 @@ public final class RevisionExportService {
 		progress.update("Building revision corpus...", 0, 0);
 		RevisionCorpus fullCorpus = corpusBuilder.build(request.getSubject());
 		RevisionCorpus corpus;
-		if (request.hasUnitSelection()) {
-			corpus = corpusScope.selectUnits(fullCorpus, request.getSelectedUnitIds());
+		if (request.hasCurriculumSelection()) {
+			corpus = corpusScope.selectCurriculumNodes(fullCorpus, request.getSelectedCurriculumNodeIds());
 		} else {
 			corpus = fullCorpus;
 		}
@@ -199,7 +203,7 @@ public final class RevisionExportService {
 			validator.validate(staging, corpus, htmlFiles, questionAssets, answerAssets, sharedContextAssets);
 			progress.update("Publishing export...", 0, 0);
 			if (!authority.equals(requireOutputScope(request.getSubject()))) {
-				throw new IOException("Corpus authority changed during revision generation. " + "Retry the export.");
+				throw new IOException("Corpus authority changed during revision generation. Retry the export.");
 			}
 
 			// Reject stale eligibility before exposing generated content.
@@ -216,6 +220,22 @@ public final class RevisionExportService {
 				deleteRecursively(staging);
 			}
 		}
+	}
+
+	/**
+	 * Returns selectable curriculum branches containing eligible renderable
+	 * revision content for the current syllabus.
+	 *
+	 * @param subject subject whose revision corpus will be inspected
+	 * @return immutable curriculum nodes in hierarchy order
+	 * @throws NullPointerException  if subject is null
+	 * @throws IllegalStateException if output authority or eligibility cannot be
+	 *                               established
+	 */
+	public List<CurriculumNode> findExportableCurriculumNodes(Subject subject) {
+		Objects.requireNonNull(subject, "subject");
+		RevisionCorpus corpus = corpusBuilder.build(subject);
+		return corpusScope.findSelectableNodes(corpus);
 	}
 
 	/**
@@ -251,22 +271,22 @@ public final class RevisionExportService {
 	}
 
 	/**
-	 * Returns whether Descriptor grouping is safe within a selected Unit scope.
+	 * Returns whether Descriptor grouping is available for the selected curriculum
+	 * branches.
 	 *
-	 * @param subject         subject being considered for export
-	 * @param selectedUnitIds identifiers of Units included in the export
-	 * @return {@code true} when every renderable scoped placement is at Descriptor
-	 *         level
+	 * @param subject                   subject being considered for export
+	 * @param selectedCurriculumNodeIds selected Unit, Topic or Subtopic identifiers
+	 * @return true when every renderable scoped placement is at Descriptor level
+	 * @throws NullPointerException     if either argument is null
+	 * @throws IllegalArgumentException if the curriculum selection is invalid
+	 * @throws IllegalStateException    if output authority or eligibility cannot be
+	 *                                  established
 	 */
-	public boolean isDescriptorGroupingAvailable(Subject subject, Set<Long> selectedUnitIds) {
-		if (subject == null) {
-			throw new NullPointerException("subject");
-		}
-		if (selectedUnitIds == null) {
-			throw new NullPointerException("selectedUnitIds");
-		}
+	public boolean isDescriptorGroupingAvailable(Subject subject, Set<Long> selectedCurriculumNodeIds) {
+		Objects.requireNonNull(subject, "subject");
+		Objects.requireNonNull(selectedCurriculumNodeIds, "selectedCurriculumNodeIds");
 		RevisionCorpus fullCorpus = corpusBuilder.build(subject);
-		RevisionCorpus scopedCorpus = corpusScope.selectUnits(fullCorpus, selectedUnitIds);
+		RevisionCorpus scopedCorpus = corpusScope.selectCurriculumNodes(fullCorpus, selectedCurriculumNodeIds);
 		return presentationPlanner.isDescriptorGroupingAvailable(scopedCorpus);
 	}
 

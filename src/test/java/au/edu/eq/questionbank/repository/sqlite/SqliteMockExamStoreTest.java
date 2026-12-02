@@ -694,6 +694,8 @@ class SqliteMockExamStoreTest {
 		Unit secondUnit = writer.insertUnit(fixture.subtopic().getSyllabusVersion(), "4", "Unit 4", 2);
 		Topic secondTopic = writer.insertTopic(secondUnit, "4.1", "Topic 4.1", 1);
 		Subtopic secondSubtopic = writer.insertSubtopic(secondTopic, "4.1.1", "Subtopic 4.1.1", 1);
+		Subtopic siblingSubtopic = writer.insertSubtopic(fixture.subtopic().getParent(), "3.1.2", "Sibling subtopic",
+				2);
 		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(fixture.database());
 
 		// Supply overlapping current applicability while retaining real
@@ -701,6 +703,7 @@ class SqliteMockExamStoreTest {
 		QuestionRetrievalService retrieval = new QuestionRetrievalService(
 				_ -> List.of(new QuestionApplicabilityMatch(fixture.partA(), fixture.subtopic()),
 						new QuestionApplicabilityMatch(fixture.partA(), secondSubtopic),
+						new QuestionApplicabilityMatch(fixture.partA(), siblingSubtopic),
 						new QuestionApplicabilityMatch(fixture.partB(), fixture.subtopic()),
 						new QuestionApplicabilityMatch(fixture.standalone(), fixture.subtopic())),
 				new CurriculumSearchNodeExpansionService(curriculum));
@@ -709,10 +712,56 @@ class SqliteMockExamStoreTest {
 		RevisionCorpus corpus = builder.build(fixture.subject());
 		assertEquals(2, corpus.getStatistics().getMockReservationWithheldQuestions());
 		assertEquals(1, corpus.getStatistics().getApplicablePlacements());
-		RevisionCorpus selected = new RevisionCorpusScope().selectUnits(corpus, Set.of(secondUnit.getId()));
-		assertEquals(1, selected.getStatistics().getMockReservationWithheldQuestions());
-		assertEquals(0, selected.getStatistics().getApplicablePlacements());
-		builder.requireUnchangedMockReservations(fixture.subject(), selected.getStatistics());
+		RevisionCorpusScope scope = new RevisionCorpusScope();
+		RevisionCorpus selectedUnit = scope.selectUnits(corpus, Set.of(secondUnit.getId()));
+		assertEquals(1, selectedUnit.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(0, selectedUnit.getStatistics().getApplicablePlacements());
+		builder.requireUnchangedMockReservations(fixture.subject(), selectedUnit.getStatistics());
+
+		// A sibling within the original Unit must not inherit that Unit's
+		// entire withheld-question count.
+		RevisionCorpus selectedSibling = scope.selectCurriculumNodes(corpus, Set.of(siblingSubtopic.getId()));
+		assertEquals(1, selectedSibling.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(0, selectedSibling.getStatistics().getApplicablePlacements());
+		builder.requireUnchangedMockReservations(fixture.subject(), selectedSibling.getStatistics());
+		RevisionCorpus selectedOriginal = scope.selectCurriculumNodes(corpus, Set.of(fixture.subtopic().getId()));
+		assertEquals(2, selectedOriginal.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(1, selectedOriginal.getStatistics().getApplicablePlacements());
+	}
+
+	@Test
+	void scopedRevisionOutputsWithholdReservedParts() throws Exception {
+		Fixture fixture = createFixture();
+		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
+		finaliseRevisionTestDraft(fixture, store);
+		RevisionExportService htmlService = createRevisionTestExportService(fixture, CLOCK_2026);
+		ScormExportService scormService = createRevisionTestScormService(htmlService);
+		Set<Long> selectedNodeIds = Set.of(fixture.subtopic().getId());
+		Path htmlDestination = tempDirectory.resolve("scoped-protected-html");
+		RevisionExportResult htmlResult = htmlService
+				.export(new RevisionExportRequest(fixture.subject(), htmlDestination, null, selectedNodeIds));
+		assertEquals(2, htmlResult.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(1, htmlResult.getStatistics().getRenderableQuestions());
+		for (Question question : List.of(fixture.partA(), fixture.partB())) {
+			assertFalse(
+					Files.exists(htmlDestination.resolve("assets/questions/question-" + question.getId() + ".png")));
+			assertFalse(Files
+					.exists(htmlDestination.resolve("assets/answers/question-" + question.getId() + "-answer-01.png")));
+		}
+		assertTrue(Files.isRegularFile(
+				htmlDestination.resolve("assets/questions/question-" + fixture.standalone().getId() + ".png")));
+		Path scormDestination = tempDirectory.resolve("scoped-protected-scorm.zip");
+		ScormExportResult scormResult = scormService
+				.export(new ScormExportRequest(fixture.subject(), scormDestination, null, selectedNodeIds));
+		assertEquals(2, scormResult.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(1, scormResult.getStatistics().getRenderableQuestions());
+		try (ZipFile zip = new ZipFile(scormDestination.toFile())) {
+			for (Question question : List.of(fixture.partA(), fixture.partB())) {
+				assertNull(zip.getEntry("assets/questions/question-" + question.getId() + ".png"));
+				assertNull(zip.getEntry("assets/answers/question-" + question.getId() + "-answer-01.png"));
+			}
+			assertNotNull(zip.getEntry("assets/questions/question-" + fixture.standalone().getId() + ".png"));
+		}
 	}
 
 	@Test

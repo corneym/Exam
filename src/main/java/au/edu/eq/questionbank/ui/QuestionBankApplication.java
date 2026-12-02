@@ -2576,8 +2576,8 @@ public class QuestionBankApplication extends Application {
 		fileMenu.getItems().setAll(createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
 				createMenuItem("_Restore Backup...", () -> restoreBackup(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("Op_tions...", () -> showOptions(primaryStage, config)),
-				deleteSubjectMenuItem,
-				new SeparatorMenuItem(), createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
+				deleteSubjectMenuItem, new SeparatorMenuItem(),
+				createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
 		return fileMenu;
 	}
 
@@ -5431,6 +5431,11 @@ public class QuestionBankApplication extends Application {
 		returnToCorpusDashboardButton.setManaged(true);
 	}
 
+	private void setSubjectDeletionEnabled(boolean enabled) {
+		subjectDeletionEnabled = enabled;
+		deleteSubjectMenuItem.setVisible(enabled);
+	}
+
 	private void setWorkspaceMode(Node content) {
 		if (content == null) {
 			throw new NullPointerException("content");
@@ -6593,11 +6598,6 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
-	private void setSubjectDeletionEnabled(boolean enabled) {
-		subjectDeletionEnabled = enabled;
-		deleteSubjectMenuItem.setVisible(enabled);
-	}
-
 	private void showQuestionSearch(Stage primaryStage, ApplicationConfig config) {
 
 		// Ordinary Search uses the same fresh operational corpus policy as Dashboard
@@ -6815,7 +6815,7 @@ public class QuestionBankApplication extends Application {
 		RevisionExportService eligibilityService = createRevisionExportService(config);
 		long openingGeneration = protectedOperationGeneration;
 		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.HTML, subject,
-				eligibilityService::findExportableUnits, eligibilityService::isDescriptorGroupingAvailable);
+				eligibilityService::findExportableCurriculumNodes, eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6823,8 +6823,8 @@ public class QuestionBankApplication extends Application {
 		Subject selectedSubject = dialog.getSelectedSubject();
 		Path destinationParent = dialog.getDestinationParent();
 		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
-		Set<Long> selectedUnitIds = dialog.getSelectedUnitIds();
-		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedUnitIds.isEmpty()) {
+		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
+		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
 			return;
 		}
 		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision", "");
@@ -6833,7 +6833,7 @@ public class QuestionBankApplication extends Application {
 					"Reopen the export dialog.");
 			return;
 		}
-		startRevisionExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedUnitIds);
+		startRevisionExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedNodeIds);
 	}
 
 	private void showRevisionExportSuccess(RevisionExportResult result) {
@@ -6852,7 +6852,7 @@ public class QuestionBankApplication extends Application {
 		ScormExportService eligibilityService = createScormExportService(config);
 		long openingGeneration = protectedOperationGeneration;
 		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.SCORM, subject,
-				eligibilityService::findExportableUnits, eligibilityService::isDescriptorGroupingAvailable);
+				eligibilityService::findExportableCurriculumNodes, eligibilityService::isDescriptorGroupingAvailable);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6860,8 +6860,8 @@ public class QuestionBankApplication extends Application {
 		Subject selectedSubject = dialog.getSelectedSubject();
 		Path destinationParent = dialog.getDestinationParent();
 		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
-		Set<Long> selectedUnitIds = dialog.getSelectedUnitIds();
-		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedUnitIds.isEmpty()) {
+		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
+		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
 			return;
 		}
 		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision-scorm", ".zip");
@@ -6870,7 +6870,7 @@ public class QuestionBankApplication extends Application {
 					"Reopen the export dialog.");
 			return;
 		}
-		startScormExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedUnitIds);
+		startScormExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedNodeIds);
 	}
 
 	private void showScormExportSuccess(ScormExportResult result) {
@@ -8044,7 +8044,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startRevisionExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
-			RevisionGroupingMode groupingMode, Set<Long> selectedUnitIds) {
+			RevisionGroupingMode groupingMode, Set<Long> selectedNodeIds) {
 		if (!allowProtectedOutput(subject, config, "Export Revision HTML")) {
 			return;
 		}
@@ -8059,7 +8059,7 @@ public class QuestionBankApplication extends Application {
 			}
 			RevisionExportService exportService = createRevisionExportService(config);
 			RevisionExportRequest request = new RevisionExportRequest(subject, destination, groupingMode,
-					selectedUnitIds);
+					selectedNodeIds);
 			RevisionExportTask task = new RevisionExportTask(exportService, request, performanceRecorder,
 					operation.id());
 			Alert progressAlert = createExportProgressAlert(primaryStage, task, "Export Revision HTML",
@@ -8082,7 +8082,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startScormExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
-			RevisionGroupingMode groupingMode, Set<Long> selectedUnitIds) {
+			RevisionGroupingMode groupingMode, Set<Long> selectedNodeIds) {
 		if (!allowProtectedOutput(subject, config, "Export Revision SCORM")) {
 			return;
 		}
@@ -8096,7 +8096,7 @@ public class QuestionBankApplication extends Application {
 				scormExportMenuItem.setDisable(true);
 			}
 			ScormExportService exportService = createScormExportService(config);
-			ScormExportRequest request = new ScormExportRequest(subject, destination, groupingMode, selectedUnitIds);
+			ScormExportRequest request = new ScormExportRequest(subject, destination, groupingMode, selectedNodeIds);
 			ScormExportTask task = new ScormExportTask(exportService, request, performanceRecorder, operation.id());
 			Alert progressAlert = createExportProgressAlert(primaryStage, task, "Export Revision SCORM",
 					"Creating SCORM package...", "Starting SCORM export...");
