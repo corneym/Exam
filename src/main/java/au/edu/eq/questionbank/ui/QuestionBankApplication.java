@@ -443,6 +443,9 @@ public class QuestionBankApplication extends Application {
 	private long contributorContextRefreshGeneration;
 	private Subject corpusDashboardSubject;
 	private UUID removableContributorAssignmentId;
+	private final DashboardRefreshProgress corpusDashboardRefreshProgress = new DashboardRefreshProgress();
+	private boolean corpusDashboardRefreshStopped;
+	private Task<CorpusDashboardSnapshot> corpusDashboardRefreshTask;
 
 	/**
 	 * Creates the desktop application instance initialized by JavaFX.
@@ -561,8 +564,15 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	/**
+	 * Releases application resources and invalidates outstanding Dashboard work.
+	 *
+	 * @throws Exception if application resources cannot be closed
+	 */
 	@Override
 	public void stop() throws Exception {
+		stopCorpusDashboardRefreshes();
+
 		if (screenAwareWindows != null) {
 			screenAwareWindows.close();
 		}
@@ -607,6 +617,24 @@ public class QuestionBankApplication extends Application {
 					removePrimaryStageFocusListener();
 				}
 			}
+		}
+	}
+
+	private void abandonCorpusDashboardRefresh() {
+		if (!corpusDashboardRefreshProgress.isPending()) {
+			return;
+		}
+
+		long abandonedGeneration = corpusDashboardRefreshGeneration;
+		Task<CorpusDashboardSnapshot> abandonedTask = corpusDashboardRefreshTask;
+
+		// Invalidate authority before cancellation can dispatch a callback.
+		corpusDashboardRefreshGeneration++;
+		corpusDashboardRefreshTask = null;
+		corpusDashboardRefreshProgress.finish(abandonedGeneration);
+
+		if (abandonedTask != null) {
+			abandonedTask.cancel();
 		}
 	}
 
@@ -1025,6 +1053,17 @@ public class QuestionBankApplication extends Application {
 		} catch (BackupException e) {
 			showAlert(Alert.AlertType.ERROR, "Backup", "The backup could not be completed.", failureMessage(e));
 		}
+	}
+
+	private long beginCorpusDashboardRefresh() {
+		long generation = ++corpusDashboardRefreshGeneration;
+
+		// Previous workers may finish their diagnostic and completion
+		// lifecycles, but no longer own the current Dashboard refresh.
+		corpusDashboardRefreshTask = null;
+		corpusDashboardRefreshProgress.begin(generation);
+
+		return generation;
 	}
 
 	private void bindExamAssetsDashboardReturn(Runnable handler) {
@@ -1592,9 +1631,37 @@ public class QuestionBankApplication extends Application {
 				+ result.assignmentId() + "\n\nThe Corpus Dashboard is now scoped to the assigned Subject and Exam.");
 	}
 
+	private void completeCorpusDashboardRefresh(Subject dashboardSubject, long subjectGeneration,
+			long dashboardGeneration, Consumer<Throwable> completionHandler, Throwable failure) {
+
+		Throwable completionFailure = failure;
+
+		try {
+			if (!isCurrentCorpusDashboardRefresh(dashboardSubject, subjectGeneration, dashboardGeneration)) {
+
+				// An obsolete failure is cancellation, not an error belonging
+				// to the currently selected Subject or assignment.
+				completionFailure = new CancellationException("Dashboard refresh was superseded.");
+
+			} else if (completionFailure != null) {
+				restrictFailedCorpusDashboardRefresh(completionFailure);
+			}
+		} finally {
+
+			// Release progress before invoking completion handlers which may
+			// display a modal error or complete another operation's lifecycle.
+			finishCorpusDashboardRefresh(dashboardGeneration);
+		}
+
+		if (!corpusDashboardRefreshStopped) {
+			completionHandler.accept(completionFailure);
+		}
+	}
+
 	private void completeExitWithoutBackup(Runnable readyAction) {
 		ShutdownResult result = shutdownCoordinator.exitWithoutBackup();
 		if (result.exitAllowed()) {
+			stopCorpusDashboardRefreshes();
 			readyAction.run();
 			return;
 		}
@@ -1657,6 +1724,8 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void completeSuccessfulRestore(Stage primaryStage, RestoreResult restoreResult) {
+		stopCorpusDashboardRefreshes();
+
 		boolean restart = showRestartRequiredChoice(primaryStage, "Restore completed successfully.", """
 				The restored data has been installed.
 
@@ -2371,7 +2440,12 @@ public class QuestionBankApplication extends Application {
 		Label heading = new Label("CORPUS DASHBOARD");
 		heading.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;" + " -fx-background-color: -fx-background;"
 				+ " -fx-padding: 0 5 0 5;");
-		VBox dashboardBody = new VBox(SECTION_SPACING, headerScroll, assignmentToolbar, corpusDashboardHost);
+
+		// Progress belongs to the persistent Dashboard home rather than
+		// a Subject-specific pane which may be replaced during publication.
+		VBox dashboardBody = new VBox(SECTION_SPACING, headerScroll, assignmentToolbar, corpusDashboardRefreshProgress,
+				corpusDashboardHost);
+
 		dashboardBody.setPadding(new Insets(14, 10, 10, 10));
 		dashboardBody.setStyle("-fx-border-color: #b0b0b0;" + " -fx-border-width: 1;" + " -fx-border-radius: 3;");
 		VBox.setVgrow(corpusDashboardHost, Priority.ALWAYS);
@@ -3240,6 +3314,15 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void finishCorpusDashboardRefresh(long generation) {
+		if (!corpusDashboardRefreshProgress.owns(generation)) {
+			return;
+		}
+
+		corpusDashboardRefreshTask = null;
+		corpusDashboardRefreshProgress.finish(generation);
+	}
+
 	private void finishCorpusDashboardReviewChange(CorpusDashboardPane initiatingDashboard) {
 		corpusDashboardReviewChangeRunning = false;
 		if (initiatingDashboard != null) {
@@ -3862,18 +3945,20 @@ public class QuestionBankApplication extends Application {
 
 	private boolean isCurrentCorpusDashboardRefresh(Subject subject, long subjectGeneration, long dashboardGeneration) {
 
-		// Subject generation rejects work for an obsolete Working Subject. Dashboard
-		// generation additionally rejects an older refresh for the same Subject when a
-		// newer persistence snapshot has already been requested.
+		// Subject generation rejects work for an obsolete Working Subject.
+		// Dashboard generation and progress ownership reject superseded,
+		// cancelled or already completed requests for the same Subject.
 		return dashboardGeneration == corpusDashboardRefreshGeneration
+				&& corpusDashboardRefreshProgress.owns(dashboardGeneration)
 				&& isCurrentWorkingSubjectRefresh(subject, subjectGeneration);
 	}
 
 	private boolean isCurrentWorkingSubjectRefresh(Subject subject, long generation) {
 
 		// Both generation and Subject identity must still describe the currently
-		// accepted application context.
-		return generation == workingSubjectRefreshGeneration && Objects.equals(workingSubject, subject);
+		// accepted application context. Shutdown permanently invalidates it.
+		return !corpusDashboardRefreshStopped && generation == workingSubjectRefreshGeneration
+				&& Objects.equals(workingSubject, subject);
 	}
 
 	private boolean isRegionSelectionAvailable(PdfWorkspacePane.DocumentMode documentMode) {
@@ -3939,117 +4024,62 @@ public class QuestionBankApplication extends Application {
 
 	private void loadCorpusDashboardHome(Subject dashboardSubject, long generation, long preferredQuestionId,
 			Consumer<Throwable> completionHandler) {
+
 		Objects.requireNonNull(completionHandler, "completionHandler");
-		long dashboardGeneration = ++corpusDashboardRefreshGeneration;
 
-		// Removal eligibility belongs to the newly requested persistence
-		// snapshot, not to the previous Dashboard generation.
-		removableContributorAssignmentId = null;
-		updateContributorAssignmentActions();
-		if (corpusDashboardPane != null) {
-			corpusDashboardPane.restrictUntilAuthorityRefresh();
+		if (corpusDashboardRefreshStopped) {
+			return;
 		}
-		PerformanceOperation refreshOperation = performanceRecorder.start("dashboard.refresh",
-				dashboardReturnDiagnosticId);
-		refreshOperation.resultCount(dashboardGeneration);
-		DashboardRefreshDiagnostics diagnostics = new DashboardRefreshDiagnostics(performanceRecorder,
-				refreshOperation.id());
-		Task<CorpusDashboardSnapshot> task = new ApplicationBackgroundTask<>(() -> {
-			diagnostics.workerStarted();
-			try (PerformanceOperation snapshotOperation = performanceRecorder.start("dashboard.snapshot",
-					refreshOperation.id())) {
-				try {
-					return PerformanceSqlScope.measure(performanceRecorder, "dashboard.snapshot",
-							snapshotOperation.id(),
-							() -> new CorpusDashboardSnapshotLoader(
-									new SqliteDatabase(applicationConfig.databasePath()), questionRepository,
-									corpusDashboardAuditService, bookletApplicabilityReviewRepository,
-									performanceRecorder).load(dashboardSubject, snapshotOperation.id()));
-				} catch (Exception | Error failure) {
-					snapshotOperation.failed();
-					refreshOperation.failed();
-					throw failure;
-				}
-			} finally {
-				diagnostics.workerCompleted();
-			}
-		});
-		task.setOnSucceeded(_ -> {
-			diagnostics.close();
-			Throwable publicationFailure = null;
-			try (var publication = performanceRecorder.start("dashboard.publication", refreshOperation.id());
-					var diagnosticScope = DashboardPerformanceScope.open(performanceRecorder, refreshOperation.id())) {
-				if (!isCurrentCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration)) {
-					refreshOperation.failed();
-					try (var superseded = performanceRecorder.start("dashboard.superseded", refreshOperation.id())) {
-						superseded.resultCount(dashboardGeneration);
-					}
-					publicationFailure = new CancellationException("Dashboard refresh was superseded.");
-					return;
-				}
-				CorpusDashboardSnapshot snapshot = task.getValue();
-				if (corpusDashboardPane == null || !Objects.equals(corpusDashboardSubject, dashboardSubject)) {
-					showCorpusDashboardSnapshot(dashboardSubject, snapshot);
-					return;
-				}
 
-				// Preserve the existing Dashboard layout and publish
-				// the refreshed data and authority in the same FX callback.
-				corpusDashboardPane.setApplicabilityReviewState(snapshot.reviewedBookletIds());
-				try (var _ = DashboardPerformanceScope.start("dashboard.selection.restore")) {
-					corpusDashboardPane.replaceData(snapshot.examStatuses(), snapshot.questions(),
-							snapshot.mappingCoverages(), snapshot.curriculumAvailable(), preferredQuestionId);
-				}
-				applyDashboardAuthority(corpusDashboardPane, snapshot);
-			} catch (RuntimeException | Error failure) {
-				refreshOperation.failed();
-				removableContributorAssignmentId = null;
-				if (corpusDashboardPane != null) {
-					corpusDashboardPane.restrictUntilAuthorityRefresh();
-				}
-				updateContributorAssignmentActions();
-				publicationFailure = failure;
-			} finally {
-				try {
-					completionHandler.accept(publicationFailure);
-				} catch (RuntimeException | Error failure) {
-					refreshOperation.failed();
-					throw failure;
-				} finally {
-					refreshOperation.close();
-				}
-			}
-		});
-		task.setOnFailed(_ -> {
-			diagnostics.close();
-			refreshOperation.failed();
-			try {
-				completionHandler
-						.accept(isCurrentCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration)
-								? task.getException()
-								: new CancellationException("Dashboard refresh was superseded."));
-			} finally {
-				refreshOperation.close();
-			}
-		});
-		task.setOnCancelled(_ -> {
-			diagnostics.close();
-			refreshOperation.failed();
-			try {
-				completionHandler.accept(new CancellationException("Dashboard refresh was cancelled."));
-			} finally {
-				refreshOperation.close();
-			}
-		});
-		Thread thread = new Thread(task, "corpus-dashboard-home-refresh-" + generation + "-" + dashboardGeneration);
-		thread.setDaemon(true);
+		if (!isCurrentWorkingSubjectRefresh(dashboardSubject, generation)) {
+			completionHandler.accept(new CancellationException("Dashboard refresh was superseded."));
+			return;
+		}
+
+		if (contributorContextRefreshGeneration != 0L && contributorContextRefreshGeneration == generation) {
+
+			// The assignment transition already owns a refresh which must
+			// publish its capture state before Dashboard authority.
+			completionHandler.accept(new CancellationException("Assignment refresh already pending."));
+			return;
+		}
+
+		long dashboardGeneration = beginCorpusDashboardRefresh();
+
+		loadCorpusDashboardHome(dashboardSubject, generation, dashboardGeneration, preferredQuestionId,
+				completionHandler);
+	}
+
+	private void loadCorpusDashboardHome(Subject dashboardSubject, long generation, long dashboardGeneration,
+			long preferredQuestionId, Consumer<Throwable> completionHandler) {
+
+		if (!isCurrentCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration)) {
+
+			completeCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration, completionHandler,
+					new CancellationException("Dashboard refresh was superseded."));
+			return;
+		}
+
 		try {
-			thread.start();
+
+			// Removal and operational eligibility belong to the requested
+			// persistence snapshot, not the previous Dashboard generation.
+			removableContributorAssignmentId = null;
+
+			if (corpusDashboardPane != null) {
+				corpusDashboardPane.restrictUntilAuthorityRefresh();
+			}
+
+			updateContributorAssignmentActions();
+
+			startCorpusDashboardRefreshTask(dashboardSubject, generation, dashboardGeneration, preferredQuestionId,
+					completionHandler);
+
 		} catch (RuntimeException | Error failure) {
-			diagnostics.close();
-			refreshOperation.failed();
-			refreshOperation.close();
-			throw failure;
+
+			// Includes synchronous preparation and worker-start failures.
+			completeCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration, completionHandler,
+					failure);
 		}
 	}
 
@@ -4918,25 +4948,34 @@ public class QuestionBankApplication extends Application {
 				return;
 			}
 		}
+
 		while (true) {
 			ShutdownResult result = shutdownCoordinator.prepareForExit();
+
 			if (result.status() == ShutdownStatus.READY_TO_EXIT_WITH_RETENTION_WARNING) {
+				stopCorpusDashboardRefreshes();
 				showRetentionWarning(primaryStage, result.failure());
 				readyAction.run();
 				return;
 			}
+
 			if (result.exitAllowed()) {
+				stopCorpusDashboardRefreshes();
 				readyAction.run();
 				return;
 			}
+
 			if (result.status() == ShutdownStatus.RESOURCE_CLOSE_FAILED) {
 				showResourceCloseFailure(result.failure());
 				return;
 			}
+
 			BackupFailureDecision decision = showAutomaticBackupFailure(primaryStage, result.failure());
+
 			if (decision == BackupFailureDecision.CANCEL_EXIT) {
 				return;
 			}
+
 			if (decision == BackupFailureDecision.EXIT_WITHOUT_BACKUP) {
 				completeExitWithoutBackup(readyAction);
 				return;
@@ -5114,6 +5153,45 @@ public class QuestionBankApplication extends Application {
 
 			// The standalone viewer is not a managed capture session and was not closed.
 			pdfWorkspace.showPage(PdfWorkspacePane.DocumentMode.VIEWER, pageBeforeCorrection);
+		}
+	}
+
+	private void restrictFailedCorpusDashboardRefresh(Throwable failure) {
+		removableContributorAssignmentId = null;
+
+		try {
+			if (corpusDashboardPane != null) {
+				corpusDashboardPane.restrictUntilAuthorityRefresh();
+			} else if (workingSubject != null) {
+
+				// A failed initial snapshot must not leave an indefinite
+				// "Loading corpus" placeholder after progress has ended.
+				String message = failure instanceof CancellationException
+						? "The Corpus Dashboard refresh was cancelled."
+						: "The Corpus Dashboard could not be refreshed.";
+
+				Label unavailable = new Label(message);
+				unavailable.setId("corpus-dashboard-refresh-unavailable");
+				corpusDashboardHost.getChildren().setAll(unavailable);
+			}
+		} catch (RuntimeException | Error restrictionFailure) {
+
+			// Even a secondary presentation failure must fail closed.
+			if (corpusDashboardPane != null) {
+				corpusDashboardPane.setDisable(true);
+			}
+
+			if (restrictionFailure != failure) {
+				failure.addSuppressed(restrictionFailure);
+			}
+		}
+
+		try {
+			updateContributorAssignmentActions();
+		} catch (RuntimeException | Error actionFailure) {
+			if (actionFailure != failure) {
+				failure.addSuppressed(actionFailure);
+			}
 		}
 	}
 
@@ -5427,12 +5505,22 @@ public class QuestionBankApplication extends Application {
 		if (content == null) {
 			throw new NullPointerException("content");
 		}
+
+		boolean leavingDashboard = applicationBody.getCenter() == corpusDashboardHomePane;
+
 		showWorkingSubjectInWorkspace();
 
 		// Only the mode-specific workspace changes.
 		// The application-wide overlay remains at Scene root.
 		workspaceModeHost.getChildren().setAll(content);
 		applicationBody.setCenter(workspaceSplitPane);
+
+		if (leavingDashboard) {
+
+			// Returning to the Dashboard will request a fresh authoritative
+			// snapshot. Pending work for the abandoned view cannot publish.
+			abandonCorpusDashboardRefresh();
+		}
 	}
 
 	private void showAbout() {
@@ -5660,6 +5748,8 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showCorpusDashboardNoSubject() {
+		abandonCorpusDashboardRefresh();
+
 		corpusDashboardPane = null;
 		clearDashboardCurriculumSection();
 		Label message = new Label("Select or add a Subject to view its corpus.");
@@ -7489,6 +7579,145 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void startCorpusDashboardRefreshTask(Subject dashboardSubject, long generation, long dashboardGeneration,
+			long preferredQuestionId, Consumer<Throwable> completionHandler) {
+
+		PerformanceOperation refreshOperation = performanceRecorder.start("dashboard.refresh",
+				dashboardReturnDiagnosticId);
+
+		refreshOperation.resultCount(dashboardGeneration);
+
+		DashboardRefreshDiagnostics diagnostics = new DashboardRefreshDiagnostics(performanceRecorder,
+				refreshOperation.id());
+
+		try {
+			Task<CorpusDashboardSnapshot> task = new ApplicationBackgroundTask<>(() -> {
+				diagnostics.workerStarted();
+
+				try (PerformanceOperation snapshotOperation = performanceRecorder.start("dashboard.snapshot",
+						refreshOperation.id())) {
+					try {
+						return PerformanceSqlScope.measure(performanceRecorder, "dashboard.snapshot",
+								snapshotOperation.id(),
+								() -> new CorpusDashboardSnapshotLoader(
+										new SqliteDatabase(applicationConfig.databasePath()), questionRepository,
+										corpusDashboardAuditService, bookletApplicabilityReviewRepository,
+										performanceRecorder).load(dashboardSubject, snapshotOperation.id()));
+					} catch (Exception | Error failure) {
+						snapshotOperation.failed();
+						refreshOperation.failed();
+						throw failure;
+					}
+				} finally {
+					diagnostics.workerCompleted();
+				}
+			});
+
+			task.setOnSucceeded(_ -> {
+				diagnostics.close();
+				Throwable publicationFailure = null;
+
+				try (var publication = performanceRecorder.start("dashboard.publication", refreshOperation.id());
+						var diagnosticScope = DashboardPerformanceScope.open(performanceRecorder,
+								refreshOperation.id())) {
+
+					if (!isCurrentCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration)) {
+
+						refreshOperation.failed();
+
+						try (var superseded = performanceRecorder.start("dashboard.superseded",
+								refreshOperation.id())) {
+							superseded.resultCount(dashboardGeneration);
+						}
+
+						publicationFailure = new CancellationException("Dashboard refresh was superseded.");
+						return;
+					}
+
+					CorpusDashboardSnapshot snapshot = task.getValue();
+
+					if (corpusDashboardPane == null || !Objects.equals(corpusDashboardSubject, dashboardSubject)) {
+						showCorpusDashboardSnapshot(dashboardSubject, snapshot);
+						return;
+					}
+
+					// Preserve the existing Dashboard layout and publish
+					// refreshed data, selection and authority in one FX callback.
+					corpusDashboardPane.setApplicabilityReviewState(snapshot.reviewedBookletIds());
+
+					try (var _ = DashboardPerformanceScope.start("dashboard.selection.restore")) {
+
+						corpusDashboardPane.replaceData(snapshot.examStatuses(), snapshot.questions(),
+								snapshot.mappingCoverages(), snapshot.curriculumAvailable(), preferredQuestionId);
+					}
+
+					applyDashboardAuthority(corpusDashboardPane, snapshot);
+
+				} catch (RuntimeException | Error failure) {
+					refreshOperation.failed();
+					publicationFailure = failure;
+
+				} finally {
+					try {
+
+						// Progress remains owned until publication has
+						// completed, including failure handling.
+						completeCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration,
+								completionHandler, publicationFailure);
+
+					} catch (RuntimeException | Error failure) {
+						refreshOperation.failed();
+						throw failure;
+
+					} finally {
+						refreshOperation.close();
+					}
+				}
+			});
+
+			task.setOnFailed(_ -> {
+				diagnostics.close();
+				refreshOperation.failed();
+
+				try {
+					completeCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration, completionHandler,
+							task.getException());
+
+				} finally {
+					refreshOperation.close();
+				}
+			});
+
+			task.setOnCancelled(_ -> {
+				diagnostics.close();
+				refreshOperation.failed();
+
+				try {
+					completeCorpusDashboardRefresh(dashboardSubject, generation, dashboardGeneration, completionHandler,
+							new CancellationException("Dashboard refresh was cancelled."));
+
+				} finally {
+					refreshOperation.close();
+				}
+			});
+
+			// Retain only the current worker for explicit abandonment.
+			// Superseded workers cannot regain publication ownership.
+			corpusDashboardRefreshTask = task;
+
+			Thread thread = new Thread(task, "corpus-dashboard-home-refresh-" + generation + "-" + dashboardGeneration);
+
+			thread.setDaemon(true);
+			thread.start();
+
+		} catch (RuntimeException | Error failure) {
+			diagnostics.close();
+			refreshOperation.failed();
+			refreshOperation.close();
+			throw failure;
+		}
+	}
+
 	private void startDashboardAnswerCapture(Question question, Runnable returnHandler) {
 		Objects.requireNonNull(question, "question");
 		Objects.requireNonNull(returnHandler, "returnHandler");
@@ -8468,6 +8697,11 @@ public class QuestionBankApplication extends Application {
 			showAlert(Alert.AlertType.ERROR, title, "The package inspection could not be started.",
 					failureMessage(failure));
 		}
+	}
+
+	private void stopCorpusDashboardRefreshes() {
+		corpusDashboardRefreshStopped = true;
+		abandonCorpusDashboardRefresh();
 	}
 
 	private String suggestContributorAssignmentFileName(Exam exam, String contributorName) {
