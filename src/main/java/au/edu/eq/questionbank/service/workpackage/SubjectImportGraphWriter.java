@@ -181,6 +181,10 @@ public final class SubjectImportGraphWriter {
 			group.sort(Comparator.comparing(record -> record.recordId().toString()));
 		}
 		UUID origin = decoded.manifest().originInstallationId();
+		var incomingEvidence = new SubjectImportSnapshotFingerprint().inspectEvidence(staged.archive());
+		UUID deletionId = SubjectReinstallation.eligible(connection, database, incomingEvidence);
+		SqliteContributorIdentityBinder reinstallationBinder = new SqliteContributorIdentityBinder(connection);
+		Map<Key, UUID> reattachments = new HashMap<>();
 
 		// Resolve approved existing records before dependent insertions.
 		for (EntityType type : ORDER) {
@@ -206,8 +210,12 @@ public final class SubjectImportGraphWriter {
 				if (action.operation() != Operation.INSERT_RECORD) {
 					continue;
 				}
-				if (aliases.findAlias(connection, origin, type, record.recordId()).isPresent()) {
-					throw new SQLException("Approved new record already has an origin alias: " + key);
+				var historicalAlias = aliases.findAlias(connection, origin, type, record.recordId());
+				if (historicalAlias.isPresent()) {
+					if (deletionId == null) {
+						throw new SQLException("Approved new record already has an origin alias: " + key);
+					}
+					reattachments.put(key, historicalAlias.orElseThrow());
 				}
 				if (identities.findByPortableId(connection, type, record.recordId()).isPresent()) {
 					throw new SQLException("Incoming UUID already belongs to a master record: " + key);
@@ -256,6 +264,20 @@ public final class SubjectImportGraphWriter {
 				continue;
 			}
 			insertChildren(connection, EntityType.EXAM_BOOKLET, localIds.get(key), record, decoded, staged, localIds);
+		}
+		List<SqliteContributorIdentityBinder.Binding> restored = new ArrayList<>();
+		for (var entry : reattachments.entrySet()) {
+			EntityType type = EntityType.valueOf(entry.getKey().value().split(":")[0]);
+			long localId = localIds.get(entry.getKey());
+
+			// A fresh temporary revision avoids assigning a prior revision to the
+			// wrong canonical identity; authoritative revisions are restored below.
+			restored.add(
+					new SqliteContributorIdentityBinder.Binding(type, localId, entry.getValue(), UUID.randomUUID()));
+			canonicalIds.put(entry.getKey(), entry.getValue());
+		}
+		if (!restored.isEmpty()) {
+			reinstallationBinder.bindSubjectReinstallation(restored, deletionId);
 		}
 
 		// Restore authoritative revisions only after every scalar,

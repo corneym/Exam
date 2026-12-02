@@ -29,7 +29,7 @@ class SqliteCorpusDisposalSchemaTest {
 		database.initialiseSchema();
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			HistoricalSchemaFixture.removeVersion52Objects(statement);
-			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 52"));
+			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 53"));
 			statement.execute("""
 					CREATE TRIGGER reject_version52
 					BEFORE UPDATE OF version ON schema_version
@@ -50,7 +50,7 @@ class SqliteCorpusDisposalSchemaTest {
 			statement.execute("DROP TRIGGER reject_version52");
 		}
 		database.initialiseSchema();
-		assertEquals(52, database.schemaVersion());
+		assertEquals(SqliteDatabase.latestSchemaVersion(), database.schemaVersion());
 		assertTrue(tableExists(database, "corpus_disposal_operations"));
 		assertTrue(tableExists(database, "portable_revision_history"));
 		database.verifySchema();
@@ -62,7 +62,7 @@ class SqliteCorpusDisposalSchemaTest {
 		Path path = directory.resolve("fresh-v52.db");
 		SqliteDatabase database = new SqliteDatabase(path);
 		database.initialiseSchema();
-		assertEquals(52, database.schemaVersion());
+		assertEquals(SqliteDatabase.latestSchemaVersion(), database.schemaVersion());
 		assertTrue(tableExists(database, "corpus_disposal_durable_states"));
 		assertTrue(tableExists(database, "corpus_disposal_entities"));
 		assertTrue(tableExists(database, "corpus_disposal_retired_entities"));
@@ -72,7 +72,7 @@ class SqliteCorpusDisposalSchemaTest {
 		database.verifyIntegrity();
 		SqliteDatabase reopened = new SqliteDatabase(path);
 		reopened.initialiseSchema();
-		assertEquals(52, reopened.schemaVersion());
+		assertEquals(SqliteDatabase.latestSchemaVersion(), reopened.schemaVersion());
 		reopened.verifySchema();
 		reopened.verifyIntegrity();
 	}
@@ -161,7 +161,7 @@ class SqliteCorpusDisposalSchemaTest {
 		database.initialiseSchema();
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			HistoricalSchemaFixture.removeVersion52Objects(statement);
-			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 52"));
+			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 53"));
 			statement.execute("INSERT INTO subjects (id, subject_name) VALUES (1, 'Biology')");
 		}
 		String originalRevision = scalar(database, """
@@ -237,7 +237,7 @@ class SqliteCorpusDisposalSchemaTest {
 		UUID replacementRevision = UUID.randomUUID();
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			HistoricalSchemaFixture.removeVersion52Objects(statement);
-			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 52"));
+			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 53"));
 		}
 		try (Connection connection = database.openConnection();
 				PreparedStatement statement = connection.prepareStatement("""

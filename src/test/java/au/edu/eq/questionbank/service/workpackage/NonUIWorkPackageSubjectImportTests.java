@@ -11,7 +11,7 @@ import org.junit.platform.suite.api.Suite;
 @Suite
 @SelectClasses({ PortableSemanticImportIntegrationTest.class, SubjectImportAssetStagerTest.class, SubjectImportCurriculumMappingsTest.class,
 		SubjectImportGraphWriterAssignmentTest.class, SubjectImportSnapshotFingerprintTest.class, SubjectRefreshChangeClassifierTest.class,
-		SubjectRefreshIdentityNormaliserTest.class, SubjectRefreshPlanTest.class })
+		SubjectRefreshIdentityNormaliserTest.class, SubjectRefreshPlanTest.class, SubjectDeletionServiceTest.class })
 @ExcludeTags("ui")
 public class NonUIWorkPackageSubjectImportTests {
 }
