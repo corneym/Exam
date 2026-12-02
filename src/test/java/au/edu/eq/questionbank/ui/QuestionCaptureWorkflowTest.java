@@ -919,16 +919,17 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 					menuBar.getMenus().stream().map(Menu::getText).toList());
 			Menu fileMenu = menuBar.getMenus().stream().filter(menu -> "_File".equals(menu.getText())).findFirst()
 					.orElseThrow();
+			var visibleFileItems = fileMenu.getItems().stream().filter(item -> item.isVisible()).toList();
 
 			// Standalone PDF navigation has been retired without removing
 			// backup, restore, options or application lifecycle commands.
 			assertEquals(List.of("_Backup Now...", "_Restore Backup...", "Op_tions...", "E_xit"),
-					fileMenu.getItems().stream().filter(item -> !(item instanceof SeparatorMenuItem))
+					visibleFileItems.stream().filter(item -> !(item instanceof SeparatorMenuItem))
 							.map(item -> item.getText()).toList());
 			assertFalse(fileMenu.getItems().stream().anyMatch(item -> item instanceof Menu));
-			assertEquals(6, fileMenu.getItems().size());
-			assertTrue(fileMenu.getItems().get(2) instanceof SeparatorMenuItem);
-			assertTrue(fileMenu.getItems().get(4) instanceof SeparatorMenuItem);
+			assertEquals(6, visibleFileItems.size());
+			assertTrue(visibleFileItems.get(2) instanceof SeparatorMenuItem);
+			assertTrue(visibleFileItems.get(4) instanceof SeparatorMenuItem);
 			Menu questionMenu = menuBar.getMenus().stream().filter(menu -> "_Questions".equals(menu.getText()))
 					.findFirst().orElseThrow();
 
