@@ -58,6 +58,7 @@ import au.edu.eq.questionbank.repository.assessment.SqliteQuestionCaptureService
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumRepository;
 import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableAliasRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisibilityRepository;
@@ -294,6 +295,106 @@ class ContributorAssignmentDashboardWorkflowTest {
 		} finally {
 			release.countDown();
 		}
+	}
+
+	@Test
+	void compatibleProviderReconciliationRequiresOnlyOrdinaryInstallationConfirmation(FxRobot robot) throws Exception {
+		awaitAssignedDashboard(robot);
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
+				() -> WaitForAsyncUtils.asyncFx(() -> !busyOverlay().isBusy()).get());
+		var original = sessions().active().orElseThrow();
+		var originalBaseline = sessions().readBaseline(original.assignmentId());
+		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
+		var identities = new SqlitePortableIdentityRepository(worker);
+		var originalQuestion = new SqliteQuestionRepository(worker).findAll().getFirst();
+		long providerId = originalQuestion.getExam().getProvider().getId();
+		var originalProvider = identities.findByLocalId(EntityType.EXAM_PROVIDER, providerId).orElseThrow();
+
+		// Prepare an independent Physics coordinator using its own
+		// portable identity and revision for QCAA.
+		Path physicsRoot = assignmentArchive.getParent().resolve("independent-physics");
+		var physics = LegacyAssignmentCaptureFixture.create(physicsRoot);
+		Path incoming = physicsRoot.resolve("physics.examwork");
+		var physicsIdentities = new SqlitePortableIdentityRepository(physics.database());
+		var physicsQuestion = LegacyAssignmentCaptureFixture.question(physics.database(), "6");
+		var incomingProvider = physicsIdentities
+				.findByLocalId(EntityType.EXAM_PROVIDER, physicsQuestion.getExam().getProvider().getId()).orElseThrow();
+		UUID incomingOrigin = physicsIdentities.installationId();
+		assertFalse(originalProvider.portableId().equals(incomingProvider.portableId()));
+		assertFalse(originalProvider.revisionId().equals(incomingProvider.revisionId()));
+		var aliases = new SqlitePortableAliasRepository(worker);
+		assertTrue(
+				aliases.findAlias(incomingOrigin, EntityType.EXAM_PROVIDER, incomingProvider.portableId()).isEmpty());
+
+		// Cancelling the ordinary installation confirmation must not
+		// install the incoming assignment or approve a provider alias.
+		CompletableFuture<Void> cancelled = new CompletableFuture<>();
+		Platform.runLater(() -> {
+			try {
+				invoke("confirmContributorAssignmentInstallation",
+						new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,
+						incoming);
+				cancelled.complete(null);
+			} catch (Throwable failure) {
+				cancelled.completeExceptionally(failure);
+			}
+		});
+		DialogPane cancellation = awaitDialog(robot, "Import Contributor Assignment");
+		robot.interact(() -> {
+			assertEquals("Install the supplied Exam and activate contributor mode?", cancellation.getHeaderText());
+			((ButtonBase) cancellation.lookupButton(ButtonType.CANCEL)).fire();
+		});
+		cancelled.get(15, TimeUnit.SECONDS);
+		assertControlsReleased(robot);
+		assertEquals(original, sessions().active().orElseThrow());
+		assertEquals(1, sessions().findAll().size());
+		assertArrayEquals(originalBaseline.records(), sessions().readBaseline(original.assignmentId()).records());
+		assertEquals(originalProvider, identities.findByLocalId(EntityType.EXAM_PROVIDER, providerId).orElseThrow());
+		assertTrue(
+				aliases.findAlias(incomingOrigin, EntityType.EXAM_PROVIDER, incomingProvider.portableId()).isEmpty());
+
+		// Confirm the ordinary installation. No additional provider
+		// reconciliation confirmation should be required.
+		Platform.runLater(() -> invoke("confirmContributorAssignmentInstallation",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,
+				incoming));
+		DialogPane confirmation = awaitDialog(robot, "Import Contributor Assignment");
+		robot.interact(() -> {
+			ButtonType install = confirmation.getButtonTypes().stream()
+					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OK_DONE).findFirst().orElseThrow();
+			ButtonBase button = (ButtonBase) confirmation.lookupButton(install);
+			assertFalse(button.isDisabled());
+			button.fire();
+		});
+
+		// Installation must reach its ordinary completion notification
+		// without any intermediate user approval.
+		acknowledgeDialog(robot, "Contributor Assignment Installed",
+				"The assignment and its source assets were installed successfully.");
+		var installed = sessions().active().orElseThrow();
+		assertEquals(physics.assignment(), installed.assignmentId());
+		awaitDashboardExam(robot, installed.examLocalId(), 1);
+		assertControlsReleased(robot);
+		assertEquals(2, sessions().findAll().size());
+		assertEquals(original, sessions().find(original.assignmentId()).orElseThrow());
+		assertArrayEquals(originalBaseline.records(), sessions().readBaseline(original.assignmentId()).records());
+		assertArrayEquals(originalBaseline.assets(), sessions().readBaseline(original.assignmentId()).assets());
+		assertEquals(originalProvider, identities.findByLocalId(EntityType.EXAM_PROVIDER, providerId).orElseThrow());
+
+		// Automatic reconciliation must persist the same origin-scoped
+		// identity evidence as an explicitly reviewed reconciliation.
+		assertEquals(originalProvider.portableId(), aliases
+				.findAlias(incomingOrigin, EntityType.EXAM_PROVIDER, incomingProvider.portableId()).orElseThrow());
+		try (Connection connection = worker.openConnection();
+				Statement statement = connection.createStatement();
+				var rows = statement.executeQuery("""
+						SELECT COUNT(*)
+						FROM exam_providers
+						""")) {
+			assertTrue(rows.next());
+			assertEquals(1, rows.getInt(1));
+		}
+		worker.verifyIntegrity();
 	}
 
 	@Test
@@ -1017,82 +1118,6 @@ class ContributorAssignmentDashboardWorkflowTest {
 			release.countDown();
 			robot.interact(() -> setField("workingSubjectQuestionSnapshotLoader", originalLoader));
 		}
-	}
-
-	@Test
-	void providerReconciliationCancellationAndApprovalPreserveExistingAssignment(FxRobot robot) throws Exception {
-		awaitAssignedDashboard(robot);
-		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
-				() -> WaitForAsyncUtils.asyncFx(() -> !busyOverlay().isBusy()).get());
-		var original = sessions().active().orElseThrow();
-		var originalBaseline = sessions().readBaseline(original.assignmentId());
-		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
-		var identities = new SqlitePortableIdentityRepository(worker);
-		var originalQuestion = new SqliteQuestionRepository(worker).findAll().getFirst();
-		long providerId = originalQuestion.getExam().getProvider().getId();
-		var originalProvider = identities.findByLocalId(EntityType.EXAM_PROVIDER, providerId).orElseThrow();
-
-		// Create a separate Physics coordinator with its own QCAA
-		// portable identity and revision.
-		Path physicsRoot = assignmentArchive.getParent().resolve("independent-physics");
-		var physics = LegacyAssignmentCaptureFixture.create(physicsRoot);
-		Path incoming = physicsRoot.resolve("physics.examwork");
-
-		// Invoke the real application handler without opening a native
-		// file chooser or relying on pointer-based interaction.
-		Platform.runLater(() -> invoke("startContributorAssignmentInstallation",
-				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,
-				incoming));
-		DialogPane cancelled = awaitDialog(robot, "Exam Provider Identity Reconciliation");
-		robot.interact(() -> {
-			assertEquals("An equivalent Exam Provider already exists.", cancelled.getHeaderText());
-			TextArea evidence = (TextArea) cancelled.getContent();
-			assertTrue(evidence.getText().contains("QCAA"));
-			assertTrue(evidence.getText().contains(originalProvider.portableId().toString()));
-			assertTrue(evidence.getText().contains(originalProvider.revisionId().toString()));
-			assertFalse(evidence.isEditable());
-			((ButtonBase) cancelled.lookupButton(ButtonType.CANCEL)).fire();
-		});
-		WaitForAsyncUtils.waitForFxEvents();
-		assertControlsReleased(robot);
-		assertEquals(original, sessions().active().orElseThrow());
-		assertEquals(1, sessions().findAll().size());
-		assertArrayEquals(originalBaseline.records(), sessions().readBaseline(original.assignmentId()).records());
-		assertEquals(originalProvider, identities.findByLocalId(EntityType.EXAM_PROVIDER, providerId).orElseThrow());
-
-		// Retry the unchanged incoming archive and explicitly approve
-		// the compatible provider reconciliation.
-		Platform.runLater(() -> invoke("startContributorAssignmentInstallation",
-				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,
-				incoming));
-		DialogPane confirmation = awaitDialog(robot, "Exam Provider Identity Reconciliation");
-		robot.interact(() -> {
-			ButtonType approve = confirmation.getButtonTypes().stream()
-					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OK_DONE).findFirst().orElseThrow();
-			ButtonBase button = (ButtonBase) confirmation.lookupButton(approve);
-			assertFalse(button.isDisabled());
-			button.fire();
-		});
-		acknowledgeDialog(robot, "Contributor Assignment Installed",
-				"The assignment and its source assets were installed successfully.");
-		var installed = sessions().active().orElseThrow();
-		assertEquals(physics.assignment(), installed.assignmentId());
-		awaitDashboardExam(robot, installed.examLocalId(), 1);
-		assertControlsReleased(robot);
-		assertEquals(2, sessions().findAll().size());
-		assertEquals(original, sessions().find(original.assignmentId()).orElseThrow());
-		assertArrayEquals(originalBaseline.records(), sessions().readBaseline(original.assignmentId()).records());
-		assertEquals(originalProvider, identities.findByLocalId(EntityType.EXAM_PROVIDER, providerId).orElseThrow());
-		try (Connection connection = worker.openConnection();
-				Statement statement = connection.createStatement();
-				var rows = statement.executeQuery("""
-						SELECT COUNT(*)
-						FROM exam_providers
-						""")) {
-			assertTrue(rows.next());
-			assertEquals(1, rows.getInt(1));
-		}
-		worker.verifyIntegrity();
 	}
 
 	@Test

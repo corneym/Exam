@@ -1866,68 +1866,6 @@ public class QuestionBankApplication extends Application {
 		return alert.showAndWait().orElse(cancelButton) == replaceButton;
 	}
 
-	private boolean confirmAssignmentProviderReconciliation(Stage primaryStage,
-			WorkAssignmentInstallationCoordinator.ProviderApproval approval) {
-		StringBuilder details = new StringBuilder();
-		details.append("""
-				The incoming Work Assignment uses an Exam Provider that
-				already exists in this installation under a different
-				portable identity.
-
-				All provider domain values match.
-
-				""");
-		for (var provider : approval.providers()) {
-			details.append("""
-					Exam Provider: %s
-
-					Issuing coordinator:
-					%s
-
-					Incoming portable identity:
-					%s
-
-					Incoming revision:
-					%s
-
-					Existing portable identity:
-					%s
-
-					Existing revision:
-					%s
-
-					""".formatted(provider.providerName(), provider.originInstallationId(), provider.issuedPortableId(),
-					provider.issuedRevisionId(), provider.canonicalPortableId(), provider.canonicalRevisionId()));
-		}
-		details.append("""
-				Approving this reconciliation will preserve the existing
-				Exam Provider, its identity, revision and Exam relationships.
-
-				The original assignment baseline will remain unchanged.
-				Contributions will use the issuing coordinator's identities.
-
-				Cancel if you do not wish to approve this reconciliation.
-				""");
-		TextArea evidence = new TextArea(details.toString());
-		evidence.setId("assignment-provider-reconciliation-evidence");
-		evidence.setEditable(false);
-		evidence.setWrapText(true);
-		evidence.setPrefColumnCount(65);
-		evidence.setPrefRowCount(19);
-		ButtonType approve = new ButtonType("Approve and Install", ButtonBar.ButtonData.OK_DONE);
-		Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION);
-		confirmation.initOwner(primaryStage);
-		confirmation.setTitle("Exam Provider Identity Reconciliation");
-		confirmation.setHeaderText("An equivalent Exam Provider already exists.");
-		confirmation.setResizable(true);
-		confirmation.getDialogPane().setContent(evidence);
-		confirmation.getButtonTypes().setAll(approve, ButtonType.CANCEL);
-
-		// Approval must be deliberate. Dismissing the dialog or cancelling
-		// must not authorise any identity reconciliation.
-		return confirmation.showAndWait().filter(approve::equals).isPresent();
-	}
-
 	private void confirmContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive) {
 		ButtonType installButton = new ButtonType("Install Assignment", ButtonBar.ButtonData.OK_DONE);
 		Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION);
@@ -7208,39 +7146,24 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive) {
-		startContributorAssignmentInstallation(primaryStage, config, archive, null);
-	}
+		Task<WorkAssignmentInstallationCoordinator.Result> task = new ApplicationBackgroundTask<>(() -> {
+			var installer = new WorkAssignmentInstallationCoordinator(config);
+			try {
+				return installer.install(archive);
+			} catch (WorkAssignmentInstallationCoordinator.ProviderApprovalRequiredException required) {
 
-	private void startContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive,
-			WorkAssignmentInstallationCoordinator.ProviderApproval approval) {
-		Task<WorkAssignmentInstallationCoordinator.Result> task = new ApplicationBackgroundTask<>(
-				() -> new WorkAssignmentInstallationCoordinator(config).install(archive, approval));
-		startContributorAssignmentInstallation(primaryStage, task, failure -> {
-			if (approval == null
-					&& failure instanceof WorkAssignmentInstallationCoordinator.ProviderApprovalRequiredException required) {
-
-				// The initial installation attempt has finished without
-				// approving or publishing the proposed provider mapping.
-				// Review the exact evidence before starting another task.
-				if (confirmAssignmentProviderReconciliation(primaryStage, required.approval())) {
-					startContributorAssignmentInstallation(primaryStage, config, archive, required.approval());
-				}
-				return;
+				// Ordinary assignment installation authorises compatible
+				// shared-provider reconciliation. The service revalidates
+				// the exact archive, identities and revision evidence
+				// before committing the approved mapping.
+				return installer.install(archive, required.approval());
 			}
-
-			// Stale approvals and incompatible identities remain
-			// installation failures. Do not retry automatically.
-			showContributorAssignmentInstallationFailure(failure);
 		});
+		startContributorAssignmentInstallation(primaryStage, task);
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage,
 			Task<WorkAssignmentInstallationCoordinator.Result> task) {
-		startContributorAssignmentInstallation(primaryStage, task, this::showContributorAssignmentInstallationFailure);
-	}
-
-	private void startContributorAssignmentInstallation(Stage primaryStage,
-			Task<WorkAssignmentInstallationCoordinator.Result> task, Consumer<Throwable> failureHandler) {
 		if (contributorAssignmentIssuanceRunning || !allowWorkingSubjectChange()) {
 			return;
 		}
@@ -7272,12 +7195,9 @@ public class QuestionBankApplication extends Application {
 				}
 			});
 			task.setOnFailed(_ -> {
-
-				// Release the completed task's ownership before presenting
-				// an approval dialog or starting an explicitly approved retry.
 				finishContributorAssignmentInstallation(request);
 				progress.close();
-				failureHandler.accept(task.getException());
+				showContributorAssignmentInstallationFailure(task.getException());
 			});
 			task.setOnCancelled(_ -> {
 				finishContributorAssignmentInstallation(request);
