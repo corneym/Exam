@@ -16,6 +16,8 @@ import java.util.UUID;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -55,6 +57,38 @@ class SubjectDeletionServiceTest {
 		assertEquals(0, count(db, "questions"));
 		db.verifyIntegrity();
 		db.verifySchema();
+	}
+
+	@Test
+	void deletionPreservesAnotherSubjectsDirectoryWithHistoricallyUntrimmedName() throws Exception {
+		assertDeletionPreservesSharedSubjectDirectory(" Biology ");
+	}
+
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	void deletionPreservesAnotherSubjectsDirectoryWithDifferentWindowsCase() throws Exception {
+		assertDeletionPreservesSharedSubjectDirectory("biology");
+	}
+
+	private void assertDeletionPreservesSharedSubjectDirectory(String otherSubjectName) throws Exception {
+		var config = source("shared-directory");
+		var db = new SqliteDatabase(config.databasePath());
+		execute(db, "INSERT INTO subjects VALUES (2, '" + otherSubjectName + "')");
+		var layout = new ManagedDataLayout(config.dataRoot());
+		assertTrue(Files.isSameFile(layout.subjectDirectory("Biology"), layout.subjectDirectory(otherSubjectName)));
+		Path retained = layout.subjectDirectory("Biology").resolve("legacy/retained.xlsx");
+		Files.createDirectories(retained.getParent());
+		Files.writeString(retained, "synthetic retained workbook without a database file reference");
+		var service = new SubjectDeletionService(config);
+		var result = service.delete(service.inspect(1));
+		assertFalse(result.cleanupPending());
+		assertEquals(0, count(db, "subject_deletion_assets"));
+		assertEquals("COMPLETE", scalar(db, "SELECT state FROM subject_deletions"));
+		assertEquals(otherSubjectName, scalar(db, "SELECT subject_name FROM subjects"));
+		assertTrue(ManagedAssetPublicationRecovery.recoverPending(config).isEmpty());
+		assertEquals("synthetic retained workbook without a database file reference", Files.readString(retained));
+		assertTrue(Files.isRegularFile(layout.subjectDirectory(otherSubjectName).resolve("exams/questions.pdf")));
+		db.verifyIntegrity();
 	}
 
 	@Test
