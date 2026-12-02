@@ -1,8 +1,10 @@
 package au.edu.eq.questionbank.service.revision;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import au.edu.eq.questionbank.model.CurriculumLevel;
@@ -42,7 +44,8 @@ public final class RevisionCorpusScope {
 	}
 
 	/**
-	 * Restricts a corpus to the requested Units and recalculates its statistics.
+	 * Restricts a corpus to the requested Units and recalculates its statistics,
+	 * retaining the original annual reservation snapshot.
 	 *
 	 * @param corpus          source corpus
 	 * @param selectedUnitIds identifiers of Units to retain
@@ -86,7 +89,7 @@ public final class RevisionCorpusScope {
 			throw new IllegalArgumentException(
 					"Selected Unit does not belong to this revision corpus: " + missingIds.iterator().next());
 		}
-		RevisionCorpusStatistics statistics = buildStatistics(selectedRoots);
+		RevisionCorpusStatistics statistics = buildStatistics(selectedRoots, corpus.getStatistics());
 		return new RevisionCorpus(corpus.getSubject(), corpus.getSyllabusVersion(), selectedRoots, statistics);
 	}
 
@@ -117,15 +120,23 @@ public final class RevisionCorpusScope {
 		}
 	}
 
-	private RevisionCorpusStatistics buildStatistics(List<RevisionCorpusNode> rootNodes) {
+	private RevisionCorpusStatistics buildStatistics(List<RevisionCorpusNode> rootNodes,
+			RevisionCorpusStatistics sourceStatistics) {
 		StatisticsAccumulator accumulator = new StatisticsAccumulator();
+		Map<Long, Set<Long>> mockReservationWithheldByUnit = new HashMap<>();
 		for (RevisionCorpusNode root : rootNodes) {
 			accumulateStatistics(root, accumulator);
+			long unitId = root.getCurriculumNode().getId();
+			Set<Long> withheld = sourceStatistics.mockReservationWithheldByUnit().get(unitId);
+			if (withheld != null) {
+				mockReservationWithheldByUnit.put(unitId, withheld);
+			}
 		}
 		return new RevisionCorpusStatistics(accumulator.applicablePlacements, accumulator.uniqueQuestionIds.size(),
 				accumulator.renderableQuestionIds.size(), accumulator.missingRegionQuestionIds.size(),
 				accumulator.questionIdsWithAnswers.size(), accumulator.questionIdsWithoutAnswers.size(),
-				accumulator.sharedContextReviewQuestionIds.size());
+				accumulator.sharedContextReviewQuestionIds.size(), sourceStatistics.mockReservationSnapshot(),
+				mockReservationWithheldByUnit);
 	}
 
 	private boolean hasRenderablePlacement(RevisionCorpusNode node) {
