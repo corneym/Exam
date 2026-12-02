@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.zip.ZipFile;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -55,6 +56,7 @@ import au.edu.eq.questionbank.service.document.SourceDocumentHashService;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.AssetKind;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.StagedAsset;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportAssetStager.StagedPackage;
+import au.edu.eq.questionbank.service.workpackage.WorkAssignmentInstallationCoordinator.ProviderApprovalRequiredException;
 
 class WorkAssignmentInstallationCoordinatorTest {
 
@@ -257,6 +259,43 @@ class WorkAssignmentInstallationCoordinatorTest {
 				WHERE id = 77
 				  AND subject_name = 'Biology'
 				"""));
+		fixture.contributorDatabase().verifyIntegrity();
+	}
+
+	@Test
+	void importedHodSubjectAcceptsAssignmentAndReturnsToReadOnlyBrowsingAfterSubmission() throws Exception {
+		Fixture fixture = fixture();
+		var stager = new WorkAssignmentArchiveStager(fixture.contributor());
+		var staged = stager.stage(fixture.archive());
+		var extraction = new WorkAssignmentAssetExtractor(fixture.contributor()).extract(staged);
+		try (Connection connection = fixture.contributorDatabase().openConnection()) {
+			connection.setAutoCommit(false);
+			new SubjectImportGraphWriter(fixture.contributorDatabase()).installAssignment(connection, extraction);
+			connection.commit();
+		}
+		stager.discard(staged);
+		markImportedAuthority(fixture);
+		var installed = new WorkAssignmentInstallationCoordinator(fixture.contributor()).install(fixture.archive());
+		assertEquals(fixture.assignmentId(), installed.assignmentId());
+		insertTerminalReturn(fixture.contributorDatabase(), installed.assignmentId());
+		var release = new ContributorAssignmentCorpusDisposalService(fixture.contributorDatabase(),
+				new ManagedDataLayout(fixture.contributor().dataRoot())).releaseSubmitted(installed.assignmentId());
+		assertEquals(0, release.entityCount());
+		long subjectId = new SqlitePortableIdentityRepository(fixture.contributorDatabase()).findByPortableId(
+				EntityType.SUBJECT,
+				new WorkAssignmentPackageInspector()
+						.inspect(fixture.archive(), ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion())
+						.manifest().subjectId())
+				.orElseThrow().localId();
+		Subject imported = new Subject(subjectId, "Biology");
+		ContributorCorpusScope scope = new ContributorCorpusScopeResolver(fixture.contributorDatabase())
+				.resolve(imported);
+		assertEquals(ContributorCorpusScope.Context.HOD, scope.context());
+		assertEquals(1, scope.visibleExamIds().size());
+		assertEquals(1, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM exams"));
+		assertEquals(1, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM questions"));
+		assertTrue(Files.isRegularFile(fixture.contributor().dataRoot()
+				.resolve("subjects/Biology/exams/QCAA/2025/External Assessment/questions.pdf")));
 		fixture.contributorDatabase().verifyIntegrity();
 	}
 
@@ -520,6 +559,123 @@ class WorkAssignmentInstallationCoordinatorTest {
 		reopened.verifyIntegrity();
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void providerReconciliationRequiresApprovalAndRollsBackWithGraph(boolean existingAlias) throws Exception {
+		Fixture fixture = fixture();
+		SqliteDatabase database = fixture.contributorDatabase();
+		execute(database, """
+				INSERT INTO exam_providers (id, provider_name)
+				VALUES (700, 'QCAA')
+				""");
+		var identities = new SqlitePortableIdentityRepository(database);
+		var aliases = new SqlitePortableAliasRepository(database);
+		var original = identities.findByLocalId(EntityType.EXAM_PROVIDER, 700).orElseThrow();
+		var inspection = new WorkAssignmentPackageInspector().inspect(fixture.archive(), ApplicationVersion.current(),
+				SqliteDatabase.latestSchemaVersion());
+		ExchangeRecord issued = inspection.baseline().stream()
+				.filter(record -> "EXAM_PROVIDER".equals(record.recordType())).findFirst().orElseThrow();
+		UUID origin = inspection.manifest().originInstallationId();
+		assertFalse(original.portableId().equals(issued.recordId()));
+		assertFalse(original.revisionId().equals(issued.revisionId()));
+		if (existingAlias) {
+			aliases.approveAlias(origin, EntityType.EXAM_PROVIDER, issued.recordId(), original.portableId(),
+					"Approved earlier Subject import");
+		}
+		int expectedAliases = existingAlias ? 1 : 0;
+		var installer = new WorkAssignmentInstallationCoordinator(fixture.contributor());
+
+		// Matching names must not implicitly approve a new identity or
+		// revision equivalence.
+		var required = assertThrows(ProviderApprovalRequiredException.class,
+				() -> installer.install(fixture.archive()));
+		var approval = required.approval();
+		assertEquals(inspection.archiveSha256(), approval.archiveSha256());
+		assertEquals(1, approval.providers().size());
+		var equivalence = approval.providers().getFirst();
+		assertEquals("QCAA", equivalence.providerName());
+		assertEquals(origin, equivalence.originInstallationId());
+		assertEquals(issued.recordId(), equivalence.issuedPortableId());
+		assertEquals(issued.revisionId(), equivalence.issuedRevisionId());
+		assertEquals(original.portableId(), equivalence.canonicalPortableId());
+		assertEquals(original.revisionId(), equivalence.canonicalRevisionId());
+		assertEquals(expectedAliases, count(database, "SELECT COUNT(*) FROM portable_identity_aliases"));
+		assertEquals(0, count(database, "SELECT COUNT(*) FROM contributor_assignment_sessions"));
+		assertFalse(Files.exists(fixture.contributor().dataRoot().resolve("subjects/Biology")));
+
+		// Force an unrelated graph insertion failure after the approved
+		// provider reconciliation has been written transactionally.
+		execute(database, """
+				INSERT INTO subjects (id, subject_name)
+				VALUES (701, 'Biology')
+				""");
+		assertThrows(SQLException.class, () -> installer.install(fixture.archive(), approval));
+		assertEquals(expectedAliases, count(database, "SELECT COUNT(*) FROM portable_identity_aliases"));
+		assertEquals(0, count(database, """
+				SELECT COUNT(*)
+				FROM portable_identity_aliases
+				WHERE instr(approval_note, 'assignment-provider-v1:') > 0
+				"""));
+		assertEquals(0, count(database, """
+				SELECT COUNT(*)
+				FROM portable_revision_history
+				WHERE revision_id = '%s'
+				""".formatted(issued.revisionId())));
+		assertEquals(0, count(database, "SELECT COUNT(*) FROM exams"));
+		assertEquals(0, count(database, "SELECT COUNT(*) FROM contributor_assignment_sessions"));
+		assertFalse(Files.exists(fixture.contributor().dataRoot()
+				.resolve("subjects/Biology/exams/QCAA/2025/" + "External Assessment/questions.pdf")));
+		assertEquals(original, identities.findByLocalId(EntityType.EXAM_PROVIDER, 700).orElseThrow());
+
+		// Remove only the deliberately introduced disposable test conflict,
+		// then retry the unchanged approved archive.
+		execute(database, "DELETE FROM subjects WHERE id = 701");
+		var installed = installer.install(fixture.archive(), approval);
+		assertEquals(fixture.assignmentId(), installed.assignmentId());
+		assertFalse(installed.replay());
+		assertEquals(1, count(database, "SELECT COUNT(*) FROM exam_providers"));
+		assertEquals(1, count(database, """
+				SELECT COUNT(*)
+				FROM exams
+				WHERE provider_id = 700
+				"""));
+		assertEquals(original, identities.findByLocalId(EntityType.EXAM_PROVIDER, 700).orElseThrow());
+		assertEquals(original.portableId(),
+				aliases.findAlias(origin, EntityType.EXAM_PROVIDER, issued.recordId()).orElseThrow());
+		assertEquals(1, count(database, """
+				SELECT COUNT(*)
+				FROM portable_revision_history
+				WHERE revision_id = '%s'
+				  AND portable_id = '%s'
+				  AND entity_type = 'EXAM_PROVIDER'
+				""".formatted(issued.revisionId(), original.portableId())));
+		var sessions = new SqliteContributorAssignmentSessionRepository(database);
+
+		// The installed baseline must remain byte-identical to the
+		// original issued archive.
+		try (ZipFile archive = new ZipFile(fixture.archive().toFile());
+				var baseline = archive.getInputStream(archive.getEntry("baseline/initial-records.jsonl"))) {
+			assertArrayEquals(baseline.readAllBytes(), sessions.readBaseline(fixture.assignmentId()).records());
+		}
+
+		// Projection back to the issuing Coordinator must recover the
+		// original provider identity and revision, not the local ones.
+		Path snapshotPath = directory.resolve("reconciled-provider-snapshot.db");
+		database.createConsistentSnapshot(snapshotPath);
+		var snapshot = new ContributionSnapshotReader(snapshotPath).read(fixture.assignmentId());
+		ExchangeRecord projected = snapshot.currentRecords().stream()
+				.filter(record -> "EXAM_PROVIDER".equals(record.recordType())).findFirst().orElseThrow();
+		assertEquals(issued, projected);
+		assertEquals(snapshot.baselineRecords(), snapshot.currentRecords());
+		assertTrue(snapshot.delta().candidates().isEmpty());
+
+		// An identical installed assignment can be replayed without a
+		// repeated approval or another provider row.
+		assertTrue(installer.install(fixture.archive()).replay());
+		assertEquals(1, count(database, "SELECT COUNT(*) FROM exam_providers"));
+		database.verifyIntegrity();
+	}
+
 	@Test
 	void recoveryPreservesSubjectPublicationAlreadyAdoptedByCommittedAssignment() throws Exception {
 		Fixture fixture = fixture();
@@ -547,6 +703,47 @@ class WorkAssignmentInstallationCoordinatorTest {
 		assertArrayEquals(baseline.records(), sessions.readBaseline(fixture.assignmentId()).records());
 		assertArrayEquals(baseline.assets(), sessions.readBaseline(fixture.assignmentId()).assets());
 		assertUnrelatedSubjectUnchanged(fixture, unrelated);
+	}
+
+	@Test
+	void rejectsAnotherOriginAssignmentAgainstLocallyAuthoritativeSubjectAtBothBoundaries() throws Exception {
+		Fixture fixture = fixture();
+		WorkAssignmentPackageInspector.Inspection inspection = new WorkAssignmentPackageInspector()
+				.inspect(fixture.archive(), ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion());
+		try (Connection connection = fixture.contributorDatabase().openConnection()) {
+			connection.setAutoCommit(false);
+			try (var statement = connection
+					.prepareStatement("INSERT INTO subjects (id, subject_name) VALUES (700, ?)")) {
+				statement.setString(1, inspection.manifest().subjectName());
+				assertEquals(1, statement.executeUpdate());
+			}
+			UUID canonical = new SqlitePortableIdentityRepository(fixture.contributorDatabase())
+					.findByLocalId(connection, EntityType.SUBJECT, 700).orElseThrow().portableId();
+			new SqlitePortableAliasRepository(fixture.contributorDatabase()).approveAlias(connection,
+					inspection.manifest().originInstallationId(), EntityType.SUBJECT, inspection.manifest().subjectId(),
+					canonical, "Approved cross-installation Subject identity");
+			connection.commit();
+		}
+		PackageFormatException serviceFailure = assertThrows(PackageFormatException.class,
+				() -> new WorkAssignmentInstallationCoordinator(fixture.contributor()).install(fixture.archive()));
+		assertTrue(serviceFailure.getMessage().contains("locally authoritative Subject"));
+		var stager = new WorkAssignmentArchiveStager(fixture.contributor());
+		var staged = stager.stage(fixture.archive());
+		var extraction = new WorkAssignmentAssetExtractor(fixture.contributor()).extract(staged);
+		try (Connection connection = fixture.contributorDatabase().openConnection()) {
+			connection.setAutoCommit(false);
+			PackageFormatException persistenceFailure = assertThrows(PackageFormatException.class,
+					() -> new SubjectImportGraphWriter(fixture.contributorDatabase()).installAssignment(connection,
+							extraction));
+			assertTrue(persistenceFailure.getMessage().contains("locally authoritative Subject"));
+			connection.rollback();
+		}
+		stager.discard(staged);
+		assertEquals(1, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM subjects WHERE id = 700"));
+		assertEquals(0, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM exams"));
+		assertEquals(0, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM contributor_assignment_sessions"));
+		assertFalse(Files.exists(fixture.contributor().dataRoot().resolve("subjects/Biology")));
+		fixture.contributorDatabase().verifyIntegrity();
 	}
 
 	@Test
@@ -617,84 +814,6 @@ class WorkAssignmentInstallationCoordinatorTest {
 		assertTrue(Files.isRegularFile(fixture.sourceQuestionPdf()));
 		assertTrue(Files.isRegularFile(fixture.sourceAnswerPdf()));
 		fixture.sourceDatabase().verifyIntegrity();
-	}
-
-	@Test
-	void rejectsAnotherOriginAssignmentAgainstLocallyAuthoritativeSubjectAtBothBoundaries() throws Exception {
-		Fixture fixture = fixture();
-		WorkAssignmentPackageInspector.Inspection inspection = new WorkAssignmentPackageInspector()
-				.inspect(fixture.archive(), ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion());
-		try (Connection connection = fixture.contributorDatabase().openConnection()) {
-			connection.setAutoCommit(false);
-			try (var statement = connection
-					.prepareStatement("INSERT INTO subjects (id, subject_name) VALUES (700, ?)")) {
-				statement.setString(1, inspection.manifest().subjectName());
-				assertEquals(1, statement.executeUpdate());
-			}
-			UUID canonical = new SqlitePortableIdentityRepository(fixture.contributorDatabase())
-					.findByLocalId(connection, EntityType.SUBJECT, 700).orElseThrow().portableId();
-			new SqlitePortableAliasRepository(fixture.contributorDatabase()).approveAlias(connection,
-					inspection.manifest().originInstallationId(), EntityType.SUBJECT, inspection.manifest().subjectId(),
-					canonical, "Approved cross-installation Subject identity");
-			connection.commit();
-		}
-		PackageFormatException serviceFailure = assertThrows(PackageFormatException.class,
-				() -> new WorkAssignmentInstallationCoordinator(fixture.contributor()).install(fixture.archive()));
-		assertTrue(serviceFailure.getMessage().contains("locally authoritative Subject"));
-		var stager = new WorkAssignmentArchiveStager(fixture.contributor());
-		var staged = stager.stage(fixture.archive());
-		var extraction = new WorkAssignmentAssetExtractor(fixture.contributor()).extract(staged);
-		try (Connection connection = fixture.contributorDatabase().openConnection()) {
-			connection.setAutoCommit(false);
-			PackageFormatException persistenceFailure = assertThrows(PackageFormatException.class,
-					() -> new SubjectImportGraphWriter(fixture.contributorDatabase()).installAssignment(connection,
-							extraction));
-			assertTrue(persistenceFailure.getMessage().contains("locally authoritative Subject"));
-			connection.rollback();
-		}
-		stager.discard(staged);
-		assertEquals(1, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM subjects WHERE id = 700"));
-		assertEquals(0, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM exams"));
-		assertEquals(0, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM contributor_assignment_sessions"));
-		assertFalse(Files.exists(fixture.contributor().dataRoot().resolve("subjects/Biology")));
-		fixture.contributorDatabase().verifyIntegrity();
-	}
-
-	@Test
-	void importedHodSubjectAcceptsAssignmentAndReturnsToReadOnlyBrowsingAfterSubmission() throws Exception {
-		Fixture fixture = fixture();
-		var stager = new WorkAssignmentArchiveStager(fixture.contributor());
-		var staged = stager.stage(fixture.archive());
-		var extraction = new WorkAssignmentAssetExtractor(fixture.contributor()).extract(staged);
-		try (Connection connection = fixture.contributorDatabase().openConnection()) {
-			connection.setAutoCommit(false);
-			new SubjectImportGraphWriter(fixture.contributorDatabase()).installAssignment(connection, extraction);
-			connection.commit();
-		}
-		stager.discard(staged);
-		markImportedAuthority(fixture);
-		var installed = new WorkAssignmentInstallationCoordinator(fixture.contributor()).install(fixture.archive());
-		assertEquals(fixture.assignmentId(), installed.assignmentId());
-		insertTerminalReturn(fixture.contributorDatabase(), installed.assignmentId());
-		var release = new ContributorAssignmentCorpusDisposalService(fixture.contributorDatabase(),
-				new ManagedDataLayout(fixture.contributor().dataRoot())).releaseSubmitted(installed.assignmentId());
-		assertEquals(0, release.entityCount());
-		long subjectId = new SqlitePortableIdentityRepository(fixture.contributorDatabase()).findByPortableId(
-				EntityType.SUBJECT,
-				new WorkAssignmentPackageInspector()
-						.inspect(fixture.archive(), ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion())
-						.manifest().subjectId())
-				.orElseThrow().localId();
-		Subject imported = new Subject(subjectId, "Biology");
-		ContributorCorpusScope scope = new ContributorCorpusScopeResolver(fixture.contributorDatabase())
-				.resolve(imported);
-		assertEquals(ContributorCorpusScope.Context.HOD, scope.context());
-		assertEquals(1, scope.visibleExamIds().size());
-		assertEquals(1, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM exams"));
-		assertEquals(1, count(fixture.contributorDatabase(), "SELECT COUNT(*) FROM questions"));
-		assertTrue(Files.isRegularFile(fixture.contributor().dataRoot()
-				.resolve("subjects/Biology/exams/QCAA/2025/External Assessment/questions.pdf")));
-		fixture.contributorDatabase().verifyIntegrity();
 	}
 
 	@Test
@@ -795,59 +914,6 @@ class WorkAssignmentInstallationCoordinatorTest {
 	private void execute(SqliteDatabase database, String sql) throws SQLException {
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			statement.execute(sql);
-		}
-	}
-
-	private void insertTerminalReturn(SqliteDatabase database, UUID assignmentId) throws SQLException {
-		try (Connection connection = database.openConnection(); var statement = connection.prepareStatement("""
-				INSERT INTO contributor_return_packages (package_id, assignment_id, return_number,
-				    baseline_snapshot_id, master_installation_id, contributor_id, origin_installation_id,
-				    archive_sha256, recorded_at, assignment_package_id, assignment_archive_sha256,
-				    subject_portable_id, exam_portable_id, issued_at, installed_at, contribution_created_at)
-				SELECT ?, session.assignment_id, 1, session.baseline_snapshot_id, session.master_installation_id,
-				    session.contributor_id, installation.installation_id, ?, ?, session.package_id,
-				    session.archive_sha256, session.subject_portable_id, session.exam_portable_id,
-				    session.issued_at, session.installed_at, ?
-				FROM contributor_assignment_sessions session CROSS JOIN installation_identity installation
-				WHERE session.assignment_id = ? AND installation.singleton_id = 1
-				""")) {
-			statement.setString(1, UUID.randomUUID().toString());
-			statement.setString(2, "f".repeat(64));
-			statement.setString(3, java.time.Instant.now().toString());
-			statement.setString(4, java.time.Instant.now().toString());
-			statement.setString(5, assignmentId.toString());
-			assertEquals(1, statement.executeUpdate());
-		}
-		new SqliteContributorAssignmentSessionRepository(database).clearActive();
-	}
-
-	private void markImportedAuthority(Fixture fixture) throws Exception {
-		ExamWorkManifest manifest = new WorkAssignmentPackageInspector()
-				.inspect(fixture.archive(), ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion())
-				.manifest();
-		var identities = new SqlitePortableIdentityRepository(fixture.contributorDatabase());
-		long subjectId = identities.findByPortableId(EntityType.SUBJECT, manifest.subjectId()).orElseThrow().localId();
-		UUID examId = manifest.scope().examIds().getFirst();
-		PackageEntry imported = new PackageEntry(UUID.randomUUID(), "a".repeat(64), manifest.originInstallationId(),
-				manifest.subjectId(), "b".repeat(64), "c".repeat(64), PackageOutcome.APPLIED,
-				directory.resolve("verified-import-backup.zip").toString(), "Approved imported Subject authority");
-		try (Connection connection = fixture.contributorDatabase().openConnection()) {
-			connection.setAutoCommit(false);
-			new SqliteSubjectImportLedger(fixture.contributorDatabase()).recordPackage(connection, imported);
-			new SqliteImportedSubjectAuthorityRepository(fixture.contributorDatabase()).recordImported(connection,
-					subjectId, imported.packageId());
-			try (var statement = connection.prepareStatement("""
-					INSERT INTO subject_import_decisions (package_id, entry_kind, entry_key, classification,
-					    coordinator_decision, result, canonical_portable_id, explanation)
-					VALUES (?, 'RECORD', ?, 'IDENTICAL', 'ACCEPT', 'PRESERVED', ?,
-					    'Accepted exact Exam identity')
-					""")) {
-				statement.setString(1, imported.packageId().toString());
-				statement.setString(2, "EXAM:" + examId);
-				statement.setString(3, examId.toString());
-				assertEquals(1, statement.executeUpdate());
-			}
-			connection.commit();
 		}
 	}
 
@@ -964,6 +1030,59 @@ class WorkAssignmentInstallationCoordinatorTest {
 				archive, questionPdf, answerPdf);
 		export(fixture, assignmentId, archive);
 		return fixture;
+	}
+
+	private void insertTerminalReturn(SqliteDatabase database, UUID assignmentId) throws SQLException {
+		try (Connection connection = database.openConnection(); var statement = connection.prepareStatement("""
+				INSERT INTO contributor_return_packages (package_id, assignment_id, return_number,
+				    baseline_snapshot_id, master_installation_id, contributor_id, origin_installation_id,
+				    archive_sha256, recorded_at, assignment_package_id, assignment_archive_sha256,
+				    subject_portable_id, exam_portable_id, issued_at, installed_at, contribution_created_at)
+				SELECT ?, session.assignment_id, 1, session.baseline_snapshot_id, session.master_installation_id,
+				    session.contributor_id, installation.installation_id, ?, ?, session.package_id,
+				    session.archive_sha256, session.subject_portable_id, session.exam_portable_id,
+				    session.issued_at, session.installed_at, ?
+				FROM contributor_assignment_sessions session CROSS JOIN installation_identity installation
+				WHERE session.assignment_id = ? AND installation.singleton_id = 1
+				""")) {
+			statement.setString(1, UUID.randomUUID().toString());
+			statement.setString(2, "f".repeat(64));
+			statement.setString(3, java.time.Instant.now().toString());
+			statement.setString(4, java.time.Instant.now().toString());
+			statement.setString(5, assignmentId.toString());
+			assertEquals(1, statement.executeUpdate());
+		}
+		new SqliteContributorAssignmentSessionRepository(database).clearActive();
+	}
+
+	private void markImportedAuthority(Fixture fixture) throws Exception {
+		ExamWorkManifest manifest = new WorkAssignmentPackageInspector()
+				.inspect(fixture.archive(), ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion())
+				.manifest();
+		var identities = new SqlitePortableIdentityRepository(fixture.contributorDatabase());
+		long subjectId = identities.findByPortableId(EntityType.SUBJECT, manifest.subjectId()).orElseThrow().localId();
+		UUID examId = manifest.scope().examIds().getFirst();
+		PackageEntry imported = new PackageEntry(UUID.randomUUID(), "a".repeat(64), manifest.originInstallationId(),
+				manifest.subjectId(), "b".repeat(64), "c".repeat(64), PackageOutcome.APPLIED,
+				directory.resolve("verified-import-backup.zip").toString(), "Approved imported Subject authority");
+		try (Connection connection = fixture.contributorDatabase().openConnection()) {
+			connection.setAutoCommit(false);
+			new SqliteSubjectImportLedger(fixture.contributorDatabase()).recordPackage(connection, imported);
+			new SqliteImportedSubjectAuthorityRepository(fixture.contributorDatabase()).recordImported(connection,
+					subjectId, imported.packageId());
+			try (var statement = connection.prepareStatement("""
+					INSERT INTO subject_import_decisions (package_id, entry_kind, entry_key, classification,
+					    coordinator_decision, result, canonical_portable_id, explanation)
+					VALUES (?, 'RECORD', ?, 'IDENTICAL', 'ACCEPT', 'PRESERVED', ?,
+					    'Accepted exact Exam identity')
+					""")) {
+				statement.setString(1, imported.packageId().toString());
+				statement.setString(2, "EXAM:" + examId);
+				statement.setString(3, examId.toString());
+				assertEquals(1, statement.executeUpdate());
+			}
+			connection.commit();
+		}
 	}
 
 	private Path preserveUnrelatedSubject(Fixture fixture) throws Exception {
