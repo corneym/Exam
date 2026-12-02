@@ -6,11 +6,13 @@ import org.junit.platform.suite.api.SelectPackages;
 import org.junit.platform.suite.api.Suite;
 
 /**
- * Runs non-UI portable identity repository tests.
+ * Runs portable identity repositories and their identity/assignment schema
+ * guards.
  */
 @Suite
-@SelectPackages("au.edu.eq.questionbank.repository.identity")
-@IncludeClassNamePatterns(".*Test")
+@SelectPackages("au.edu.eq.questionbank.repository")
+@IncludeClassNamePatterns({ "au\\.edu\\.eq\\.questionbank\\.repository\\.identity\\..*Test",
+		".*Sqlite(Portable.*|ContributorIdentityBinder|SubjectImportLedger|SubjectSnapshotFreshnessSchema|Assignment.*|ExamWorkAssignmentLedgerSchema|ContributorAssignmentSessionSchema)Test" })
 @ExcludeTags("ui")
 public class NonUIRepositoryIdentityTests {
 }
