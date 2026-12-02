@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,8 +34,7 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.pdmodel.font.PDType1Font;
-import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -1895,13 +1895,20 @@ class ExamBuilderDialogTest {
 
 		// Use genuine PDFBox documents so the preview tests
 		// exercise actual PDF loading, rendering and page navigation.
-		try (PDDocument document = new PDDocument()) {
+		try (PDDocument document = new PDDocument();
+				var fontData = PDType0Font.class
+						.getResourceAsStream("/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
+			assertNotNull(fontData, "PDFBox bundled fixture font");
+
+			// Embed the fixture font so first-use system-font discovery cannot consume
+			// the asynchronous preview deadline on a fresh Windows runner.
+			PDType0Font font = PDType0Font.load(document, fontData);
 			for (String text : pageTexts) {
 				PDPage page = new PDPage(new PDRectangle(300, 300));
 				document.addPage(page);
 				try (PDPageContentStream stream = new PDPageContentStream(document, page)) {
 					stream.beginText();
-					stream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+					stream.setFont(font, 12);
 					stream.newLineAtOffset(40, 250);
 					stream.showText(text);
 					stream.endText();
