@@ -253,14 +253,6 @@ public final class SubjectSnapshotIntakePreview {
 	 * Constructs a complete read-only refresh comparison for an existing imported
 	 * Subject.
 	 *
-	 * <p>
-	 * The incoming archive is inspected from a private copy. Destination records,
-	 * authority evidence and identity mappings are read from one consistent SQLite
-	 * snapshot. Managed assets are independently collected and verified.
-	 *
-	 * <p>
-	 * This operation neither approves nor publishes any changes.
-	 *
 	 * @param incomingArchive incoming authoritative Subject snapshot
 	 * @param layout          destination managed-data layout
 	 * @return immutable refresh comparison
@@ -269,6 +261,27 @@ public final class SubjectSnapshotIntakePreview {
 	 * @throws NullPointerException if either argument is null
 	 */
 	public SubjectRefreshPlan previewRefresh(Path incomingArchive, ManagedDataLayout layout)
+			throws IOException, SQLException {
+		return previewRefreshReview(incomingArchive, layout).plan();
+	}
+
+	/**
+	 * Constructs a read-only refresh comparison together with the validated current
+	 * and incoming asset ownership evidence required for presentation.
+	 *
+	 * The archive, destination records, authority evidence and asset indexes are
+	 * obtained through the same inspection used to construct the exact refresh
+	 * plan. The additional presentation evidence does not approve or publish
+	 * changes and does not replace any approval evidence.
+	 *
+	 * @param incomingArchive incoming authoritative Subject snapshot
+	 * @param layout          destination managed-data layout
+	 * @return immutable refresh plan and associated asset indexes
+	 * @throws IOException          if archive or asset validation fails
+	 * @throws SQLException         if destination inspection fails
+	 * @throws NullPointerException if either argument is null
+	 */
+	public RefreshReview previewRefreshReview(Path incomingArchive, ManagedDataLayout layout)
 			throws IOException, SQLException {
 		Objects.requireNonNull(incomingArchive, "incomingArchive");
 		Objects.requireNonNull(layout, "layout");
@@ -312,7 +325,12 @@ public final class SubjectSnapshotIntakePreview {
 				var assetChanges = classifier.compareAssets(currentAssets, incomingAssets);
 				String destinationDigest = fingerprintDestination(comparisonCurrent, currentAssets);
 				connection.commit();
-				return new SubjectRefreshPlan(evidence, destinationDigest, mappings, recordChanges, assetChanges);
+				SubjectRefreshPlan plan = new SubjectRefreshPlan(evidence, destinationDigest, mappings, recordChanges,
+						assetChanges);
+
+				// Retain the already validated asset ownership evidence for display.
+				// It is not a substitute for the exact comparison approval.
+				return new RefreshReview(plan, currentAssets, incomingAssets);
 			}
 		} finally {
 			deleteRefreshStaging(stagingDirectory);
@@ -617,6 +635,28 @@ public final class SubjectSnapshotIntakePreview {
 			throw new PackageFormatException("Subject snapshot contains no domain records.");
 		}
 		return List.copyOf(records);
+	}
+
+	/**
+	 * Immutable Subject refresh comparison and associated presentation evidence.
+	 *
+	 * @param plan           exact refresh comparison used for approval
+	 * @param currentAssets  validated destination asset index
+	 * @param incomingAssets validated incoming asset index with normalised owners
+	 */
+	public record RefreshReview(SubjectRefreshPlan plan, ExamWorkAssetIndex currentAssets,
+			ExamWorkAssetIndex incomingAssets) {
+
+		/**
+		 * Validates the required comparison and asset indexes.
+		 *
+		 * @throws NullPointerException if any component is null
+		 */
+		public RefreshReview {
+			Objects.requireNonNull(plan, "plan");
+			Objects.requireNonNull(currentAssets, "currentAssets");
+			Objects.requireNonNull(incomingAssets, "incomingAssets");
+		}
 	}
 
 	/**
