@@ -2084,6 +2084,44 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
+	void subjectSnapshotImportDeletesLocalCopyAfterSuccessfulPublication(FxRobot robot, @TempDir Path inbox)
+			throws Exception {
+		Path original = createSubjectSnapshotArchive("Engineering");
+		byte[] originalBytes = Files.readAllBytes(original);
+		Path incoming = Files.copy(original, inbox.resolve("engineering.examwork"));
+		startSnapshotImport(this, incoming);
+		DialogPane preview = assertSnapshotPreview(robot, "Engineering");
+
+		// Preview alone must not delete the external archive.
+		assertArrayEquals(originalBytes, Files.readAllBytes(incoming));
+		fireSnapshotDialogButton(robot, preview, ButtonBar.ButtonData.OK_DONE);
+		waitForDialogShowing(robot, "Subject Imported");
+		DialogPane success = showingDialogPane(robot, "Subject Imported");
+		robot.interact(() -> {
+			assertEquals("Engineering is now available.", success.getHeaderText());
+			ButtonType deleteAction = success.getButtonTypes().stream()
+					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OTHER).findFirst().orElseThrow();
+			assertEquals("Delete imported file", deleteAction.getText());
+		});
+		fireSnapshotDialogButton(robot, success, ButtonBar.ButtonData.OTHER);
+		waitForDialogShowing(robot, "Imported File Deleted");
+		DialogPane deleteSuccess = showingDialogPane(robot, "Imported File Deleted");
+		fireSnapshotDialogButton(robot, deleteSuccess, ButtonBar.ButtonData.OK_DONE);
+		waitForDialogHidden(robot, "Imported File Deleted");
+		assertTrue(Files.notExists(incoming));
+		assertArrayEquals(originalBytes, Files.readAllBytes(original));
+		try (var entries = Files.list(inbox)) {
+			assertTrue(entries.findAny().isEmpty());
+		}
+		assertSnapshotImportReleased(this);
+		assertImportedSnapshotDashboard(this, robot, "Engineering");
+		SqliteDatabase database = new SqliteDatabase(databasePath);
+		assertEquals(SubjectSnapshotIntakePreview.State.ALREADY_IMPORTED,
+				new SubjectSnapshotIntakePreview(database).inspect(original).state());
+		database.verifyIntegrity();
+	}
+
+	@Test
 	void subjectSnapshotImportPublishesReadOnlySubjectAndReplayIsIdempotent(FxRobot robot) throws Exception {
 		SqliteDatabase database = new SqliteDatabase(databasePath);
 		Map<String, Integer> originalCounts = snapshotGraphCounts(database);

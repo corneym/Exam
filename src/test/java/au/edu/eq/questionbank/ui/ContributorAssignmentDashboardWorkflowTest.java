@@ -577,6 +577,70 @@ class ContributorAssignmentDashboardWorkflowTest {
 	}
 
 	@Test
+	void contributionImportDeletesIncomingCopyAndRetainsOutboundArchive(FxRobot robot) throws Exception {
+		awaitAssignedDashboard(robot);
+		Path root = assignmentArchive.getParent();
+		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
+		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
+		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
+		var session = sessions().active().orElseThrow();
+		Subject workerSubject = new Subject(session.subjectLocalId(), "Biology");
+		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(worker);
+		var syllabus = curriculum.findVersionsForSubject(workerSubject).stream().filter(SyllabusVersion::isCurrent)
+				.findFirst().orElseThrow();
+		var classification = curriculum.findReviewNodes(syllabus).stream()
+				.filter(node -> node.getLevel() == CurriculumLevel.DESCRIPTOR).findFirst().orElseThrow();
+		SqliteExamWriter workerExams = new SqliteExamWriter(worker);
+		Exam workerExam = workerExams.findExamsForSubject(workerSubject).stream()
+				.filter(exam -> exam.getId() == session.examLocalId()).findFirst().orElseThrow();
+		ExamBooklet booklet = workerExams.findExamBooklets(workerExam).stream()
+				.filter(candidate -> "Paper 1".equals(candidate.getName())).findFirst().orElseThrow();
+		new SqliteQuestionCaptureService(worker)
+				.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW, booklet,
+						null, "Q2", 1, List.of(new QuestionRegion(booklet, 1, 0.10, 0.30, 0.70, 0.12)), classification,
+						QuestionResponseType.MULTIPLE_CHOICE, null, null, false));
+		Path original = root.resolve("original-contribution.examwork");
+		new ContributionExporter(worker, new ManagedDataLayout(contributor.dataRoot())).export(assignmentId, original);
+		byte[] originalBytes = Files.readAllBytes(original);
+		Path inbox = Files.createDirectory(root.resolve("contribution-inbox"));
+		Path incoming = Files.copy(original, inbox.resolve("incoming.examwork"));
+		restartForContributionImportTest(robot, coordinator, new Subject(1, "Biology"));
+		awaitAssignedDashboard(robot);
+		awaitContributionImportState(false);
+		Platform.runLater(() -> invoke("startWorkPackageImport",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class, ExamWorkPackageType.class },
+				primaryStage, coordinator, incoming, ExamWorkPackageType.CONTRIBUTION));
+		DialogPane review = awaitDialog(robot, "Review Contribution");
+
+		// Intake and review must leave the selected file untouched.
+		assertArrayEquals(originalBytes, Files.readAllBytes(incoming));
+		robot.interact(() -> {
+			ButtonBase merge = (ButtonBase) review.lookupButton(MasterContributionReviewDialog.MERGE);
+			assertFalse(merge.isDisabled());
+			merge.fire();
+		});
+		DialogPane success = awaitDialog(robot, "Contribution Merged");
+		robot.interact(() -> {
+			ButtonType deleteAction = success.getButtonTypes().stream()
+					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OTHER).findFirst().orElseThrow();
+			assertEquals("Delete imported file", deleteAction.getText());
+			((ButtonBase) success.lookupButton(deleteAction)).fire();
+		});
+		acknowledgeDialog(robot, "Imported File Deleted", "The imported package file has been deleted.");
+		assertTrue(Files.notExists(incoming));
+		assertArrayEquals(originalBytes, Files.readAllBytes(original));
+		try (var entries = Files.list(inbox)) {
+			assertTrue(entries.findAny().isEmpty());
+		}
+		assertEquals(WorkAssignmentLedger.State.COMPLETE,
+				new WorkAssignmentLedger(master).find(assignmentId).orElseThrow().state());
+		assertTrue(new SqliteQuestionRepository(master).findAll().stream()
+				.anyMatch(question -> "Q2".equals(question.getQuestionCode())));
+		awaitContributionImportState(true);
+		master.verifyIntegrity();
+	}
+
+	@Test
 	void contributionImportRemainsUnavailableInEmptyAndHodInstallations(FxRobot robot) throws Exception {
 		awaitAssignedDashboard(robot);
 		Path root = assignmentArchive.getParent();
@@ -617,6 +681,54 @@ class ContributorAssignmentDashboardWorkflowTest {
 			assertFalse(field("examBuilderMenuItem", MenuItem.class).isDisable());
 		});
 		hodDatabase.verifyIntegrity();
+	}
+
+	@Test
+	void contributorAssignmentInstallDeletesLocalCopyWithoutLosingReimport(FxRobot robot) throws Exception {
+		awaitAssignedDashboard(robot);
+		Path root = assignmentArchive.getParent();
+		Path physicsRoot = root.resolve("delete-physics");
+		var physics = LegacyAssignmentCaptureFixture.create(physicsRoot);
+		Path original = physicsRoot.resolve("physics.examwork");
+		Path inbox = Files.createDirectory(root.resolve("delete-inbox"));
+		Path incoming = Files.copy(original, inbox.resolve("physics.examwork"));
+		byte[] originalBytes = Files.readAllBytes(original);
+		Platform.runLater(() -> invoke("startContributorAssignmentInstallation",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,
+				incoming));
+		DialogPane success = awaitDialog(robot, "Contributor Assignment Installed");
+		robot.interact(() -> {
+			assertTrue(success.getHeaderText()
+					.startsWith("The assignment and its source assets were installed successfully."));
+			ButtonType deleteAction = success.getButtonTypes().stream()
+					.filter(type -> type.getButtonData() == ButtonBar.ButtonData.OTHER).findFirst().orElseThrow();
+			assertEquals("Delete imported file", deleteAction.getText());
+			((ButtonBase) success.lookupButton(deleteAction)).fire();
+		});
+		acknowledgeDialog(robot, "Imported File Deleted", "The imported package file has been deleted.");
+		assertTrue(Files.notExists(incoming));
+		assertArrayEquals(originalBytes, Files.readAllBytes(original));
+		try (var entries = Files.list(inbox)) {
+			assertTrue(entries.findAny().isEmpty());
+		}
+		var installed = sessions().active().orElseThrow();
+		assertEquals(physics.assignment(), installed.assignmentId());
+		awaitDashboardExam(robot, installed.examLocalId(), 1);
+
+		// Reimport the unchanged assignment using the retained original.
+		Platform.runLater(() -> invoke("startContributorAssignmentInstallation",
+				new Class<?>[] { Stage.class, ApplicationConfig.class, Path.class }, primaryStage, contributor,
+				original));
+		DialogPane replay = awaitDialog(robot, "Contributor Assignment Installed");
+		robot.interact(() -> {
+			assertTrue(replay.getHeaderText().startsWith("The previously installed assignment"));
+			assertFalse(replay.getButtonTypes().stream()
+					.anyMatch(type -> type.getButtonData() == ButtonBar.ButtonData.OTHER));
+			((ButtonBase) replay.lookupButton(ButtonType.OK)).fire();
+		});
+		assertEquals(installed, sessions().active().orElseThrow());
+		assertArrayEquals(originalBytes, Files.readAllBytes(original));
+		assertControlsReleased(robot);
 	}
 
 	@Test

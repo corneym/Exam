@@ -131,6 +131,7 @@ import au.edu.eq.questionbank.repository.sqlite.SqliteContributorAssignmentVisib
 import au.edu.eq.questionbank.repository.sqlite.SqliteCoordinatorExamLockRepository;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteImportedSubjectAuthorityRepository;
+import au.edu.eq.questionbank.repository.sqlite.SqliteSubjectImportLedger;
 import au.edu.eq.questionbank.service.audit.BookletApplicabilityReviewService;
 import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshot;
 import au.edu.eq.questionbank.service.audit.CorpusDashboardSnapshotLoader;
@@ -195,8 +196,8 @@ import au.edu.eq.questionbank.service.workpackage.MasterContributionIntake;
 import au.edu.eq.questionbank.service.workpackage.MasterContributionReviewPlanner;
 import au.edu.eq.questionbank.service.workpackage.PackageFormatException;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
-import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate;
 import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService;
+import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportCoordinator;
 import au.edu.eq.questionbank.service.workpackage.SubjectRefreshPlan;
 import au.edu.eq.questionbank.service.workpackage.SubjectSnapshotExporter;
@@ -1177,11 +1178,6 @@ public class QuestionBankApplication extends Application {
 		if (!allowProtectedOutput(subject, config, title)) {
 			return false;
 		}
-		if (subject == null) {
-			showAlert(Alert.AlertType.WARNING, title, "No Working Subject is selected.",
-					"Select a Working Subject on the Corpus Dashboard before exporting revision material.");
-			return false;
-		}
 		CurriculumRepository repository = new SqliteCurriculumRepository(new SqliteDatabase(config.databasePath()));
 		List<SyllabusVersion> currentVersions = repository.findVersionsForSubject(subject).stream()
 				.filter(SyllabusVersion::isCurrent).toList();
@@ -1598,7 +1594,8 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void completeContributorAssignmentInstallation(long request,
-			WorkAssignmentInstallationCoordinator.Result result, Throwable failure) {
+			WorkAssignmentInstallationCoordinator.Result result, Throwable failure, ApplicationConfig config,
+			IncomingArchiveCleanup.Source source) {
 		if (!applicationBusyOverlay.owns(request)) {
 			return;
 		}
@@ -1622,8 +1619,41 @@ public class QuestionBankApplication extends Application {
 		if (result.cleanupPending()) {
 			message += "\n\nTemporary installation cleanup is pending. It will be retried by the installer.";
 		}
-		showAlert(Alert.AlertType.INFORMATION, "Contributor Assignment Installed", message, "Assignment ID: "
-				+ result.assignmentId() + "\n\nThe Corpus Dashboard is now scoped to the assigned Subject and Exam.");
+		IncomingArchiveCleanup.Source eligibleSource = result.replay() || result.cleanupPending() ? null : source;
+		showImportedPackageSuccess("Contributor Assignment Installed", message,
+				"Assignment ID: " + result.assignmentId()
+						+ "\n\nThe Corpus Dashboard is now scoped to the assigned Subject and Exam.",
+				config, eligibleSource, ExamWorkPackageType.WORK_ASSIGNMENT, result.packageId(),
+				() -> new SqliteContributorAssignmentSessionRepository(new SqliteDatabase(config.databasePath()))
+						.find(result.assignmentId()).filter(session -> session.packageId().equals(result.packageId()))
+						.orElseThrow(() -> new IOException("The installed assignment evidence is unavailable."))
+						.archiveSha256());
+	}
+
+	private void completeCoordinatorContributionApplication(ApplicationConfig config,
+			IncomingArchiveCleanup.Source source, ContributionApplicationData data, Throwable refreshFailure) {
+		packageImportInProgress = false;
+		updateProtectedOperationActions();
+		long applied = data.application().outcomes().stream()
+				.filter(outcome -> outcome.outcome() == MasterContributionApplicationCoordinator.Outcome.APPLIED)
+				.count();
+		if (refreshFailure != null) {
+			showAlert(Alert.AlertType.WARNING, "Dashboard Refresh",
+					"The contribution was merged, but the Dashboard refresh failed.",
+					"Restart the application to load the authoritative state.\n" + failureMessage(refreshFailure));
+		}
+		boolean rejected = data.application().outcomes().stream()
+				.anyMatch(outcome -> outcome.outcome() == MasterContributionApplicationCoordinator.Outcome.REJECTED);
+		IncomingArchiveCleanup.Source eligibleSource = refreshFailure != null || data.application().duplicate()
+				|| rejected ? null : source;
+		UUID packageId = data.application().packageId();
+		showImportedPackageSuccess("Contribution Merged", "The contribution has been merged successfully.",
+				"Returned records merged: " + applied + "\n\nVerified backup:\n" + data.backupPath()
+						+ "\n\nThe assignment is now closed and its Exam unlocked.",
+				config, eligibleSource, ExamWorkPackageType.CONTRIBUTION, packageId,
+				() -> new MasterContributionIntake(new SqliteDatabase(config.databasePath())).find(packageId)
+						.orElseThrow(() -> new IOException("The received contribution evidence is unavailable."))
+						.archiveSha256());
 	}
 
 	private void completeCorpusDashboardRefresh(Subject dashboardSubject, long subjectGeneration,
@@ -2482,30 +2512,6 @@ public class QuestionBankApplication extends Application {
 		return selectorPane;
 	}
 
-	private void deleteWorkingSubject(Stage owner) {
-		if (workingSubject == null || packageImportInProgress || !allowWorkingSubjectChange()) {
-			return;
-		}
-		try {
-			var service = new SubjectDeletionService(applicationConfig);
-			var selection = service.inspect(workingSubject.getId());
-			packageImportInProgress = true;
-			SubjectDeletionDialog.show(owner, service, selection, _ -> {
-
-				// The ordinary Subject transition clears capture/PDF state and advances
-				// asynchronous generations so stale loads cannot restore deleted data.
-				curriculumSelectorPane.selectSubject(null);
-				curriculumSelectorPane.refreshSubjects();
-				examMetadataPane.refreshSubjects();
-				refreshAndShowCorpusDashboardHome();
-			}, () -> packageImportInProgress = false);
-		} catch (SQLException | RuntimeException failure) {
-			packageImportInProgress = false;
-			showAlert(Alert.AlertType.ERROR, "Delete Subject", "The Subject cannot be deleted.",
-					failureMessage(failure));
-		}
-	}
-
 	private PdfStore createExamPdfStore(ApplicationConfig config) {
 		if (config == null) {
 			throw new NullPointerException("config");
@@ -2853,6 +2859,30 @@ public class QuestionBankApplication extends Application {
 		refreshActiveExamContext();
 	}
 
+	private void deleteWorkingSubject(Stage owner) {
+		if (workingSubject == null || packageImportInProgress || !allowWorkingSubjectChange()) {
+			return;
+		}
+		try {
+			var service = new SubjectDeletionService(applicationConfig);
+			var selection = service.inspect(workingSubject.getId());
+			packageImportInProgress = true;
+			SubjectDeletionDialog.show(owner, service, selection, _ -> {
+
+				// The ordinary Subject transition clears capture/PDF state and advances
+				// asynchronous generations so stale loads cannot restore deleted data.
+				curriculumSelectorPane.selectSubject(null);
+				curriculumSelectorPane.refreshSubjects();
+				examMetadataPane.refreshSubjects();
+				refreshAndShowCorpusDashboardHome();
+			}, () -> packageImportInProgress = false);
+		} catch (SQLException | RuntimeException failure) {
+			packageImportInProgress = false;
+			showAlert(Alert.AlertType.ERROR, "Delete Subject", "The Subject cannot be deleted.",
+					failureMessage(failure));
+		}
+	}
+
 	private String diagnosticRuntimeKind() {
 		String configured = System.getProperty("eqb.performance.runtimeKind", "unknown");
 		return switch (configured) {
@@ -3165,6 +3195,22 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void finishImportedArchiveCleanup(Alert progress, Path deleted, Throwable failure) {
+		dismissCompletedProgress(progress);
+		packageImportInProgress = false;
+		updateProtectedOperationActions();
+		if (failure != null) {
+
+			// File deletion is independent of the already committed import.
+			showAlert(Alert.AlertType.WARNING, "Imported File Cleanup",
+					"The import succeeded, but file deletion could not be confirmed.",
+					"No repeat import is required.\n\n" + failureMessage(failure), failure);
+			return;
+		}
+		showAlert(Alert.AlertType.INFORMATION, "Imported File Deleted", "The imported package file has been deleted.",
+				"The following file has been removed:\n\n" + deleted);
+	}
+
 	private void finishLegacyQuestionImportDashboardReturn() {
 		boolean returnToDashboard = legacyQuestionImportDashboardOwned;
 		legacyQuestionImportDashboardOwned = false;
@@ -3186,6 +3232,32 @@ public class QuestionBankApplication extends Application {
 		refreshAndShowCorpusDashboardHome();
 	}
 
+	private void finishNewSubjectSnapshotInstallation(ApplicationConfig config, IncomingArchiveCleanup.Source source,
+			String subjectName, SubjectImportCoordinator.Result result, Throwable refreshFailure) {
+		packageImportInProgress = false;
+		updateProtectedOperationActions();
+		if (refreshFailure != null) {
+
+			// Publication has already committed. A presentation
+			// failure must not be reported as an import rollback.
+			showAlert(Alert.AlertType.ERROR, "Subject Imported", subjectName + " was imported.",
+					"The import completed, but the Dashboard could not be refreshed.\n\n"
+							+ failureMessage(refreshFailure));
+			return;
+		}
+		if (result.replay()) {
+			showAlert(Alert.AlertType.INFORMATION, "Subject Already Imported", subjectName + " is already available.",
+					"No duplicate records were created.");
+			return;
+		}
+		showImportedPackageSuccess("Subject Imported", subjectName + " is now available.",
+				"Select the Subject from the ordinary Working Subject selector.\n\n"
+						+ "The imported Subject is read-only.\n\n" + "Pre-import backup:\n"
+						+ result.backupArchivePath(),
+				config, source, ExamWorkPackageType.SUBJECT_SNAPSHOT, result.packageId(),
+				() -> subjectImportDigest(config, result.packageId()));
+	}
+
 	private void finishRevisionExport() {
 		revisionExportRunning = false;
 		updateProtectedOperationActions();
@@ -3197,9 +3269,11 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void finishSubjectSnapshotRefresh(Alert progress, String subjectName,
-			SubjectImportCoordinator.Result result, Throwable refreshFailure) {
+			SubjectImportCoordinator.Result result, Throwable refreshFailure, ApplicationConfig config,
+			IncomingArchiveCleanup.Source source) {
 		QuestionBankApplication.dismissCompletedProgress(progress);
 		packageImportInProgress = false;
+		updateProtectedOperationActions();
 		if (refreshFailure != null) {
 
 			// Publication has committed. A subsequent application
@@ -3212,12 +3286,14 @@ public class QuestionBankApplication extends Application {
 		}
 		if (result.replay()) {
 			showAlert(Alert.AlertType.INFORMATION, "Subject Already Refreshed", subjectName + " is already up to date.",
-					"No duplicate records were created and no additional " + "backup was required.");
+					"No duplicate records were created and no additional backup was required.");
 			return;
 		}
-		showAlert(Alert.AlertType.INFORMATION, "Subject Refreshed", subjectName + " has been refreshed.",
+		showImportedPackageSuccess("Subject Refreshed", subjectName + " has been refreshed.",
 				"The approved authoritative snapshot has been imported.\n\n" + "The Subject remains read-only.\n\n"
-						+ "Pre-import backup:\n" + result.backupArchivePath());
+						+ "Pre-import backup:\n" + result.backupArchivePath(),
+				config, source, ExamWorkPackageType.SUBJECT_SNAPSHOT, result.packageId(),
+				() -> subjectImportDigest(config, result.packageId()));
 	}
 
 	private void focusStoredQuestionRegions(Question question) {
@@ -4316,6 +4392,19 @@ public class QuestionBankApplication extends Application {
 				completionHandler.accept(refreshFailure);
 			}
 		});
+	}
+
+	private void refreshAfterExchangeImport(boolean showHome, Consumer<Throwable> completionHandler) {
+		if (showHome) {
+			showCorpusDashboardHome();
+		}
+		Subject subject = workingSubject;
+		if (subject == null) {
+			showCorpusDashboardNoSubject();
+			completionHandler.accept(null);
+			return;
+		}
+		loadCorpusDashboardHome(subject, workingSubjectRefreshGeneration, -1L, completionHandler);
 	}
 
 	private void refreshAndShowCorpusDashboardHome() {
@@ -6087,11 +6176,6 @@ public class QuestionBankApplication extends Application {
 		if (!allowProtectedOutput(subject, config, "Exam Builder")) {
 			return;
 		}
-		if (subject == null) {
-			showAlert(Alert.AlertType.WARNING, "Exam Builder", "No Working Subject is selected.",
-					"Select a Working Subject before building an examination.");
-			return;
-		}
 		if (activeAssignmentContext != null || packageImportInProgress || contributionExportRunning
 				|| applicationBusyOverlay.isBusy()) {
 			showAlert(Alert.AlertType.WARNING, "Exam Builder", "Exam Builder is currently unavailable.",
@@ -6260,6 +6344,40 @@ public class QuestionBankApplication extends Application {
 		// each invocation opens a fresh viewer owned by the current application window.
 		HelpDialog dialog = new HelpDialog(owner);
 		dialog.showAndWait();
+	}
+
+	private void showImportedPackageSuccess(String title, String header, String message, ApplicationConfig config,
+			IncomingArchiveCleanup.Source source, ExamWorkPackageType type, UUID packageId,
+			Callable<String> digestLookup) {
+		if (source == null) {
+			showAlert(Alert.AlertType.INFORMATION, title, header, message);
+			return;
+		}
+		ButtonType deleteButton = new ButtonType("Delete imported file", ButtonBar.ButtonData.OTHER);
+		Alert alert = new Alert(Alert.AlertType.INFORMATION);
+		alert.setTitle(title);
+		alert.setHeaderText(header);
+		alert.setContentText(message + "\n\nImported package:\n" + source.path()
+				+ "\n\nWould you like to delete the imported package file?"
+				+ "\n\nDeletion is permanent and does not affect the imported data."
+				+ "\n\nOnly delete your own copy. Retain the sender's original "
+				+ "and any copy required for future reimport.");
+		alert.setResizable(true);
+		alert.getDialogPane().setPrefWidth(600);
+		alert.getButtonTypes().setAll(ButtonType.OK, deleteButton);
+		alert.getDialogPane().setId("imported-package-success");
+		Button keepButton = (Button) alert.getDialogPane().lookupButton(ButtonType.OK);
+		keepButton.setText("Keep file");
+		keepButton.setDefaultButton(true);
+		keepButton.setCancelButton(true);
+		Button deleteAction = (Button) alert.getDialogPane().lookupButton(deleteButton);
+		deleteAction.setDefaultButton(false);
+		deleteAction.setId("delete-imported-file");
+
+		// Closing or acknowledging the dialog must not delete the file.
+		if (alert.showAndWait().orElse(ButtonType.OK) == deleteButton) {
+			startImportedArchiveCleanup(config, source, type, packageId, digestLookup);
+		}
 	}
 
 	private void showImportWorkPackage(Stage primaryStage, ApplicationConfig config, ExamWorkPackageType expectedType) {
@@ -7039,6 +7157,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage, ApplicationConfig config, Path archive) {
+		IncomingArchiveCleanup.Source source = IncomingArchiveCleanup.capture(archive, config.dataRoot());
 		Task<WorkAssignmentInstallationCoordinator.Result> task = new ApplicationBackgroundTask<>(() -> {
 			var installer = new WorkAssignmentInstallationCoordinator(config);
 			try {
@@ -7052,11 +7171,18 @@ public class QuestionBankApplication extends Application {
 				return installer.install(archive, required.approval());
 			}
 		});
-		startContributorAssignmentInstallation(primaryStage, task);
+		startContributorAssignmentInstallation(primaryStage, task, config, source);
+	}
+
+	@SuppressWarnings("unused")
+	private void startContributorAssignmentInstallation(Stage primaryStage,
+			Task<WorkAssignmentInstallationCoordinator.Result> task) {
+		startContributorAssignmentInstallation(primaryStage, task, applicationConfig, null);
 	}
 
 	private void startContributorAssignmentInstallation(Stage primaryStage,
-			Task<WorkAssignmentInstallationCoordinator.Result> task) {
+			Task<WorkAssignmentInstallationCoordinator.Result> task, ApplicationConfig config,
+			IncomingArchiveCleanup.Source source) {
 		if (contributorAssignmentIssuanceRunning || !allowWorkingSubjectChange()) {
 			return;
 		}
@@ -7082,9 +7208,10 @@ public class QuestionBankApplication extends Application {
 				progress.close();
 				try {
 					applyInstalledContributorAssignment(task.getValue(),
-							failure -> completeContributorAssignmentInstallation(request, task.getValue(), failure));
+							failure -> completeContributorAssignmentInstallation(request, task.getValue(), failure,
+									config, source));
 				} catch (SQLException | RuntimeException | Error failure) {
-					completeContributorAssignmentInstallation(request, task.getValue(), failure);
+					completeContributorAssignmentInstallation(request, task.getValue(), failure, config, source);
 				}
 			});
 			task.setOnFailed(_ -> {
@@ -7159,6 +7286,7 @@ public class QuestionBankApplication extends Application {
 
 	private void startCoordinatorContributionApplication(Stage primaryStage, ApplicationConfig config, Path archive,
 			UUID packageId, Path backupDirectory) {
+		IncomingArchiveCleanup.Source source = IncomingArchiveCleanup.capture(archive, config.dataRoot());
 		long generation = protectedOperationGeneration;
 		Runnable contextCheck = () -> {
 			if (generation != protectedOperationGeneration) {
@@ -7198,39 +7326,40 @@ public class QuestionBankApplication extends Application {
 		progress.getDialogPane().setGraphic(new ProgressIndicator(ProgressIndicator.INDETERMINATE_PROGRESS));
 		progress.getButtonTypes().setAll(new ButtonType("Hide", ButtonBar.ButtonData.CANCEL_CLOSE));
 		task.setOnSucceeded(_ -> {
-			packageImportInProgress = false;
 			progress.close();
 			ContributionApplicationData data = task.getValue();
-			long applied = data.application().outcomes().stream()
-					.filter(outcome -> outcome.outcome() == MasterContributionApplicationCoordinator.Outcome.APPLIED)
-					.count();
 			try {
-				refreshCorpusDashboardHome(-1L);
+				refreshAfterExchangeImport(false,
+						failure -> completeCoordinatorContributionApplication(config, source, data, failure));
 			} catch (RuntimeException failure) {
-				showAlert(Alert.AlertType.WARNING, "Dashboard Refresh",
-						"The contribution was merged, but " + "the Dashboard refresh failed.",
-						"Restart the application to load " + "the authoritative state.\n" + failureMessage(failure));
+				completeCoordinatorContributionApplication(config, source, data, failure);
 			}
-			showAlert(Alert.AlertType.INFORMATION, "Contribution Merged",
-					"The contribution has been merged successfully.",
-					"Returned records merged: " + applied + "\n\nVerified backup:\n" + data.backupPath()
-							+ "\n\nThe assignment is now closed " + "and its Exam unlocked.");
 		});
 		task.setOnFailed(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, "Contribution Merge Failed", "The contribution could not be merged.",
 					failureMessage(task.getException()) + "\n\nRetain the contribution archive "
-							+ "and any recovery backup." + "\nDo not delete recovery files " + "to force a retry.");
+							+ "and any recovery backup." + "\nDo not delete recovery files to force a retry.");
 		});
 		task.setOnCancelled(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 		});
 		Thread worker = new Thread(task, "examwork-coordinator-contribution-application");
 		worker.setDaemon(true);
 		progress.show();
-		worker.start();
+		try {
+			worker.start();
+		} catch (RuntimeException failure) {
+			packageImportInProgress = false;
+			progress.close();
+			updateProtectedOperationActions();
+			showAlert(Alert.AlertType.ERROR, "Contribution Merge Failed",
+					"The contribution merge could not be started.", failureMessage(failure));
+		}
 	}
 
 	private void startCoordinatorContributionReview(Stage primaryStage, ApplicationConfig config, Path archive) {
@@ -7621,6 +7750,42 @@ public class QuestionBankApplication extends Application {
 		Thread.ofVirtual().name("exam-assets-question-capture-refresh").start(task);
 	}
 
+	private void startImportedArchiveCleanup(ApplicationConfig config, IncomingArchiveCleanup.Source source,
+			ExamWorkPackageType type, UUID packageId, Callable<String> digestLookup) {
+		Task<Path> task = new ApplicationBackgroundTask<>(() -> {
+			SqliteDatabase database = new SqliteDatabase(config.databasePath());
+			UUID installationId = new SqlitePortableIdentityRepository(database).installationId();
+
+			// Use durable import evidence rather than trusting only
+			// the selected archive's manifest.
+			String expectedDigest = digestLookup.call();
+			return IncomingArchiveCleanup.delete(source, type, packageId, expectedDigest, installationId,
+					ApplicationVersion.current(), database.schemaVersion());
+		});
+		Alert progress = new Alert(Alert.AlertType.INFORMATION);
+		progress.initOwner(primaryStage());
+		progress.setTitle("Deleting Imported File");
+		progress.setHeaderText("Verifying and deleting the imported package");
+		progress.setContentText(source.path().toString());
+		progress.getDialogPane().setGraphic(new ProgressIndicator(ProgressIndicator.INDETERMINATE_PROGRESS));
+		progress.getButtonTypes().clear();
+		progress.setOnCloseRequest(event -> event.consume());
+		packageImportInProgress = true;
+		updateProtectedOperationActions();
+		task.setOnSucceeded(_ -> finishImportedArchiveCleanup(progress, task.getValue(), null));
+		task.setOnFailed(_ -> finishImportedArchiveCleanup(progress, null, task.getException()));
+		task.setOnCancelled(_ -> finishImportedArchiveCleanup(progress, null,
+				new CancellationException("File cleanup was cancelled. Check the original file location.")));
+		Thread worker = new Thread(task, "examwork-imported-file-deletion");
+		worker.setDaemon(true);
+		try {
+			progress.show();
+			worker.start();
+		} catch (RuntimeException failure) {
+			finishImportedArchiveCleanup(progress, null, failure);
+		}
+	}
+
 	private void startLegacyQuestionCaptureRefresh(Subject subject, LegacyQuestionImportResult importResult) {
 		if (subject == null) {
 			throw new NullPointerException("subject");
@@ -7752,6 +7917,7 @@ public class QuestionBankApplication extends Application {
 					"The approved Subject import cannot proceed.");
 			return;
 		}
+		IncomingArchiveCleanup.Source source = IncomingArchiveCleanup.capture(incomingArchive, config.dataRoot());
 		String subjectName = inspection.fingerprint().subjectName();
 		Task<SubjectImportCoordinator.Result> task = new ApplicationBackgroundTask<>(() -> {
 
@@ -7764,7 +7930,7 @@ public class QuestionBankApplication extends Application {
 		progress.initOwner(primaryStage);
 		progress.setTitle("Importing Subject Snapshot");
 		progress.setHeaderText("Importing " + subjectName);
-		progress.setContentText("Creating a verified full backup and " + "installing the Subject records and assets.");
+		progress.setContentText("Creating a verified full backup and installing the Subject records and assets.");
 		progress.getDialogPane().setGraphic(new ProgressIndicator(ProgressIndicator.INDETERMINATE_PROGRESS));
 
 		// Publication must finish through its normal transaction
@@ -7776,6 +7942,7 @@ public class QuestionBankApplication extends Application {
 			var result = task.getValue();
 			if (!result.applied()) {
 				packageImportInProgress = false;
+				updateProtectedOperationActions();
 				showAlert(Alert.AlertType.WARNING, "Import Subject Snapshot", "The Subject was not imported.",
 						"No successful import was recorded.");
 				return;
@@ -7786,37 +7953,23 @@ public class QuestionBankApplication extends Application {
 				// persistence. No assignment context is activated.
 				curriculumSelectorPane.refreshSubjects();
 				examMetadataPane.refreshSubjects();
-				refreshAndShowCorpusDashboardHome();
+				refreshAfterExchangeImport(true,
+						failure -> finishNewSubjectSnapshotInstallation(config, source, subjectName, result, failure));
 			} catch (RuntimeException failure) {
-				packageImportInProgress = false;
-
-				// Publication has already committed. A presentation
-				// failure must not be reported as an import rollback.
-				showAlert(Alert.AlertType.ERROR, "Subject Imported", subjectName + " was imported.",
-						"The import completed, but the Dashboard " + "could not be refreshed.\n\n"
-								+ failureMessage(failure));
-				return;
+				finishNewSubjectSnapshotInstallation(config, source, subjectName, result, failure);
 			}
-			packageImportInProgress = false;
-			if (result.replay()) {
-				showAlert(Alert.AlertType.INFORMATION, "Subject Already Imported",
-						subjectName + " is already available.", "No duplicate records were created.");
-				return;
-			}
-			showAlert(Alert.AlertType.INFORMATION, "Subject Imported", subjectName + " is now available.",
-					"Select the Subject from the ordinary " + "Working Subject selector.\n\n"
-							+ "The imported Subject is read-only.\n\n" + "Pre-import backup:\n"
-							+ result.backupArchivePath());
 		});
 		task.setOnFailed(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, "Subject Import Failed", subjectName + " could not be imported.",
 					failureMessage(task.getException()));
 		});
 		task.setOnCancelled(_ -> {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 		});
 		Thread worker = new Thread(task, "examwork-new-subject-installation");
 		worker.setDaemon(true);
@@ -7826,6 +7979,7 @@ public class QuestionBankApplication extends Application {
 		} catch (RuntimeException failure) {
 			packageImportInProgress = false;
 			progress.close();
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, "Subject Import Failed", "The Subject installation could not be started.",
 					failureMessage(failure));
 		}
@@ -7998,6 +8152,7 @@ public class QuestionBankApplication extends Application {
 			packageImportInProgress = false;
 			return;
 		}
+		IncomingArchiveCleanup.Source source = IncomingArchiveCleanup.capture(incomingArchive, config.dataRoot());
 		var evidence = approval.plan().evidence();
 		String subjectName = evidence.incoming().fingerprint().subjectName();
 		try {
@@ -8039,6 +8194,7 @@ public class QuestionBankApplication extends Application {
 			if (!result.applied()) {
 				QuestionBankApplication.dismissCompletedProgress(progress);
 				packageImportInProgress = false;
+				updateProtectedOperationActions();
 				showAlert(Alert.AlertType.WARNING, "Refresh Subject Snapshot", "The Subject was not refreshed.",
 						"No successful refresh was recorded.");
 				return;
@@ -8052,15 +8208,16 @@ public class QuestionBankApplication extends Application {
 				// Reuse the existing complete operating-context reload.
 				// A null assignment context retains ordinary Subject mode.
 				// The new generation invalidates retained pre-refresh data.
-				refreshContributorAssignmentContext(null, true,
-						failure -> finishSubjectSnapshotRefresh(progress, subjectName, result, failure));
+				refreshContributorAssignmentContext(null, true, failure -> finishSubjectSnapshotRefresh(progress,
+						subjectName, result, failure, config, source));
 			} catch (RuntimeException failure) {
-				finishSubjectSnapshotRefresh(progress, subjectName, result, failure);
+				finishSubjectSnapshotRefresh(progress, subjectName, result, failure, config, source);
 			}
 		});
 		task.setOnFailed(_ -> {
 			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
+			updateProtectedOperationActions();
 			Throwable failure = task.getException();
 			showAlert(Alert.AlertType.ERROR, "Subject Refresh Failed", subjectName + " could not be refreshed.",
 					failureMessage(failure), failure);
@@ -8068,6 +8225,7 @@ public class QuestionBankApplication extends Application {
 		task.setOnCancelled(_ -> {
 			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.WARNING, "Subject Refresh Snapshot", "The refresh task was cancelled.",
 					"Check the recorded import outcome before retrying.");
 		});
@@ -8079,8 +8237,9 @@ public class QuestionBankApplication extends Application {
 		} catch (RuntimeException failure) {
 			QuestionBankApplication.dismissCompletedProgress(progress);
 			packageImportInProgress = false;
+			updateProtectedOperationActions();
 			showAlert(Alert.AlertType.ERROR, "Subject Refresh Failed", "The Subject refresh could not be started.",
-					failureMessage(failure), failure);
+					failureMessage(failure));
 		}
 	}
 
@@ -8474,6 +8633,14 @@ public class QuestionBankApplication extends Application {
 	private void stopCorpusDashboardRefreshes() {
 		corpusDashboardRefreshStopped = true;
 		abandonCorpusDashboardRefresh();
+	}
+
+	private String subjectImportDigest(ApplicationConfig config, UUID packageId) throws IOException, SQLException {
+		var ledger = new SqliteSubjectImportLedger(new SqliteDatabase(config.databasePath()));
+		return ledger.find(packageId)
+				.filter(entry -> entry.outcome() == SqliteSubjectImportLedger.PackageOutcome.APPLIED)
+				.orElseThrow(() -> new IOException("No successfully applied Subject import evidence was found."))
+				.archiveSha256();
 	}
 
 	private String suggestContributorAssignmentFileName(Exam exam, String contributorName) {
