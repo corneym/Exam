@@ -962,22 +962,29 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		Button edit = lookup(robot, "#exam-assets-edit", Button.class);
 		Button cancel = lookup(robot, "#exam-assets-cancel", Button.class);
 		Button save = lookup(robot, "#exam-assets-save", Button.class);
+		robot.interact(() -> {
+			primaryStage.getScene().getRoot().applyCss();
+			primaryStage.getScene().getRoot().layout();
 
-		// Dashboard navigation is a top-level workspace action immediately above the
-		// EXAM section rather than an action buried at the bottom of Exam/Assets.
-		assertSame(workspace, dashboardNavigation.getParent());
-		assertSame(dashboardNavigation, returnToDashboard.getParent());
-		assertTrue(dashboardNavigation.getBoundsInParent().getMinY() < examSection.getBoundsInParent().getMinY());
+			// Navigation and the EXAM section have different parents after the
+			// ScrollPane boundary. Compare laid-out bounds in the same scene space.
+			assertSame(workspace, dashboardNavigation.getParent());
+			assertSame(dashboardNavigation, returnToDashboard.getParent());
+			assertTrue(
+					dashboardNavigation.localToScene(dashboardNavigation.getBoundsInLocal()).getMaxY() <= examSection
+							.localToScene(examSection.getBoundsInLocal()).getMinY(),
+					"Dashboard navigation must be above the EXAM section");
 
-		// Capture activation now shares the Exam Details action row. Its position is
-		// deliberately left of the correction transaction controls.
-		assertSame(detailsActions, useSelected.getParent());
-		assertSame(detailsActions, edit.getParent());
-		assertSame(detailsActions, cancel.getParent());
-		assertSame(detailsActions, save.getParent());
-		assertTrue(detailsActions.getChildren().indexOf(useSelected) < detailsActions.getChildren().indexOf(edit));
-		assertTrue(detailsActions.getChildren().indexOf(edit) < detailsActions.getChildren().indexOf(cancel));
-		assertTrue(detailsActions.getChildren().indexOf(cancel) < detailsActions.getChildren().indexOf(save));
+			// Capture activation shares the Exam Details action row, left of the
+			// correction transaction controls.
+			assertSame(detailsActions, useSelected.getParent());
+			assertSame(detailsActions, edit.getParent());
+			assertSame(detailsActions, cancel.getParent());
+			assertSame(detailsActions, save.getParent());
+			assertTrue(detailsActions.getChildren().indexOf(useSelected) < detailsActions.getChildren().indexOf(edit));
+			assertTrue(detailsActions.getChildren().indexOf(edit) < detailsActions.getChildren().indexOf(cancel));
+			assertTrue(detailsActions.getChildren().indexOf(cancel) < detailsActions.getChildren().indexOf(save));
+		});
 	}
 
 	@Test

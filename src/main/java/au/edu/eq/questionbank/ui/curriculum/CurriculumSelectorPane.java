@@ -107,6 +107,7 @@ public class CurriculumSelectorPane extends VBox {
 	// Subject creation is an application-level action. The pane owns only its
 	// compact presentation; persistence is supplied by the containing application.
 	private final Button addSubjectButton = new Button("+");
+	private final Button deleteSubjectButton = new Button("Delete...");
 
 	/**
 	 * Creates a selector bound to the supplied selection model.
@@ -395,6 +396,20 @@ public class CurriculumSelectorPane extends VBox {
 	}
 
 	/**
+	 * Supplies the application-owned whole-Subject deletion workflow.
+	 *
+	 * @param action deletion action
+	 */
+	public void setDeleteSubjectAction(Runnable action) {
+		deleteSubjectButton.setId("delete-subject");
+		deleteSubjectButton.setTooltip(new Tooltip("Delete the Working Subject and its exclusively owned data"));
+		deleteSubjectButton.setOnAction(_ -> action.run());
+		deleteSubjectButton.disableProperty().bind(subjectBox.valueProperty().isNull());
+		deleteSubjectButton.setVisible(true);
+		deleteSubjectButton.setManaged(true);
+	}
+
+	/**
 	 * Enables or disables only the Question-classification section. Working Subject
 	 * remains application-level context and is not affected.
 	 *
@@ -562,7 +577,9 @@ public class CurriculumSelectorPane extends VBox {
 		StackPane subjectValue = new StackPane(subjectBox, readOnlySubjectLabel);
 		subjectValue.setMaxWidth(Double.MAX_VALUE);
 		HBox.setHgrow(subjectValue, Priority.ALWAYS);
-		HBox subjectControls = new HBox(ROW_GAP, subjectValue, addSubjectButton);
+		deleteSubjectButton.setVisible(false);
+		deleteSubjectButton.setManaged(false);
+		HBox subjectControls = new HBox(ROW_GAP, subjectValue, addSubjectButton, deleteSubjectButton);
 		subjectControls.setAlignment(Pos.CENTER_LEFT);
 		subjectControls.setMaxWidth(Double.MAX_VALUE);
 		GridPane subjectRow = createTwoColumnGrid();

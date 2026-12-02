@@ -118,6 +118,43 @@ public final class SqliteContributorIdentityBinder {
 	}
 
 	private void bindNew(List<Binding> bindings, ReattachmentScope scope) throws SQLException {
+		bindNew(bindings, scope, null);
+	}
+
+	/**
+	 * Reattaches canonical identities inventoried by a completed imported Subject
+	 * deletion. The caller must validate the new snapshot's authority and freshness
+	 * and record its reinstallation in the same transaction.
+	 *
+	 * @param bindings   canonical identities for newly inserted rows
+	 * @param deletionId unconsumed imported Subject deletion
+	 * @throws SQLException if any identity is retired, live, or outside the
+	 *                      deletion
+	 */
+	public void bindSubjectReinstallation(List<Binding> bindings, UUID deletionId) throws SQLException {
+		Objects.requireNonNull(deletionId, "deletionId");
+		for (Binding binding : bindings) {
+			try (var statement = connection.prepareStatement("""
+					SELECT 1 FROM subject_deletions d JOIN subject_deletion_entities e USING (operation_id)
+					WHERE d.operation_id = ? AND d.state = 'COMPLETE' AND d.origin_installation_id IS NOT NULL
+					AND e.entity_type = ? AND e.portable_id = ?
+					AND NOT EXISTS (SELECT 1 FROM subject_reinstallations r WHERE r.operation_id = d.operation_id)
+					AND NOT EXISTS (SELECT 1 FROM portable_entity_identities i WHERE i.portable_id = e.portable_id)
+					""")) {
+				statement.setString(1, deletionId.toString());
+				statement.setString(2, binding.entityType().name());
+				statement.setString(3, binding.portableId().toString());
+				try (var rows = statement.executeQuery()) {
+					if (!rows.next()) {
+						throw new SQLException("Identity is not available for this Subject reinstallation");
+					}
+				}
+			}
+		}
+		bindNew(bindings, null, deletionId);
+	}
+
+	private void bindNew(List<Binding> bindings, ReattachmentScope scope, UUID deletionId) throws SQLException {
 		Objects.requireNonNull(bindings, "bindings");
 		if (connection.getAutoCommit()) {
 			throw new IllegalStateException("Contributor identity binding requires a transaction");
@@ -141,6 +178,15 @@ public final class SqliteContributorIdentityBinder {
 			}
 			requireInsertedIdentity(binding);
 			requireAvailable(binding, scope);
+			try (var statement = connection
+					.prepareStatement("SELECT 1 FROM subject_deletion_entities WHERE portable_id = ?")) {
+				statement.setString(1, binding.portableId().toString());
+				try (var rows = statement.executeQuery()) {
+					if (rows.next() && deletionId == null) {
+						throw new SQLException("Deleted Subject identities require controlled Subject reinstallation");
+					}
+				}
+			}
 		}
 		Savepoint savepoint = connection.setSavepoint();
 		try {

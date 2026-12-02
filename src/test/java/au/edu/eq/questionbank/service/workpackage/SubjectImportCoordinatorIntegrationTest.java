@@ -2084,7 +2084,7 @@ class SubjectImportCoordinatorIntegrationTest {
 	/**
 	 * Executes trusted fixture SQL only, never package-controlled SQL.
 	 */
-	private void execute(SqliteDatabase database, String... sql) throws Exception {
+	private static void execute(SqliteDatabase database, String... sql) throws Exception {
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			for (String script : sql) {
 				statement.execute(script);
@@ -2169,7 +2169,7 @@ class SubjectImportCoordinatorIntegrationTest {
 	 * Creates an independent Subject, syllabus, examination, booklet, Question,
 	 * Answer and mixed-content fixture.
 	 */
-	private void seedSource(SqliteDatabase database, ApplicationConfig source, String subject) throws Exception {
+	static void seedSource(SqliteDatabase database, ApplicationConfig source, String subject) throws Exception {
 
 		// Each independent installation deliberately uses the same
 		// integer identifiers. Import must resolve portable identities

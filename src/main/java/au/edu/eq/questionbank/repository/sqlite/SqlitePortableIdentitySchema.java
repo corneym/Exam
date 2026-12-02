@@ -113,8 +113,8 @@ final class SqlitePortableIdentitySchema {
 		boolean cacheEvictionEnabled = tableExists(connection, "corpus_disposal_operations");
 		for (EntityTable entity : ENTITY_TABLES) {
 			verifyTrigger(connection, insertTriggerName(entity), entity.tableName(), insertTriggerSql(entity));
-			String expectedDelete = cacheEvictionEnabled ? cacheEvictionDeleteTriggerSql(entity)
-					: deleteTriggerSql(entity);
+			String expectedDelete = tableExists(connection, "subject_deletions") ? subjectDeletionTriggerSql(entity)
+					: cacheEvictionEnabled ? cacheEvictionDeleteTriggerSql(entity) : deleteTriggerSql(entity);
 			verifyTrigger(connection, deleteTriggerName(entity), entity.tableName(), expectedDelete);
 			verifyTrigger(connection, idUpdateTriggerName(entity), entity.tableName(), idUpdateTriggerSql(entity));
 		}
@@ -130,6 +130,32 @@ final class SqlitePortableIdentitySchema {
 				statement.executeUpdate(cacheEvictionDeleteTriggerSql(entity));
 			}
 		}
+	}
+
+	static void installSubjectDeletionTriggers(Connection connection) throws SQLException {
+		try (Statement statement = connection.createStatement()) {
+			for (EntityTable entity : ENTITY_TABLES) {
+				statement.executeUpdate("DROP TRIGGER " + deleteTriggerName(entity));
+				statement.executeUpdate(subjectDeletionTriggerSql(entity));
+			}
+		}
+	}
+
+	private static String subjectDeletionTriggerSql(EntityTable entity) {
+
+		// Imported-copy removal is reversible only through the recorded Subject
+		// lifecycle. Authoritative deletion continues to create permanent retirements.
+		String exclusion = """
+				AND NOT EXISTS (
+				    SELECT 1 FROM subject_deletions d
+				    JOIN subject_deletion_entities e ON e.operation_id = d.operation_id
+				    WHERE d.state = 'DELETING' AND d.origin_installation_id IS NOT NULL
+				      AND e.entity_type = portable_entity_identities.entity_type
+				      AND e.local_id = portable_entity_identities.local_id
+				      AND e.portable_id = portable_entity_identities.portable_id
+				)
+				""";
+		return cacheEvictionDeleteTriggerSql(entity, exclusion);
 	}
 
 	static void installLegacyDeleteTriggers(Connection connection) throws SQLException {
@@ -200,6 +226,10 @@ final class SqlitePortableIdentitySchema {
 	}
 
 	private static String cacheEvictionDeleteTriggerSql(EntityTable entity) {
+		return cacheEvictionDeleteTriggerSql(entity, "");
+	}
+
+	private static String cacheEvictionDeleteTriggerSql(EntityTable entity, String subjectDeletionExclusion) {
 		return """
 				CREATE TRIGGER %s
 				AFTER DELETE ON %s
@@ -271,7 +301,7 @@ final class SqlitePortableIdentitySchema {
 				    FROM portable_entity_identities
 				    WHERE entity_type = '%s'
 				      AND local_id = OLD.id
-				      AND NOT EXISTS (
+				      %sAND NOT EXISTS (
 				          SELECT 1
 				          FROM corpus_disposal_operations operation
 				          WHERE operation.state = 'DATABASE_RELEASING'
@@ -282,7 +312,7 @@ final class SqlitePortableIdentitySchema {
 				      AND local_id = OLD.id;
 				END
 				""".formatted(deleteTriggerName(entity), entity.tableName(), entity.entityType(), entity.entityType(),
-				entity.entityType(), entity.entityType());
+				entity.entityType(), subjectDeletionExclusion, entity.entityType());
 	}
 
 	private static String deleteTriggerSql(EntityTable entity) {
