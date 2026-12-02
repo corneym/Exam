@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.List;
 
 import au.edu.eq.questionbank.model.CurriculumLevel;
@@ -19,8 +20,8 @@ import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.QuestionResponseType;
 import au.edu.eq.questionbank.model.SharedQuestionContext;
 import au.edu.eq.questionbank.model.SourceQuestion;
-import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDirectChanges;
 import au.edu.eq.questionbank.service.workpackage.AssignedQuestionCompletion;
@@ -377,47 +378,6 @@ public final class SqliteQuestionWriter {
 		return updateSourceQuestionSharedContexts(connection, sourceQuestion, sharedContext);
 	}
 
-	Question completeAssignedContent(Connection connection, SqliteQuestionCaptureService.Request request)
-			throws SQLException {
-		long questionId = request.existingQuestion().getId();
-		var baseline = new SqliteContributorBaselineWriteGuard().assignedQuestionBaseline(connection, questionId);
-		if (baseline.isEmpty()) {
-			return null;
-		}
-		var snapshots = new SqlitePortableContentRepository(database);
-		var before = snapshots.snapshot(connection, EntityType.QUESTION, questionId).record();
-		var questions = new SqliteQuestionRepository(database);
-		Question current = questions.findById(connection, questionId).orElseThrow();
-		if (!before.values().equals(baseline.get().values()) || !current.getContentParts().isEmpty()
-				|| current.isSourceCaptureRequired()) {
-			throw new IllegalStateException("Only unchanged, empty assigned Questions may receive initial content.");
-		}
-		if (request.booklet().getId() != current.getBooklet().getId()
-				|| !request.questionCode().equals(current.getQuestionCode()) || request.marks() != current.getMarks()
-				|| request.classification().getId() != current.getClassification().getId()
-				|| request.responseType() != current.getResponseType() || request.pendingSharedContext() != null
-				|| request.continueSharedContextToNextMcq()
-				|| (request.selectedSharedContext() != null && (!current.hasSharedContext()
-						|| request.selectedSharedContext().getId() != current.getSharedContext().getId()))) {
-			throw new IllegalStateException(
-					"Assigned Question completion must preserve coordinator metadata and relationships.");
-		}
-		validateContentParts(current.getBooklet(), request.contentParts());
-		if (request.contentParts().isEmpty()) {
-			throw new IllegalArgumentException("Question content must not be empty");
-		}
-		requireExamActiveForBooklet(connection, current.getBooklet().getId());
-
-		// This path only inserts owned content. It never invokes the general metadata
-		// writers or grants permission to edit a coordinator-owned record.
-		insertContentParts(connection, questionId, current.getBooklet(), request.contentParts());
-		var after = snapshots.snapshot(connection, EntityType.QUESTION, questionId).record();
-		if (!AssignedQuestionCompletion.permits(baseline.get(), after)) {
-			throw new IllegalStateException("Assigned Question completion changed coordinator-owned values.");
-		}
-		return questions.findById(connection, questionId).orElseThrow();
-	}
-
 	void attachContent(Connection connection, long questionId, ExamBooklet booklet,
 			List<QuestionContentPart> contentParts, CurriculumNode classification, SourceQuestion sourceQuestion,
 			SharedQuestionContext sharedContext) throws SQLException {
@@ -448,6 +408,78 @@ public final class SqliteQuestionWriter {
 			CurriculumNode classification, SourceQuestion sourceQuestion, SharedQuestionContext sharedContext)
 			throws SQLException {
 		attachRegionsInternal(connection, questionId, regions, classification, sourceQuestion, sharedContext, true);
+	}
+
+	Question completeAssignedContent(Connection connection, SqliteQuestionCaptureService.Request request)
+			throws SQLException {
+		long questionId = request.existingQuestion().getId();
+		var baseline = new SqliteContributorBaselineWriteGuard().assignedQuestionBaseline(connection, questionId);
+		if (baseline.isEmpty()) {
+			return null;
+		}
+		var snapshots = new SqlitePortableContentRepository(database);
+		var before = snapshots.snapshot(connection, EntityType.QUESTION, questionId).record();
+		var questions = new SqliteQuestionRepository(database);
+		Question current = questions.findById(connection, questionId).orElseThrow();
+		if (!before.values().equals(baseline.get().values())) {
+			throw new IllegalStateException(
+					"Assigned Question metadata no longer matches " + "the coordinator's issued baseline.");
+		}
+		if (!current.getContentParts().isEmpty()) {
+			throw new IllegalStateException("Existing coordinator-owned Question content " + "cannot be replaced.");
+		}
+		if (current.isSourceCaptureRequired()) {
+			throw new IllegalStateException(
+					"Source recapture of an assigned Question " + "requires coordinator action.");
+		}
+		List<String> mismatches = new ArrayList<>();
+
+		// Report every conflicting field without exposing its stored value.
+		if (request.booklet().getId() != current.getBooklet().getId()) {
+			mismatches.add("booklet");
+		}
+		if (!request.questionCode().equals(current.getQuestionCode())) {
+			mismatches.add("Question code");
+		}
+		if (request.marks() != current.getMarks()) {
+			mismatches.add("marks");
+		}
+		if (request.classification().getId() != current.getClassification().getId()) {
+			mismatches.add("curriculum classification");
+		}
+		if (request.responseType() != current.getResponseType()) {
+			mismatches.add("response type");
+		}
+		if (request.pendingSharedContext() != null) {
+			mismatches.add("new Shared Context");
+		}
+		if (request.continueSharedContextToNextMcq()) {
+			mismatches.add("MCQ Shared Context continuation");
+		}
+		if (request.selectedSharedContext() != null && (!current.hasSharedContext()
+				|| request.selectedSharedContext().getId() != current.getSharedContext().getId())) {
+			mismatches.add("Shared Context relationship");
+		}
+		if (!mismatches.isEmpty()) {
+			throw new IllegalStateException("Assigned Question completion must preserve "
+					+ "coordinator metadata and relationships. " + "Rejected changes: " + String.join(", ", mismatches)
+					+ ". Only the coordinator may change these values.");
+		}
+		validateContentParts(current.getBooklet(), request.contentParts());
+		if (request.contentParts().isEmpty()) {
+			throw new IllegalArgumentException("Question content must not be empty");
+		}
+		requireExamActiveForBooklet(connection, current.getBooklet().getId());
+
+		// This path inserts owned content only. It never invokes
+		// general metadata writers or grants permission to edit
+		// a coordinator-owned record.
+		insertContentParts(connection, questionId, current.getBooklet(), request.contentParts());
+		var after = snapshots.snapshot(connection, EntityType.QUESTION, questionId).record();
+		if (!AssignedQuestionCompletion.permits(baseline.get(), after)) {
+			throw new IllegalStateException("Assigned Question completion changed " + "coordinator-owned values.");
+		}
+		return questions.findById(connection, questionId).orElseThrow();
 	}
 
 	Question insertQuestion(Connection connection, ExamBooklet booklet, String questionCode, String questionText,

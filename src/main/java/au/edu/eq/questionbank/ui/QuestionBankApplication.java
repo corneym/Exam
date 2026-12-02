@@ -1,6 +1,5 @@
 package au.edu.eq.questionbank.ui;
 
-import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -36,6 +35,7 @@ import au.edu.eq.questionbank.ApplicationPaths;
 import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.ConfigurationException;
 import au.edu.eq.questionbank.ManagedDataLayout;
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.diagnostics.PerformanceCorpusCheckpointRecorder;
 import au.edu.eq.questionbank.diagnostics.PerformanceDiagnosticsPreferences;
 import au.edu.eq.questionbank.diagnostics.PerformanceFxStallProbe;
@@ -974,7 +974,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void applyDashboardAuthority(CorpusDashboardPane dashboard, CorpusDashboardSnapshot snapshot) {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.authority.publish")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.authority.publish")) {
 			UUID expectedAssignmentId = activeAssignmentContext == null ? null
 					: activeAssignmentContext.session().assignmentId();
 			if (!Objects.equals(expectedAssignmentId, snapshot.assignmentId())) {
@@ -3996,7 +3996,7 @@ public class QuestionBankApplication extends Application {
 				// Preserve the existing Dashboard layout and publish
 				// the refreshed data and authority in the same FX callback.
 				corpusDashboardPane.setApplicabilityReviewState(snapshot.reviewedBookletIds());
-				try (var selection = DashboardPerformanceScope.start("dashboard.selection.restore")) {
+				try (var _ = DashboardPerformanceScope.start("dashboard.selection.restore")) {
 					corpusDashboardPane.replaceData(snapshot.examStatuses(), snapshot.questions(),
 							snapshot.mappingCoverages(), snapshot.curriculumAvailable(), preferredQuestionId);
 				}
@@ -5629,7 +5629,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showCorpusDashboardHome() {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.visibility")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.visibility")) {
 			if (applicationBody == null || corpusDashboardHomePane == null) {
 				return;
 			}

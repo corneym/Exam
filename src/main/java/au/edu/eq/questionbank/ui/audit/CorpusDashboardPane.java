@@ -1,6 +1,5 @@
 package au.edu.eq.questionbank.ui.audit;
 
-import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,6 +12,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamAssetExpectations;
 import au.edu.eq.questionbank.model.ExamBooklet;
@@ -630,12 +630,11 @@ public final class CorpusDashboardPane extends VBox {
 
 	/**
 	 * Supplies the existing Questions included in the selected assignment baseline.
-	 *
 	 * <p>
-	 * These Questions remain available for inspection but cannot be corrected by
-	 * the contributor. Questions created after assignment installation retain their
-	 * permitted capture actions. Republishing unchanged identities preserves
-	 * current Question Work selections.
+	 * Coordinator-owned metadata remains read-only. Eligible empty issued Questions
+	 * may receive their initial body content. Questions created after assignment
+	 * installation retain their permitted capture actions. Republishing unchanged
+	 * identities preserves current Question Work selections.
 	 *
 	 * @param questionIds local IDs of coordinator-issued Questions
 	 * @throws NullPointerException     if the set or an element is null
@@ -1231,6 +1230,22 @@ public final class CorpusDashboardPane extends VBox {
 		return !question.hasAnswer() || !contributorBaselineAnswerIds.contains(question.getAnswer().getId());
 	}
 
+	private boolean canCaptureIssuedQuestionBody(Question question) {
+		if (question == null || assignmentExamId == null) {
+			return false;
+		}
+		if (authorityRefreshPending || isExamReadOnly(question.getExam().getId())
+				|| question.getExam().getId() != assignmentExamId.longValue() || question.getExam().isComplete()) {
+			return false;
+		}
+
+		// Baseline ownership permits initial body capture only.
+		// It does not permit replacement content, source recapture
+		// or correction of unresolved Shared Context metadata.
+		return contributorBaselineQuestionIds.contains(question.getId()) && question.getContentParts().isEmpty()
+				&& !question.isSourceCaptureRequired() && !question.isSharedContextUnresolved();
+	}
+
 	private boolean canCompleteSelectedAnswer(QuestionCorpusWorkItem item) {
 		if (item == null) {
 			return false;
@@ -1243,12 +1258,27 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private boolean canCompleteSelectedQuestion(QuestionCorpusWorkItem item) {
-		if (item == null || !item.status().responseTypeResolved()) {
+		if (item == null || authorityRefreshPending) {
+			return false;
+		}
+		Question question = item.question();
+		if (isExamReadOnly(question.getExam().getId())) {
+			return false;
+		}
+		if (assignmentExamId != null && question.getExam().getId() != assignmentExamId.longValue()) {
 			return false;
 		}
 
-		// This action owns existing Question-content and Shared Context work only.
-		// Missing Answers have their own explicit booklet-level capture action.
+		// Initial assigned body capture is not metadata correction.
+		if (canCaptureIssuedQuestionBody(question)) {
+			return true;
+		}
+		if (isQuestionReadOnly(question) || !item.status().responseTypeResolved()) {
+			return false;
+		}
+
+		// Ordinary Question correction retains its existing
+		// eligibility requirements.
 		return item.status().hasProblem(QuestionCorpusProblem.MISSING_QUESTION_CONTENT)
 				|| item.status().hasProblem(QuestionCorpusProblem.UNRESOLVED_SHARED_CONTEXT);
 	}
@@ -1383,11 +1413,15 @@ public final class CorpusDashboardPane extends VBox {
 
 	private void completeSelectedQuestion() {
 		QuestionCorpusWorkItem selected = singleSelectedQuestionWorkItem();
-		if (!canCompleteSelectedQuestion(selected)) {
+
+		// Recheck eligibility at the action boundary as well
+		// as when updating the button's disabled state.
+		if (completeSelectedQuestionButton.isDisabled() || !canCompleteSelectedQuestion(selected)) {
 			return;
 		}
 
-		// Correct exactly the one Question explicitly selected in the current scope.
+		// Complete exactly the Question explicitly selected
+		// in the current scope.
 		questionCorrectionHandler.accept(selected.question());
 	}
 
@@ -2126,16 +2160,32 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private Question firstQuestionCaptureWorkQuestion(BookletCorpusStatus selected) {
-		if (selected == null) {
+		if (selected == null || authorityRefreshPending) {
+			return null;
+		}
+		if (isExamReadOnly(selected.booklet().getExam().getId())) {
+			return null;
+		}
+		if (assignmentExamId != null && selected.booklet().getExam().getId() != assignmentExamId.longValue()) {
 			return null;
 		}
 		QuestionCorpusFilter filter = new QuestionCorpusFilter(workingSubject.getId(), null, null,
 				selected.booklet().getId(), QuestionCorpusCompletionFilter.INCOMPLETE, null);
-		return QuestionCorpusQueue.build(questions, filter).stream()
-				.filter(item -> !isQuestionReadOnly(item.question()))
-				.filter(item -> item.status().hasProblem(QuestionCorpusProblem.MISSING_QUESTION_CONTENT)
-						|| item.status().hasProblem(QuestionCorpusProblem.UNRESOLVED_SHARED_CONTEXT))
-				.map(QuestionCorpusWorkItem::question).findFirst().orElse(null);
+		return QuestionCorpusQueue.build(questions, filter).stream().filter(item -> {
+			Question question = item.question();
+
+			// Eligible issued Questions must enter initial body
+			// capture before falling back to new Question capture.
+			if (canCaptureIssuedQuestionBody(question)) {
+				return true;
+			}
+
+			// Preserve ordinary imported Question eligibility.
+			// Other read-only Questions cannot be corrected.
+			return !isQuestionReadOnly(question)
+					&& (item.status().hasProblem(QuestionCorpusProblem.MISSING_QUESTION_CONTENT)
+							|| item.status().hasProblem(QuestionCorpusProblem.UNRESOLVED_SHARED_CONTEXT));
+		}).map(QuestionCorpusWorkItem::question).findFirst().orElse(null);
 	}
 
 	private String formatCurriculumMappingCoverage(CurriculumMappingCoverage coverage) {
@@ -2473,7 +2523,7 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void refreshExamTable(Long preferredExamId, Long preferredBookletId) {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.selection.exams")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.selection.exams")) {
 			updateExamEmptyState();
 			List<ExamCorpusStatus> filtered = filteredExamStatuses();
 			refreshingExamTable = true;
@@ -2512,7 +2562,7 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void refreshQuestionWork() {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.selection.questions")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.selection.questions")) {
 			List<QuestionCorpusWorkItem> workItems;
 			if (subjectWideQuestionWork) {
 
@@ -2778,7 +2828,7 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void updateCaptureActionState() {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.eligibility.booklet")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.eligibility.booklet")) {
 			BookletCorpusStatus selected = bookletTable.getSelectionModel().getSelectedItem();
 			if (importedSubjectReadOnly || isSelectedExamReadOnly()) {
 				assignDescriptorsButton.setDisable(true);
@@ -2903,7 +2953,7 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void updateQuestionActionState() {
-		try (var diagnostic = DashboardPerformanceScope.start("dashboard.eligibility.question")) {
+		try (var _ = DashboardPerformanceScope.start("dashboard.eligibility.question")) {
 			QuestionCorpusWorkItem selected = singleSelectedQuestionWorkItem();
 			if (selected == null || importedSubjectReadOnly || isSelectedExamReadOnly()) {
 				completeSelectedQuestionButton.setDisable(true);
@@ -2913,9 +2963,21 @@ public final class CorpusDashboardPane extends VBox {
 			}
 			Question question = selected.question();
 
-			// Evaluate Question and Answer permissions separately.
-			completeSelectedQuestionButton
-					.setDisable(isQuestionReadOnly(question) || !canCompleteSelectedQuestion(selected));
+			// Question eligibility distinguishes initial body capture
+			// from ordinary metadata correction. Answer authority
+			// remains independent.
+			completeSelectedQuestionButton.setDisable(!canCompleteSelectedQuestion(selected));
+			if (canCaptureIssuedQuestionBody(question)) {
+				completeSelectedQuestionButton.setTooltip(
+						new Tooltip("Capture the missing Question body. " + "Issued metadata is coordinator-owned."));
+			} else if (assignmentExamId != null && contributorBaselineQuestionIds.contains(question.getId())
+					&& question.isSharedContextUnresolved()) {
+				completeSelectedQuestionButton
+						.setTooltip(new Tooltip("The coordinator must resolve " + "the missing Shared Context."));
+			} else {
+				completeSelectedQuestionButton.setTooltip(new Tooltip("Complete missing Question content "
+						+ "or unresolved Shared Context " + "for the selected Question."));
+			}
 			if (isMissingMcqExplanation(question)) {
 				completeSelectedAnswerButton.setText("Capture Explanation");
 				completeSelectedAnswerButton
