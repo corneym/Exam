@@ -79,6 +79,70 @@
 		</section>
 
 		<section>
+			<h2>Subject deletion backups</h2>
+			<p>
+				Each Subject deletion saves a verified full backup beneath
+				<code>backups/pre-subject-deletion/&lt;operation UUID&gt;/</code> in the
+				application data root. The completion message shows the exact backup path.
+				Preserve it outside the active data root if you need an independent recovery
+				copy. A full restore replaces the whole installation; it is not a
+				Subject-only undo and can replace later work.
+			</p>
+		</section>
+
+		<section>
+			<h2>Reinstalling an imported Subject</h2>
+			<p>
+				Deleting an imported read-only Subject removes only this installation’s
+				copy. The originating authoritative installation is unaffected. After
+				cleanup completes, request a newly exported complete snapshot from that
+				authority and use the normal Subject snapshot import workflow. The Subject
+				name and originating identities must match. The snapshot must have a new
+				package identifier and an originating creation time strictly later than the
+				last accepted snapshot. Unchanged authoritative content is eligible when
+				exported in a newer snapshot. Previously applied packages, older or equal
+				timestamps, conflicting authorities and permanently retired identities
+				remain ineligible.
+			</p>
+			<p>
+				Some older imported Subjects lack recorded snapshot freshness evidence.
+				Before deleting one, the application asks for the exact last accepted
+				<code>.examwork</code> archive and verifies it against the immutable stored
+				checksum. A new export cannot replace that proof. If the original archive
+				is unavailable or does not match, deletion is blocked and the installed
+				Subject remains intact. Keep the last accepted archive.
+			</p>
+			<p>
+				Deleting a locally authoritative Subject permanently retires its local
+				identities. It does not create an imported-copy reinstallation entitlement.
+				Recovery uses a full installation backup, with the replacement consequences
+				described above.
+			</p>
+		</section>
+
+		<section>
+			<h2>Pending Subject cleanup</h2>
+			<p>
+				Database deletion commits before managed files are removed. If file cleanup
+				is interrupted, startup retries it using the recorded file paths and
+				checksums. Already missing files need no further action. Changed files,
+				live references and files inside a currently installed Subject’s directory
+				are preserved. A startup warning identifies the Subject, operation, backup
+				and reason cleanup remains pending. Unrelated Subjects remain usable.
+				Reinstallation waits until cleanup completes.
+			</p>
+			<p>
+				For an unreferenced changed file, preserve it outside the application data
+				root or restore its original bytes from the full backup, then restart to
+				retry. Do not move files used by another Subject. A live reference or reused
+				Subject directory requires the ownership conflict to be resolved before
+				cleanup can proceed. Keep the backup and do not edit the database or
+				deletion evidence manually. Empty managed directories may remain after
+				successful cleanup.
+			</p>
+		</section>
+
+		<section>
 			<h2>Schema migration</h2>
 			<p>
 				The application manages database schema upgrades when opening data

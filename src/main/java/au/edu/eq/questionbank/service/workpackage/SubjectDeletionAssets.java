@@ -39,8 +39,7 @@ final class SubjectDeletionAssets {
 			Path backupPath) throws SQLException, IOException {
 		Set<Path> preserved = new HashSet<>();
 		Set<Path> candidates = new HashSet<>();
-		Set<Path> otherSubjectRoots = liveSubjectRoots(connection, layout);
-		otherSubjectRoots.remove(layout.subjectDirectory(graph.subjectName()));
+		Set<Path> otherSubjectRoots = liveSubjectRoots(connection, layout, graph.subjectId());
 		try (var statement = connection.createStatement();
 				var rows = statement.executeQuery(
 						"""
@@ -94,7 +93,7 @@ final class SubjectDeletionAssets {
 		List<PendingCleanup> pending = new ArrayList<>();
 		try (ManagedAssetRecoveryReferences references = new ManagedAssetRecoveryReferences(config, lock)) {
 			Connection connection = references.connection();
-			Set<Path> liveRoots = liveSubjectRoots(connection, layout);
+			Set<Path> liveRoots = liveSubjectRoots(connection, layout, null);
 			List<String> operations = new ArrayList<>();
 			try (var statement = connection.createStatement();
 					var rows = statement.executeQuery(
@@ -162,12 +161,18 @@ final class SubjectDeletionAssets {
 		}
 	}
 
-	private static Set<Path> liveSubjectRoots(Connection connection, ManagedDataLayout layout) throws SQLException {
+	private static Set<Path> liveSubjectRoots(Connection connection, ManagedDataLayout layout, Long excludedSubjectId)
+			throws SQLException {
 		Set<Path> roots = new HashSet<>();
 		try (var statement = connection.createStatement();
-				var rows = statement.executeQuery("SELECT subject_name FROM subjects")) {
+				var rows = statement.executeQuery("SELECT id, subject_name FROM subjects")) {
 			while (rows.next()) {
-				roots.add(layout.subjectDirectory(rows.getString(1)));
+
+				// Exclude by identity before paths coalesce: other Subjects may share a
+				// directory through historical whitespace or Windows case differences.
+				if (excludedSubjectId == null || rows.getLong(1) != excludedSubjectId) {
+					roots.add(layout.subjectDirectory(rows.getString(2)));
+				}
 			}
 		}
 		return roots;
