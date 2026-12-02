@@ -2088,7 +2088,10 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			throws Exception {
 		Path original = createSubjectSnapshotArchive("Engineering");
 		byte[] originalBytes = Files.readAllBytes(original);
-		Path incoming = Files.copy(original, inbox.resolve("engineering.examwork"));
+
+		// Match a local file chooser path even when Windows gives JUnit an 8.3 temp
+		// alias.
+		Path incoming = Files.copy(original, inbox.resolve("engineering.examwork")).toRealPath();
 		startSnapshotImport(this, incoming);
 		DialogPane preview = assertSnapshotPreview(robot, "Engineering");
 

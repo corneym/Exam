@@ -1797,10 +1797,19 @@ class ExamBuilderDialogTest {
 	}
 
 	private void awaitGeneratedPreview(FxRobot robot, String filename) throws TimeoutException {
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> robot.lookup("#exam-builder-preview-status").tryQuery()
-						.filter(node -> node instanceof Label label && label.getText().equals("Showing " + filename))
-						.isPresent());
+		try {
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> robot.lookup("#exam-builder-preview-status").tryQuery().filter(
+							node -> node instanceof Label label && label.getText().equals("Showing " + filename))
+							.isPresent());
+		} catch (TimeoutException failure) {
+			AtomicReference<String> state = new AtomicReference<>();
+			robot.interact(
+					() -> state.set("Generation: " + robot.lookup("#exam-builder-status").queryAs(Label.class).getText()
+							+ "; preview: " + robot.lookup("#exam-builder-preview-status").tryQuery()
+									.map(node -> ((Label) node).getText()).orElse("not displayed")));
+			throw new AssertionError("Expected preview of " + filename + ". " + state.get(), failure);
+		}
 	}
 
 	private void createGeneratedPreviewDocuments(PrintableAssessmentPlan plan, Path outputDirectory)

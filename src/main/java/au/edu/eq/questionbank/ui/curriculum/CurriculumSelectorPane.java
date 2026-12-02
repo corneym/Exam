@@ -675,6 +675,12 @@ public class CurriculumSelectorPane extends VBox {
 
 	private void configureCodeEntry() {
 		codeField.setTextFormatter(new TextFormatter<>(change -> {
+
+			// Caret and focus-driven selection changes do not need database validation.
+			// A concurrent writer must not prevent selection of already accepted text.
+			if (!change.isContentChange()) {
+				return change;
+			}
 			String candidate = change.getControlNewText();
 			if (!isCodeSyntaxValid(candidate)) {
 				return null;
