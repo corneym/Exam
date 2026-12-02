@@ -867,14 +867,9 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
 		robot.interact(() -> subjects.getSelectionModel().selectFirst());
 
-		// A newly selected Subject has curriculum fixture data but no Exam records.
-		// Wait
-		// for the asynchronous Dashboard generation before inspecting its onboarding
-		// UI.
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery().isPresent());
+		// The control exists before asynchronous Dashboard authority is published.
+		Button addExam = awaitDashboardAddExamReady(robot);
 		Label noExams = lookup(robot, "#corpus-dashboard-no-exams", Label.class);
-		Button addExam = lookup(robot, "#corpus-dashboard-add-exam", Button.class);
 		assertEquals("No Exams have been added.", noExams.getText());
 		assertFalse(addExam.isDisable());
 		robot.interact(addExam::fire);
@@ -900,8 +895,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// again without creating an Exam.
 		assertFalse(returnToDashboard.isDisable());
 		robot.interact(returnToDashboard::fire);
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-no-exams").tryQuery().isPresent());
+		awaitDashboardAddExamReady(robot);
 		assertEquals("No Exams have been added.", lookup(robot, "#corpus-dashboard-no-exams", Label.class).getText());
 	}
 
@@ -1553,9 +1547,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		robot.interact(() -> subjects.getSelectionModel().selectFirst());
 		Subject subject = subjects.getValue();
 		assertNotNull(subject);
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery().isPresent());
-		Button addExam = lookup(robot, "#corpus-dashboard-add-exam", Button.class);
+		Button addExam = awaitDashboardAddExamReady(robot);
 		robot.interact(addExam::fire);
 		WaitForAsyncUtils.waitForFxEvents();
 		fireControl(robot, "#exam-assets-add-new-exam");
@@ -1961,9 +1953,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
 		robot.interact(() -> subjects.getSelectionModel().selectFirst());
 		Subject subject = subjects.getValue();
-		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery().isPresent());
-		fireControl(robot, "#corpus-dashboard-add-exam");
+		fireControl(robot, awaitDashboardAddExamReady(robot));
 
 		// Explicitly start ordinary creation when Dashboard entry offers the mode
 		// chooser.
@@ -2171,6 +2161,14 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// actually supplied to the visible State column.
 		return exams.getColumns().stream().filter(column -> "State".equals(column.getText()))
 				.anyMatch(column -> state.name().equals(column.getCellData(selectedIndex)));
+	}
+
+	private Button awaitDashboardAddExamReady(FxRobot robot) throws Exception {
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+				() -> robot.lookup("#corpus-dashboard-add-exam").tryQuery()
+						.filter(node -> node instanceof Button button && button.isVisible() && !button.isDisabled())
+						.isPresent()));
+		return lookup(robot, "#corpus-dashboard-add-exam", Button.class);
 	}
 
 	private void selectSubject(FxRobot robot, String subjectName) {

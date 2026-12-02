@@ -104,7 +104,7 @@ jobs:
   quality:
     name: Existing partitioned CI (all tests)
     needs: validate
-    # Execute the exact same 10 UI partitions and non-UI tests used for PRs.
+    # Execute the exact same UI and non-UI partitions used for PRs.
     uses: ./.github/workflows/ci.yml
     with:
       source_ref: ${{ needs.validate.outputs.source_sha }}
@@ -147,6 +147,10 @@ jobs:
             suite: FastUIDashboardTests.java
           - name: fast-remaining
             suite: FastUITests.java
+          - name: fast-authoring
+            suite: FastUIAuthoringTests.java
+          - name: fast-preview
+            suite: FastUIPreviewTests.java
           - name: capture-answers
             suite: WorkflowCaptureTests.java
           - name: capture-questions
@@ -161,6 +165,12 @@ jobs:
             suite: WorkflowApplicationLayoutTests.java
           - name: application-curriculum
             suite: WorkflowApplicationCurriculumTests.java
+          - name: application-assignment
+            suite: WorkflowAssignmentTests.java
+          - name: application-export
+            suite: WorkflowExportTests.java
+          - name: application-lifecycle
+            suite: WorkflowLifecycleTests.java
     steps:
       - name: Check out release source
         uses: actions/checkout@v7

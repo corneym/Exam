@@ -1,6 +1,7 @@
 package au.edu.eq.questionbank;
 
 import org.junit.platform.suite.api.ExcludeTags;
+import org.junit.platform.suite.api.ExcludeClassNamePatterns;
 import org.junit.platform.suite.api.IncludeClassNamePatterns;
 import org.junit.platform.suite.api.SelectPackages;
 import org.junit.platform.suite.api.Suite;
@@ -12,5 +13,6 @@ import org.junit.platform.suite.api.Suite;
 @SelectPackages("au.edu.eq.questionbank")
 @IncludeClassNamePatterns("au\\.edu\\.eq\\.questionbank\\.service\\.(?!workpackage\\.).*Test")
 @ExcludeTags("ui")
+@ExcludeClassNamePatterns("au\\.edu\\.eq\\.questionbank\\.service\\.(?:backup|restore|migration)\\..*Test")
 public class NonUIServiceTests {
 }

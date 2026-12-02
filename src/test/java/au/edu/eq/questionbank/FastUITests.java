@@ -8,13 +8,16 @@ import org.junit.platform.suite.api.SelectPackages;
 import org.junit.platform.suite.api.Suite;
 
 /**
- * Runs remaining non-workflow UI tests that are not assigned to the dedicated
- * Search and Dashboard UI suites.
+ * Runs remaining non-workflow UI tests outside the dedicated UI partitions.
  */
 @Suite
 @SelectPackages("au.edu.eq.questionbank")
 @IncludeClassNamePatterns(".*Test")
-@ExcludeClassNamePatterns(".*(QuestionSearchPaneTest|QuestionSearchDialogTest|CorpusDashboardPaneTest|CurriculumSelectorPaneTest)")
+@ExcludeClassNamePatterns({
+		".*(QuestionSearchPaneTest|QuestionSearchDialogTest|CorpusDashboardPaneTest|CurriculumSelectorPaneTest)",
+		".*(ExamBuilderDialogTest|CurriculumAuthoringApplicationRegressionTest|PersistedCurriculumAuthoringPaneTest)",
+		".*(CurriculumMappingReviewDialogTest|CurriculumAuthoringPaneTest)",
+		".*(ExamAssetsPanePreviewTest|PdfWorkspacePaneAsyncTest|SharedContextCapturePaneTest)" })
 @ExcludeTags("workflow-ui")
 @IncludeTags("ui")
 public class FastUITests {

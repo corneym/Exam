@@ -6,11 +6,11 @@ import org.junit.platform.suite.api.SelectPackages;
 import org.junit.platform.suite.api.Suite;
 
 /**
- * Runs curriculum, Exam and application lifecycle workflows.
+ * Runs curriculum, Exam and Subject deletion workflows.
  */
 @Suite
 @SelectPackages("au.edu.eq.questionbank.ui")
 @IncludeTags("workflow-ui")
-@IncludeClassNamePatterns(".*(CurriculumExamWorkflowTest|ApplicationLifecycleWorkflowTest|SubjectDeletionWorkflowTest)")
+@IncludeClassNamePatterns(".*(CurriculumExamWorkflowTest|SubjectDeletionWorkflowTest)")
 public class WorkflowApplicationCurriculumTests {
 }
