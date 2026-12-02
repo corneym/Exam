@@ -5154,12 +5154,18 @@ public class QuestionBankApplication extends Application {
 
 				Applicable questions: %d
 				Exportable questions: %d
+				Withheld for mock examinations: %d
 				Awaiting question capture: %d
 				Questions without answers: %d
 				Shared context review flags: %d
+
+				Mock reservation protection uses this installation's records.
+				Finalise mock examinations before generating revision resources.
+				Previously distributed resources cannot be recalled automatically.
 				""".formatted(locationLabel, destination, statistics.getUniqueApplicableQuestions(),
-				statistics.getRenderableQuestions(), statistics.getMissingQuestionRegionQuestions(),
-				statistics.getQuestionsWithoutAnswers(), statistics.getSharedContextReviewQuestions());
+				statistics.getRenderableQuestions(), statistics.getMockReservationWithheldQuestions(),
+				statistics.getMissingQuestionRegionQuestions(), statistics.getQuestionsWithoutAnswers(),
+				statistics.getSharedContextReviewQuestions());
 	}
 
 	private Path revisionOutputDestination(Path parent, Subject subject, String nameSuffix, String extension) {

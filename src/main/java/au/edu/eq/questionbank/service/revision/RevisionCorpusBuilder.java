@@ -2,13 +2,14 @@ package au.edu.eq.questionbank.service.revision;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.Objects;
 import java.util.function.Function;
 
 import au.edu.eq.questionbank.model.CurriculumLevel;
@@ -18,10 +19,10 @@ import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.repository.assessment.QuestionOutputApplicabilityRepository;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionOutputApplicabilityRepository;
-import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 import au.edu.eq.questionbank.repository.curriculum.CurriculumRepository;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalResult;
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
+import au.edu.eq.questionbank.service.workpackage.ContributorCorpusScope;
 
 /**
  * Builds a transient revision corpus from the current curriculum and the
@@ -89,18 +90,20 @@ public final class RevisionCorpusBuilder {
 
 	/**
 	 * Builds an ordered revision corpus beneath the subject's current syllabus.
+	 * Current annual mock examination reservations are applied before placement
+	 * numbering and statistics are calculated.
 	 *
 	 * @param subject subject to assemble for revision
-	 * @return curriculum hierarchy with question placements and completeness
-	 *         statistics
-	 * @throws IllegalStateException if current output authority is unavailable or
-	 *                               prohibited
+	 * @return curriculum hierarchy with eligible Question placements and statistics
+	 * @throws IllegalStateException if output authority or reservation eligibility
+	 *                               cannot be established
 	 */
 	public RevisionCorpus build(Subject subject) {
 		if (subject == null) {
 			throw new NullPointerException("subject");
 		}
 		ContributorCorpusScope scope = requireOutputScope(subject);
+		Set<Long> mockReservationSnapshot = loadMockReservationQuestionIds(subject);
 		SyllabusVersion currentVersion = findCurrentVersion(subject);
 		Map<Long, MutableCorpusNode> nodesById = new LinkedHashMap<Long, MutableCorpusNode>();
 		Set<Long> visitedNodeIds = new HashSet<Long>();
@@ -117,18 +120,18 @@ public final class RevisionCorpusBuilder {
 			mutableRoots.add(buildHierarchy(root, currentVersion, nodesById, visitedNodeIds));
 		}
 
-		// Build the complete tree before resolving applicability to its final
-		// classification nodes.
-		placeQuestions(subject, currentVersion, nodesById, scope);
+		// Apply all output eligibility rules before freezing the curriculum tree.
+		Map<Long, Set<Long>> mockReservationWithheldByUnit = placeQuestions(subject, currentVersion, nodesById, scope,
+				mockReservationSnapshot);
 		List<RevisionCorpusNode> rootNodes = new ArrayList<RevisionCorpusNode>();
 
-		// Share one sequence across Units so placement numbering follows the full
-		// traversal order.
+		// Share one sequence across Units so numbering follows traversal order.
 		RevisionNumberSequence revisionNumbers = new RevisionNumberSequence();
 		for (MutableCorpusNode mutableRoot : mutableRoots) {
 			rootNodes.add(freeze(mutableRoot, revisionNumbers));
 		}
-		RevisionCorpusStatistics statistics = buildStatistics(mutableRoots);
+		RevisionCorpusStatistics statistics = buildStatistics(mutableRoots, mockReservationSnapshot,
+				mockReservationWithheldByUnit);
 		return new RevisionCorpus(subject, currentVersion, rootNodes, statistics);
 	}
 
@@ -149,6 +152,27 @@ public final class RevisionCorpusBuilder {
 			throw new IllegalStateException("Revision output is unavailable in the current context.");
 		}
 		return scope;
+	}
+
+	/**
+	 * Revalidates annual mock examination eligibility before publishing generated
+	 * revision output.
+	 *
+	 * @param subject    requested Subject
+	 * @param statistics statistics produced from the generated corpus
+	 * @throws IllegalStateException if authority is unavailable, reservation
+	 *                               retrieval fails or eligibility has changed
+	 * @throws NullPointerException  if either argument is null
+	 */
+	public void requireUnchangedMockReservations(Subject subject, RevisionCorpusStatistics statistics) {
+		Objects.requireNonNull(subject, "subject");
+		Objects.requireNonNull(statistics, "statistics");
+		requireOutputScope(subject);
+		Set<Long> currentReservations = loadMockReservationQuestionIds(subject);
+		if (!statistics.mockReservationSnapshot().equals(currentReservations)) {
+			throw new IllegalStateException(
+					"Mock examination reservations changed during revision " + "generation. Retry the export.");
+		}
 	}
 
 	private void accumulateStatistics(MutableCorpusNode node, StatisticsAccumulator accumulator) {
@@ -205,7 +229,8 @@ public final class RevisionCorpusBuilder {
 		return mutableNode;
 	}
 
-	private RevisionCorpusStatistics buildStatistics(List<MutableCorpusNode> rootNodes) {
+	private RevisionCorpusStatistics buildStatistics(List<MutableCorpusNode> rootNodes,
+			Set<Long> mockReservationSnapshot, Map<Long, Set<Long>> mockReservationWithheldByUnit) {
 		StatisticsAccumulator accumulator = new StatisticsAccumulator();
 		for (MutableCorpusNode rootNode : rootNodes) {
 			accumulateStatistics(rootNode, accumulator);
@@ -213,7 +238,8 @@ public final class RevisionCorpusBuilder {
 		return new RevisionCorpusStatistics(accumulator.applicablePlacements, accumulator.uniqueQuestionIds.size(),
 				accumulator.renderableQuestionIds.size(), accumulator.missingRegionQuestionIds.size(),
 				accumulator.questionIdsWithAnswers.size(), accumulator.questionIdsWithoutAnswers.size(),
-				accumulator.sharedContextReviewQuestionIds.size());
+				accumulator.sharedContextReviewQuestionIds.size(), mockReservationSnapshot,
+				mockReservationWithheldByUnit);
 	}
 
 	private SyllabusVersion findCurrentVersion(Subject subject) {
@@ -266,6 +292,16 @@ public final class RevisionCorpusBuilder {
 		return new RevisionCorpusNode(mutableNode.curriculumNode, children, placements);
 	}
 
+	private Set<Long> loadMockReservationQuestionIds(Subject subject) {
+		if (outputApplicabilityRepository instanceof SqliteQuestionOutputApplicabilityRepository sqlite) {
+			return sqlite.findMockReservedQuestionIds(subject);
+		}
+
+		// Non-SQLite repositories support isolated, in-memory corpus tests.
+		// Production SQLite output must always resolve persisted reservations.
+		return Set.of();
+	}
+
 	private List<CurriculumNode> orderedNodes(List<CurriculumNode> nodes) {
 		List<CurriculumNode> ordered = new ArrayList<CurriculumNode>(nodes);
 
@@ -276,8 +312,9 @@ public final class RevisionCorpusBuilder {
 		return ordered;
 	}
 
-	private void placeQuestions(Subject subject, SyllabusVersion currentVersion, Map<Long, MutableCorpusNode> nodesById,
-			ContributorCorpusScope scope) {
+	private Map<Long, Set<Long>> placeQuestions(Subject subject, SyllabusVersion currentVersion,
+			Map<Long, MutableCorpusNode> nodesById, ContributorCorpusScope scope, Set<Long> mockReservationSnapshot) {
+		Map<Long, Set<Long>> mockReservationWithheldByUnit = new HashMap<>();
 		List<QuestionRetrievalResult> results = questionRetrievalService.findQuestionsApplicableTo(subject);
 		if (results == null) {
 			throw new IllegalStateException("Question retrieval service returned null");
@@ -295,8 +332,8 @@ public final class RevisionCorpusBuilder {
 			}
 			if (!scope.includesAnswer(question)) {
 
-				// Keep the authoritative Question, but never mutate the repository's object
-				// when suppressing an assignment-only Answer from revision output.
+				// Preserve the authoritative Question without exposing an
+				// assignment-only Answer through revision output.
 				question = new Question(question.getId(), question.getBooklet(), question.getQuestionCode(),
 						question.getQuestionText(), question.getMarks(), question.getRegions(),
 						question.getClassification(), question.isSharedContextCaptureRequired(),
@@ -309,21 +346,31 @@ public final class RevisionCorpusBuilder {
 			}
 			for (CurriculumNode currentNode : result.getCurrentApplicability()) {
 
-				// Validate every derived placement before applying the Question-specific
-				// exclusion. An exclusion must not conceal malformed retrieval data.
+				// Validate derived placements even when an output rule
+				// subsequently excludes the Question.
 				MutableCorpusNode target = requirePlacementTarget(currentNode, currentVersion, nodesById);
 				if (excludedCurrentNodeIds.contains(currentNode.getId())) {
+					continue;
+				}
+				if (mockReservationSnapshot.contains(question.getId())) {
 
-					// The curriculum mapping remains intact. This exception suppresses
-					// only this Question/current-node placement from revision output.
+					// Count only placements that would otherwise have been
+					// included. Record identifiers by Unit so selected-Unit
+					// statistics can deduplicate withheld Questions.
+					CurriculumNode unit = currentNode;
+					while (unit.getParent() != null) {
+						unit = unit.getParent();
+					}
+					mockReservationWithheldByUnit.computeIfAbsent(unit.getId(), _ -> new HashSet<>())
+							.add(question.getId());
 					continue;
 				}
 
-				// Deduplicate within a bucket while allowing the same Question to remain
-				// independently applicable at other non-excluded current nodes.
+				// Preserve normal per-bucket deduplication.
 				target.questionsById.putIfAbsent(question.getId(), question);
 			}
 		}
+		return mockReservationWithheldByUnit;
 	}
 
 	private List<CurriculumNode> requireNodes(List<CurriculumNode> nodes, String message) {

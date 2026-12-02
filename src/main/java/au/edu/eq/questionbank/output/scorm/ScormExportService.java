@@ -81,14 +81,17 @@ public final class ScormExportService {
 
 	/**
 	 * Generates the static revision content in a private workspace, adds and
-	 * validates the SCORM files, then publishes the completed ZIP.
+	 * validates the SCORM files, then publishes the completed ZIP after
+	 * revalidating output authority and annual mock examination reservations.
 	 *
 	 * @param request  export Subject and destination
 	 * @param progress listener for revision and packaging progress
-	 * @return the completed export result
-	 * @throws IOException          if content generation, validation, packaging,
-	 *                              publication or workspace cleanup fails
-	 * @throws NullPointerException if the request or listener is null
+	 * @return completed export result
+	 * @throws IOException           if content generation, validation, packaging,
+	 *                               publication or workspace cleanup fails
+	 * @throws IllegalStateException if authority or reservation eligibility cannot
+	 *                               be established or has changed
+	 * @throws NullPointerException  if either argument is null
 	 */
 	public ScormExportResult export(ScormExportRequest request, RevisionExportProgressListener progress)
 			throws IOException {
@@ -112,8 +115,7 @@ public final class ScormExportService {
 			Path revisionRoot = workspace.resolve("revision");
 			progress.update("Generating revision content...", 0, 0);
 
-			// SCORM must use exactly the same grouping semantics as the static HTML
-			// revision site it packages.
+			// Preserve the same grouping and Unit-selection semantics as HTML.
 			RevisionExportRequest revisionRequest;
 			if (request.hasGroupingMode() && request.hasUnitSelection()) {
 				revisionRequest = new RevisionExportRequest(request.getSubject(), revisionRoot,
@@ -129,8 +131,7 @@ public final class ScormExportService {
 			}
 			RevisionExportResult revisionResult = revisionExportService.export(revisionRequest, progress);
 
-			// Inventory learning content before adding schemas and the manifest, which are
-			// package infrastructure.
+			// Inventory learning content before adding package infrastructure.
 			List<Path> contentFiles = collectContentFiles(revisionRoot);
 			progress.update("Adding SCORM support files...", 0, 0);
 			schemaSupport.copyTo(revisionRoot);
@@ -141,16 +142,18 @@ public final class ScormExportService {
 			String title = exportIdentity.titleFor(request.getSubject().getName());
 			manifestWriter.write(revisionRoot, manifestIdentifier, title, Path.of("index.html"), contentFiles);
 			progress.update("Validating SCORM package...", 0, 0);
-
-			// Validate the assembled directory before the ZIP writer stages and publishes
-			// the archive.
 			packageValidator.validate(revisionRoot);
 			progress.update("Creating SCORM ZIP...", 0, 0);
 			zipWriter.write(revisionRoot, destination, () -> {
 				if (!authority.equals(revisionExportService.requireOutputScope(request.getSubject()))) {
 					throw new IllegalStateException(
-							"Corpus authority changed during SCORM generation. Retry the export.");
+							"Corpus authority changed during SCORM generation. " + "Retry the export.");
 				}
+
+				// Reuse the reservation snapshot from HTML generation rather
+				// than constructing a separate SCORM eligibility policy.
+				revisionExportService.requireUnchangedMockReservations(request.getSubject(),
+						revisionResult.getStatistics());
 			});
 			progress.update("SCORM export complete.", 1, 1);
 			return new ScormExportResult(destination, revisionResult.getStatistics());
@@ -162,9 +165,6 @@ public final class ScormExportService {
 				deleteRecursively(workspace);
 			} catch (IOException cleanupException) {
 				if (failure != null) {
-
-					// Preserve the export error while retaining evidence that workspace cleanup
-					// also failed.
 					failure.addSuppressed(cleanupException);
 				} else {
 					throw cleanupException;
