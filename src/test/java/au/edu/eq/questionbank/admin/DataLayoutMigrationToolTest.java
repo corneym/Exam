@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.ApplicationDataLock;
 import au.edu.eq.questionbank.model.ExamBookletQuestionFormat;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
@@ -25,6 +26,19 @@ class DataLayoutMigrationToolTest {
 
 	@TempDir
 	Path tempDirectory;
+
+	@Test
+	void applyRefusesAnOwnedDataDirectoryBeforeOpeningTheDatabase() throws Exception {
+		ByteArrayOutputStream errors = new ByteArrayOutputStream();
+		try (var owner = ApplicationDataLock.tryAcquire(tempDirectory)) {
+			int result = DataLayoutMigrationTool.run(
+					new String[] { "--data-root", tempDirectory.toString(), "--apply" },
+					new PrintStream(new ByteArrayOutputStream()), new PrintStream(errors));
+			assertEquals(1, result);
+			assertTrue(errors.toString(StandardCharsets.UTF_8).contains("data directory is in use"));
+			assertFalse(Files.exists(tempDirectory.resolve("questionbank.db")));
+		}
+	}
 
 	@Test
 	void applyOnCurrentEmptyDataRootReportsNoMigrationRequired() throws Exception {

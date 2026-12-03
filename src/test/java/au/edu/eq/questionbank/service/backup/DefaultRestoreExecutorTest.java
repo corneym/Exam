@@ -3,6 +3,8 @@ package au.edu.eq.questionbank.service.backup;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,6 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import javax.imageio.ImageIO;
@@ -30,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.ApplicationDataLock;
 import au.edu.eq.questionbank.model.ExamBooklet;
 import au.edu.eq.questionbank.model.ImageQuestionContentPart;
 import au.edu.eq.questionbank.model.ImageSharedContextContentPart;
@@ -67,6 +71,27 @@ class DefaultRestoreExecutorTest {
 
 	@TempDir
 	Path tempDir;
+
+	@Test
+	void fullBackupAndRestorePreserveTheHeldDirectoryLock() throws Exception {
+		ApplicationConfig config = createDataSet("locked", "Physics", "question", "curriculum");
+		try (var owner = ApplicationDataLock.tryAcquire(config.dataRoot())) {
+			assertNotNull(owner);
+			BackupResult backup = new DefaultBackupService(config, "Test")
+					.createBackup(BackupRequest.full(tempDir.resolve("backups")));
+			try (var zip = new ZipFile(backup.backupPath().toFile())) {
+				assertFalse(zip.stream().anyMatch(entry -> entry.getName().contains(".questionbank.lock")));
+			}
+			try (var preparation = new DefaultRestoreService(config).prepareRestore(backup.backupPath())) {
+				new DefaultRestoreExecutor(config, "Test").applyRestore(preparation, new CountingCloseable());
+			}
+			assertTrue(Files.isRegularFile(config.dataRoot().resolve(".questionbank.lock")));
+			assertNull(ApplicationDataLock.tryAcquire(config.dataRoot()));
+		}
+		try (var next = ApplicationDataLock.tryAcquire(config.dataRoot())) {
+			assertNotNull(next);
+		}
+	}
 
 	@Test
 	void automaticDatabaseBackupRestoresImageOnlyAndMixedSharedContext() throws Exception {
