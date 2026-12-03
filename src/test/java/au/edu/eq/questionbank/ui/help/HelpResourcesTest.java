@@ -126,7 +126,7 @@ class HelpResourcesTest {
 	}
 
 	@Test
-	void sprint12HelpUsesDashboardOwnedWorkflow() throws IOException {
+	void helpUsesDashboardHomeAndOptionalLegacyImport() throws IOException {
 		String gettingStartedHtml = readResource("getting-started.html");
 		String dashboardHtml = readResource("corpus-dashboard.html");
 		String searchHtml = readResource("question-search.html");
@@ -137,7 +137,10 @@ class HelpResourcesTest {
 		assertTrue(dashboardHtml.contains("Mark Complete"));
 		assertTrue(dashboardHtml.contains("Mark Active"));
 		assertTrue(dashboardHtml.contains("Manage Exam / Assets"));
-		assertTrue(dashboardHtml.contains("Import Legacy"));
+		assertTrue(dashboardHtml.contains("File → Options"));
+		assertTrue(dashboardHtml.contains("Enable legacy Excel import"));
+		assertTrue(dashboardHtml.contains("off by default"));
+		assertFalse(dashboardHtml.contains("Use <strong>Import Legacy</strong> on the Dashboard"));
 
 		// The retired Questions-menu Dashboard entry must not reappear in maintained
 		// user documentation.
