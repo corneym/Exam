@@ -130,115 +130,120 @@ class RevisionPdfExportServiceIntegrationTest {
 	}
 
 	@Test
+	void renumbersNonConsecutivePartsWhenOriginalLabelsCannotBeReplaced() throws Exception {
+		Fixture fixture = createFixture(false, "10b", "10d");
+		Path destination = tempDir.resolve("renumbered-revision.pdf");
+		fixture.service().export(request(fixture, destination));
+		try (PDDocument document = Loader.loadPDF(destination.toFile())) {
+			String text = new PDFTextStripper().getText(document);
+			int answerStart = text.indexOf("Answers");
+			assertTrue(answerStart > 0);
+			String questionText = text.substring(0, answerStart);
+			String answerText = text.substring(answerStart);
+
+			// The first part is a PDF capture without a recognisable
+			// label; the second is an image-only capture.
+			int questionNumber = questionText.indexOf("Question 1 (5 marks)");
+			int firstPart = questionText.indexOf("a) (original part b)");
+			int secondPart = questionText.indexOf("b) (original part d)");
+			assertTrue(questionNumber >= 0);
+			assertTrue(firstPart > questionNumber);
+			assertTrue(secondPart > firstPart);
+			assertTrue(questionText.contains("Questions 10b, 10d"));
+
+			// Answers must use the same generated identifiers.
+			List<String> answerLines = answerText.lines().map(String::strip).toList();
+			int firstAnswerLabel = answerLines.indexOf("a) (original part b)");
+			int firstAnswer = answerLines.indexOf("Answer A");
+			int secondAnswerLabel = answerLines.indexOf("b)");
+			int secondAnswer = answerLines.indexOf("Answer B");
+			assertTrue(firstAnswerLabel >= 0);
+			assertTrue(firstAnswer > firstAnswerLabel);
+			assertTrue(secondAnswerLabel > firstAnswer);
+			assertTrue(secondAnswer > secondAnswerLabel);
+			assertFalse(answerText.contains("Source:"));
+
+			// The generated document must still contain raster content
+			// only, never complete imported source-page forms.
+			for (PDPage page : document.getPages()) {
+				for (COSName name : page.getResources().getXObjectNames()) {
+					assertTrue(page.getResources().getXObject(name) instanceof PDImageXObject);
+				}
+			}
+		}
+	}
+
+	@Test
 	void writesBoldHierarchyOnceAndKeepsMultipleChoiceFragmentsTogether() throws Exception {
-
 		Fixture fixture = createFixture(true);
-
 		for (RevisionGroupingMode mode : RevisionGroupingMode.values()) {
-
 			Path destination = tempDir.resolve("formatted-revision-" + mode.name() + ".pdf");
-
 			fixture.service().export(
 					new RevisionPdfExportRequest(fixture.subject(), destination, mode, Set.of(fixture.unitNodeId())));
-
 			try (PDDocument document = Loader.loadPDF(destination.toFile())) {
-
 				String text = new PDFTextStripper().getText(document);
-
 				int answerStart = text.indexOf("Answers");
-
 				assertTrue(answerStart > 0);
-
 				String questionText = text.substring(0, answerStart);
 				String answerText = text.substring(answerStart);
-
 				for (String section : List.of(questionText, answerText)) {
-
 					assertEquals(1, section.lines().map(String::strip).filter("Unit 3"::equals).count());
-
 					assertEquals(1, section.lines().map(String::strip).filter("Topic 3.1 Equilibrium"::equals).count());
-
 					assertEquals(1, section.lines().map(String::strip)
 							.filter("Subtopic 3.1.1 Selected subtopic"::equals).count());
-
 					assertEquals(1, section.lines().map(String::strip)
 							.filter("Subtopic 3.1.2 Unselected subtopic"::equals).count());
-
 					int secondSubtopic = section.indexOf("Subtopic 3.1.2 Unselected subtopic");
-
 					String firstSubtopicText = section.substring(0, secondSubtopic);
-
 					String secondSubtopicText = section.substring(secondSubtopic);
-
 					assertFalse(firstSubtopicText.contains("Question 1 (1 mark)"));
 					assertTrue(firstSubtopicText.contains("Question 2 (5 marks)"));
 
 					// Restart numbering in the next Subtopic in both sections.
 					assertTrue(secondSubtopicText.contains("Question 1 (1 mark)"));
 				}
-
 				assertTrue(questionText.lines().map(String::strip).anyMatch("Question 1"::equals));
-
 				assertFalse(answerText.contains("Source:"));
 
 				// MCQ answers must appear as numbered table responses.
 				assertTrue(answerText.contains("Multiple choice"));
 				assertTrue(answerText.contains("Response"));
-
 				assertTrue(Pattern.compile("\\b1\\s+C\\b").matcher(answerText).find());
-
 				int multipleChoicePages = 0;
 				long multipleChoiceFragments = 0;
 				boolean foundContextAndFirstMember = false;
 				boolean foundBorderedAnswer = false;
-
 				for (int index = 0; index < document.getNumberOfPages(); index++) {
-
 					PDPage page = document.getPage(index);
-
 					int fragmentsOnPage = 0;
 					boolean containsContext = false;
 					boolean containsFirstMember = false;
 					boolean containsAnswer = false;
-
 					for (COSName name : page.getResources().getXObjectNames()) {
-
 						PDXObject object = page.getResources().getXObject(name);
-
 						assertTrue(object instanceof PDImageXObject);
-
 						int colour = centreColour(((PDImageXObject) object).getImage());
-
 						if (colour == Color.MAGENTA.getRGB()) {
 							fragmentsOnPage++;
 						}
-
 						containsContext |= colour == Color.YELLOW.getRGB();
 						containsFirstMember |= colour == Color.RED.getRGB();
 						containsAnswer |= colour == Color.ORANGE.getRGB();
 					}
-
 					PDFTextStripper stripper = new PDFTextStripper();
-
 					stripper.setStartPage(index + 1);
 					stripper.setEndPage(index + 1);
-
 					String pageText = stripper.getText(document);
-
 					if (fragmentsOnPage > 0) {
 						multipleChoicePages++;
 						multipleChoiceFragments += fragmentsOnPage;
-
 						assertTrue(pageText.lines().map(String::strip).anyMatch("Question 1"::equals));
 					}
-
 					if (containsContext) {
 						assertTrue(containsFirstMember);
 						assertTrue(pageText.contains("Question 2 (5 marks)"));
-
 						foundContextAndFirstMember = true;
 					}
-
 					if (containsAnswer) {
 						List<Object> tokens = new PDFStreamParser(page).parse();
 
@@ -246,20 +251,15 @@ class RevisionPdfExportServiceIntegrationTest {
 						// stroked rectangular outline in the page content.
 						assertTrue(tokens.stream().anyMatch(
 								token -> token instanceof Operator operator && operator.getName().equals("re")));
-
 						assertTrue(tokens.stream().anyMatch(
 								token -> token instanceof Operator operator && operator.getName().equals("S")));
-
 						foundBorderedAnswer = true;
 					}
 				}
-
 				assertEquals(1, multipleChoicePages);
 				assertEquals(2, multipleChoiceFragments);
-
 				assertTrue(foundContextAndFirstMember);
 				assertTrue(foundBorderedAnswer);
-
 				assertTypography(document);
 			}
 		}
@@ -376,38 +376,26 @@ class RevisionPdfExportServiceIntegrationTest {
 	}
 
 	private void assertTypography(PDDocument document) throws IOException {
-
 		AtomicInteger boldHeadings = new AtomicInteger();
 		AtomicInteger sourceLabels = new AtomicInteger();
-
 		PDFTextStripper stripper = new PDFTextStripper() {
 
 			@Override
 			protected void writeString(String text, List<TextPosition> positions) throws IOException {
-
 				String value = text.strip();
-
 				if (value.startsWith("Chemistry") || value.startsWith("Unit") || value.startsWith("Topic")
 						|| value.startsWith("Subtopic") || value.startsWith("Descriptor")) {
-
 					assertTrue(positions.getFirst().getFont().getName().toLowerCase(Locale.ROOT).contains("bold"));
-
 					boldHeadings.incrementAndGet();
 				}
-
 				if (value.startsWith("Source:")) {
-
 					assertEquals(7, positions.getFirst().getFontSizeInPt());
-
 					sourceLabels.incrementAndGet();
 				}
-
 				super.writeString(text, positions);
 			}
 		};
-
 		stripper.getText(document);
-
 		assertTrue(boldHeadings.get() >= 8);
 		assertEquals(3, sourceLabels.get());
 	}
@@ -421,6 +409,11 @@ class RevisionPdfExportServiceIntegrationTest {
 	}
 
 	private Fixture createFixture(boolean multipleChoice) throws Exception {
+		return createFixture(multipleChoice, "10a", "10b");
+	}
+
+	private Fixture createFixture(boolean multipleChoice, String firstPartCode, String secondPartCode)
+			throws Exception {
 		createSourcePdf(tempDir.resolve("questions.pdf"), Color.RED, true);
 		createSourcePdf(tempDir.resolve("answers.pdf"), Color.ORANGE, false);
 		Subject subject = new Subject(1, "Chemistry");
@@ -437,11 +430,11 @@ class RevisionPdfExportServiceIntegrationTest {
 		SourceQuestion sourceQuestion = new SourceQuestion(1, booklet, "10", SharedContextStatus.PRESENT);
 		SharedQuestionContext context = SharedQuestionContext.fromContentParts(1, booklet, "Shared stimulus",
 				List.of(new ImageSharedContextContentPart(png(Color.YELLOW))));
-		Question partA = new Question(1, booklet, "10a", "", 2,
+		Question partA = new Question(1, booklet, firstPartCode, "", 2,
 				List.of(new QuestionRegion(booklet, 1, 0.0, 0.0, 0.5, 1.0)), selectedDescriptor, false, sourceQuestion,
 				context, QuestionResponseType.WRITTEN_RESPONSE);
-		Question partB = new Question(2, booklet, "10b", "", 3, List.of(), selectedDescriptor, false, sourceQuestion,
-				context, QuestionResponseType.WRITTEN_RESPONSE,
+		Question partB = new Question(2, booklet, secondPartCode, "", 3, List.of(), selectedDescriptor, false,
+				sourceQuestion, context, QuestionResponseType.WRITTEN_RESPONSE,
 				List.of(new ImageQuestionContentPart(png(Color.GREEN))));
 		AnswerFile answerFile = new AnswerFile(1, exam, "Marking guide", new SourceDocument(2, "answers.pdf"));
 		partA.setAnswer(new Answer(1, "Answer A", List.of(new AnswerRegion(answerFile, 1, 0.0, 0.0, 0.5, 1.0))));

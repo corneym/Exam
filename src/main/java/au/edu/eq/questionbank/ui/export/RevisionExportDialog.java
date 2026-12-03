@@ -285,15 +285,12 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 	private void refreshGroupingModes() {
 		RevisionGroupingMode previous = groupingBox.getValue();
 		Set<Long> selectedNodeIds = getSelectedCurriculumNodeIds();
-
 		if (selectedNodeIds.isEmpty()) {
 			groupingBox.getItems().clear();
 			groupingBox.setValue(null);
 			return;
 		}
-
 		boolean descriptorAvailable = descriptorGroupingAvailable.test(subject, selectedNodeIds);
-
 		if (descriptorAvailable) {
 			groupingBox.getItems().setAll(RevisionGroupingMode.DESCRIPTOR, RevisionGroupingMode.SUBTOPIC);
 		} else {

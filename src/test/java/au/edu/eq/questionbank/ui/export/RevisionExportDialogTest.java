@@ -115,101 +115,65 @@ class RevisionExportDialogTest {
 	@EnumSource(RevisionExportPresentation.class)
 	void descriptorGroupingIsOfferedOnlyWhenSubjectHasCompleteCoverage(RevisionExportPresentation presentation)
 			throws Exception {
-
 		String prefix = presentation.controlPrefix;
-
 		Subject chemistry = new Subject(1, "Chemistry");
-
 		SyllabusVersion chemistrySyllabus = new SyllabusVersion(1, chemistry, "2025", true);
-
 		Unit chemistryUnit = new Unit(10, chemistrySyllabus, "1", "Chemistry Unit", 1);
-
 		RevisionExportDialog[] chemistryHolder = new RevisionExportDialog[1];
-
 		setupFixture(() -> chemistryHolder[0] = new RevisionExportDialog(stage, presentation, chemistry,
 				_ -> List.of(chemistryUnit), (_, _) -> true));
-
 		RevisionExportDialog chemistryDialog = chemistryHolder[0];
-
 		@SuppressWarnings("unchecked")
 		ComboBox<RevisionGroupingMode> chemistryGroupingBox = (ComboBox<RevisionGroupingMode>) chemistryDialog
 				.getDialogPane().lookup("#" + prefix + "grouping");
-
 		assertEquals(List.of(RevisionGroupingMode.DESCRIPTOR, RevisionGroupingMode.SUBTOPIC),
 				chemistryGroupingBox.getItems());
 
 		// Subtopic is the initial choice even when Descriptor grouping is valid.
 		assertEquals(RevisionGroupingMode.SUBTOPIC, chemistryDialog.getGroupingMode());
-
 		setupFixture(() -> chemistryGroupingBox.getSelectionModel().select(RevisionGroupingMode.DESCRIPTOR));
-
 		assertEquals(RevisionGroupingMode.DESCRIPTOR, chemistryDialog.getGroupingMode());
-
 		Subject physics = new Subject(2, "Physics");
-
 		SyllabusVersion physicsSyllabus = new SyllabusVersion(2, physics, "2025", true);
-
 		Unit physicsUnit = new Unit(20, physicsSyllabus, "1", "Physics Unit", 1);
-
 		RevisionExportDialog[] physicsHolder = new RevisionExportDialog[1];
-
 		setupFixture(() -> physicsHolder[0] = new RevisionExportDialog(stage, presentation, physics,
 				_ -> List.of(physicsUnit), (_, _) -> false));
-
 		RevisionExportDialog physicsDialog = physicsHolder[0];
-
 		@SuppressWarnings("unchecked")
 		ComboBox<RevisionGroupingMode> physicsGroupingBox = (ComboBox<RevisionGroupingMode>) physicsDialog
 				.getDialogPane().lookup("#" + prefix + "grouping");
-
 		assertEquals(List.of(RevisionGroupingMode.SUBTOPIC), physicsGroupingBox.getItems());
-
 		assertEquals(RevisionGroupingMode.SUBTOPIC, physicsDialog.getGroupingMode());
-
 		assertEquals(physics, physicsDialog.getSelectedSubject());
 	}
 
 	@ParameterizedTest
 	@EnumSource(RevisionExportPresentation.class)
 	void emptySelectionDisablesExportAndRestoresGrouping(RevisionExportPresentation presentation) throws Exception {
-
 		Subject subject = new Subject(2, "Physics");
-
 		Unit unit = new Unit(20, new SyllabusVersion(2, subject, "2025", true), "1", "Unit", 1);
-
 		RevisionExportDialog[] holder = new RevisionExportDialog[1];
-
 		setupFixture(() -> {
 			holder[0] = new RevisionExportDialog(stage, presentation, subject, _ -> List.of(unit), (selected, ids) -> {
 				assertEquals(subject, selected);
 				assertEquals(Set.of(20L), ids);
 				return true;
 			});
-
 			invokeDialog(holder[0], "setDestinationParent", new Class<?>[] { Path.class }, tempDir);
 		});
-
 		RevisionExportDialog dialog = holder[0];
-
 		CheckBoxTreeItem<CurriculumNode> unitItem = (CheckBoxTreeItem<CurriculumNode>) curriculumTree(dialog,
 				presentation).getRoot().getChildren().getFirst();
-
 		setupFixture(() -> unitItem.setSelected(false));
-
 		WaitForAsyncUtils.waitForFxEvents();
-
 		assertEquals(Set.of(), dialog.getSelectedCurriculumNodeIds());
 		assertNull(dialog.getGroupingMode());
 		assertTrue(exportButton(dialog).isDisabled());
-
 		setupFixture(() -> unitItem.setSelected(true));
-
 		WaitForAsyncUtils.waitForFxEvents();
-
 		assertEquals(Set.of(20L), dialog.getSelectedCurriculumNodeIds());
-
 		assertEquals(RevisionGroupingMode.SUBTOPIC, dialog.getGroupingMode());
-
 		assertFalse(exportButton(dialog).isDisabled());
 	}
 
