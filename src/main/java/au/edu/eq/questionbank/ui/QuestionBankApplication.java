@@ -2576,8 +2576,8 @@ public class QuestionBankApplication extends Application {
 		fileMenu.getItems().setAll(createMenuItem("_Backup Now...", () -> backupNow(primaryStage, config)),
 				createMenuItem("_Restore Backup...", () -> restoreBackup(primaryStage, config)),
 				new SeparatorMenuItem(), createMenuItem("Op_tions...", () -> showOptions(primaryStage, config)),
-				deleteSubjectMenuItem,
-				new SeparatorMenuItem(), createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
+				deleteSubjectMenuItem, new SeparatorMenuItem(),
+				createMenuItem("E_xit", () -> requestApplicationExit(primaryStage)));
 		return fileMenu;
 	}
 
