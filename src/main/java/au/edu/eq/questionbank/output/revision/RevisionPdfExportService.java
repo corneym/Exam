@@ -82,29 +82,21 @@ public final class RevisionPdfExportService {
 			throws IOException {
 		Objects.requireNonNull(request, "request");
 		Objects.requireNonNull(progress, "progress");
-
 		ContributorCorpusScope authority = corpusBuilder.requireOutputScope(request.subject());
-
 		Path destination = request.destination().toAbsolutePath().normalize();
 		validateDestination(destination);
-
 		progress.update("Building revision corpus...", 0, 0);
 		RevisionCorpus fullCorpus = corpusBuilder.build(request.subject());
 		RevisionCorpus corpus = corpusScope.selectCurriculumNodes(fullCorpus, request.selectedCurriculumNodeIds());
-
 		if (corpus.getStatistics().getRenderableQuestions() == 0) {
 			throw new IOException("No eligible renderable Questions remain in the selected curriculum");
 		}
-
 		progress.update("Planning revision presentation...", 0, 0);
 		RevisionPresentationPlan plan = presentationPlanner.plan(corpus, request.groupingMode());
-
 		Files.createDirectories(destination.getParent());
 		Path staging = Files.createTempFile(destination.getParent(), ".revision-", ".staging.pdf");
-
 		try {
 			int pageCount;
-
 			try (PDDocument document = new PDDocument()) {
 				writer.write(document, plan, progress);
 				pageCount = document.getNumberOfPages();
@@ -119,24 +111,19 @@ public final class RevisionPdfExportService {
 					throw new IOException("Generated revision PDF has an invalid page count");
 				}
 			}
-
 			progress.update("Publishing revision PDF...", 0, 0);
-
 			if (Thread.currentThread().isInterrupted()) {
 				throw new IOException("Revision PDF generation was interrupted");
 			}
-
 			if (!authority.equals(corpusBuilder.requireOutputScope(request.subject()))) {
 				throw new IOException("Corpus authority changed during revision PDF generation. Retry the export.");
 			}
-
 			corpusBuilder.requireUnchangedMockReservations(request.subject(), corpus.getStatistics());
 
 			// Do not request replacement or an atomic move whose provider
 			// semantics might allow an existing target to be overwritten.
 			validateDestination(destination);
 			Files.move(staging, destination);
-
 			return new RevisionPdfExportResult(destination, corpus.getStatistics(), pageCount);
 		} finally {
 			Files.deleteIfExists(staging);
@@ -148,7 +135,6 @@ public final class RevisionPdfExportService {
 				|| !destination.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".pdf")) {
 			throw new IOException("Revision PDF destination must name a PDF file");
 		}
-
 		if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
 			throw new FileAlreadyExistsException(destination.toString());
 		}

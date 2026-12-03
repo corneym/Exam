@@ -261,37 +261,27 @@ class QuestionExtractorTest {
 	@Test
 	void printableExtractionUses300DpiWithoutChangingTheDefault() throws Exception {
 		Path pdf = createHorizontallySplitPdf(Color.RED, Color.BLUE);
-
-		QuestionExtractor printableExtractor = new QuestionExtractor(300);
-
+		QuestionExtractor printableExtractor = new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI);
 		QuestionRegion region = new QuestionRegion(booklet, 1, 0.5, 0.0, 0.5, 1.0);
-
 		SourceDocument answerDocument = new SourceDocument(20, "answers.pdf");
 		AnswerFile answerFile = new AnswerFile(20, booklet.getExam(), "Marking guide", answerDocument);
 		AnswerRegion answerRegion = new AnswerRegion(answerFile, 1, 0.5, 0.0, 0.5, 1.0);
-
 		SharedQuestionContext context = SharedQuestionContext.fromContentParts(50, booklet, "Mixed context",
 				List.of(new SharedQuestionContextRegion(1, 0.5, 0.0, 0.5, 1.0),
 						new ImageSharedContextContentPart(createPng(40, 12, Color.GREEN))));
-
 		try (PdfSession session = PdfSession.open(pdf)) {
 			BufferedImage standard = extractor.extractRegion(session, region);
 			BufferedImage printable = printableExtractor.extractRegion(session, region);
 			BufferedImage answer = printableExtractor.extractRegion(session, answerRegion);
-
 			assertEquals(75, standard.getWidth());
 			assertEquals(150, standard.getHeight());
-
 			assertEquals(150, printable.getWidth());
 			assertEquals(300, printable.getHeight());
 			assertEquals(Color.BLUE.getRGB(), printable.getRGB(75, 150));
-
 			assertEquals(150, answer.getWidth());
 			assertEquals(300, answer.getHeight());
-
 			List<QuestionExtractor.RasterFragment> fragments = printableExtractor.extractSharedContextParts(session,
 					context);
-
 			assertEquals(2, fragments.size());
 			assertEquals(150, fragments.getFirst().image().getWidth());
 			assertEquals(300, fragments.getFirst().image().getHeight());
@@ -302,7 +292,6 @@ class QuestionExtractorTest {
 			assertEquals(12, fragments.getLast().image().getHeight());
 			assertEquals(Color.GREEN.getRGB(), fragments.getLast().image().getRGB(10, 5));
 		}
-
 		assertThrows(IllegalArgumentException.class, () -> new QuestionExtractor(0));
 		assertThrows(IllegalArgumentException.class, () -> new QuestionExtractor(Float.NaN));
 	}

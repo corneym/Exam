@@ -401,52 +401,40 @@ class ContributorAssignmentDashboardWorkflowTest {
 	@SuppressWarnings("unchecked")
 	void contributionExportAvailabilityTracksAssignmentMode(FxRobot robot) throws Exception {
 		awaitAssignedDashboard(robot);
-
 		MenuBar menuBar = robot.lookup(".menu-bar").queryAs(MenuBar.class);
-
 		Menu exportMenu = menuBar.getMenus().stream().filter(menu -> "E_xport".equals(menu.getText())).findFirst()
 				.orElseThrow();
-
 		MenuItem contribution = exportMenu.getItems().stream()
 				.filter(item -> "export-assignment-contribution".equals(item.getId())).findFirst().orElseThrow();
-
 		MenuItem snapshot = exportMenu.getItems().stream()
 				.filter(item -> "export-subject-snapshot".equals(item.getId())).findFirst().orElseThrow();
-
 		ComboBox<SqliteContributorAssignmentSessionRepository.Session> assignments = robot
 				.lookup("#corpus-dashboard-assignment-selector").queryAs(ComboBox.class);
-
 		Button remove = robot.lookup("#corpus-dashboard-remove-assignment").queryButton();
 
 		// An installed active assignment is selected automatically.
 		assertEquals(1, assignments.getItems().size());
 		assertEquals(assignmentId, assignments.getValue().assignmentId());
-
 		assertFalse(assignments.isDisabled());
 		assertFalse(remove.isDisabled());
 		assertFalse(contribution.isDisable());
 		assertTrue(snapshot.isDisable());
-
 		for (String id : List.of("export-revision-html", "export-revision-scorm", "export-revision-pdf",
 				"questions-exam-builder", "import-contribution")) {
-
 			MenuItem protectedItem = menuBar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
 					.filter(item -> id.equals(item.getId())).findFirst().orElseThrow();
-
 			assertTrue(protectedItem.isDisable(), id);
 		}
 
 		// There is no separate assignment mode to exit or Switch button.
 		robot.interact(() -> {
 			assertNull(primaryStage.getScene().getRoot().lookup("#corpus-dashboard-exit-assignment"));
-
 			assertNull(primaryStage.getScene().getRoot().lookup("#corpus-dashboard-switch-assignment"));
 		});
 
 		// Selecting the already active assignment must not change its persistent
 		// identity or remove the export permission.
 		robot.interact(() -> assignments.getSelectionModel().selectFirst());
-
 		assertEquals(assignmentId, sessions().active().orElseThrow().assignmentId());
 		assertFalse(contribution.isDisable());
 		assertTrue(snapshot.isDisable());

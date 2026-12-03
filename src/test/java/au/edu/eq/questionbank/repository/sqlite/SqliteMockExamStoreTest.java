@@ -659,30 +659,21 @@ class SqliteMockExamStoreTest {
 	@Test
 	void revisionPdfRejectsNewMockReservationsBeforePublication() throws Exception {
 		Fixture fixture = createFixture();
-
 		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
-
 		writeRevisionTestPdf(tempDirectory.resolve("questions.pdf"));
 		writeRevisionTestPdf(tempDirectory.resolve("answers.pdf"));
-
 		RevisionPdfExportService service = new RevisionPdfExportService(
-				createRevisionTestCorpusBuilder(fixture, CLOCK_2026),
-				new PrintableRevisionWriter(new PdfStore(tempDirectory), new QuestionExtractor(300)));
-
+				createRevisionTestCorpusBuilder(fixture, CLOCK_2026), new PrintableRevisionWriter(
+						new PdfStore(tempDirectory), new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI)));
 		Path destination = tempDirectory.resolve("stale-reservations.pdf");
-
 		RevisionPdfExportRequest request = new RevisionPdfExportRequest(fixture.subject(), destination,
 				RevisionGroupingMode.SUBTOPIC, Set.of(fixture.subtopic().getId()));
-
 		assertThrows(IllegalStateException.class, () -> service.export(request, (message, _, _) -> {
-
 			if (message.equals("Publishing revision PDF...")) {
 				finaliseRevisionTestDraft(fixture, store);
 			}
 		}));
-
 		assertFalse(Files.exists(destination));
-
 		try (var paths = Files.list(tempDirectory)) {
 			assertFalse(paths.anyMatch(path -> path.getFileName().toString().endsWith(".staging.pdf")));
 		}
@@ -691,31 +682,22 @@ class SqliteMockExamStoreTest {
 	@Test
 	void revisionPdfWithholdsReservedMockParts() throws Exception {
 		Fixture fixture = createFixture();
-
 		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
 		finaliseRevisionTestDraft(fixture, store);
-
 		writeRevisionTestPdf(tempDirectory.resolve("questions.pdf"));
 		writeRevisionTestPdf(tempDirectory.resolve("answers.pdf"));
-
 		RevisionPdfExportService service = new RevisionPdfExportService(
-				createRevisionTestCorpusBuilder(fixture, CLOCK_2026),
-				new PrintableRevisionWriter(new PdfStore(tempDirectory), new QuestionExtractor(300)));
-
+				createRevisionTestCorpusBuilder(fixture, CLOCK_2026), new PrintableRevisionWriter(
+						new PdfStore(tempDirectory), new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI)));
 		Path destination = tempDirectory.resolve("protected-revision.pdf");
-
 		RevisionPdfExportResult result = service.export(new RevisionPdfExportRequest(fixture.subject(), destination,
 				RevisionGroupingMode.SUBTOPIC, Set.of(fixture.subtopic().getId())));
-
 		assertEquals(2, result.statistics().getMockReservationWithheldQuestions());
 		assertEquals(1, result.statistics().getRenderableQuestions());
-
 		try (PDDocument document = Loader.loadPDF(destination.toFile())) {
 			String text = new PDFTextStripper().getText(document);
-
 			assertTrue(text.contains("Question 1 (4 marks)"));
 			assertTrue(text.contains("Question 22"));
-
 			assertFalse(text.contains("21a"));
 			assertFalse(text.contains("21b"));
 			assertFalse(text.contains("Question 2 ("));

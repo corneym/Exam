@@ -32,7 +32,6 @@ public final class RevisionPdfExportTask extends Task<RevisionPdfExportResult> {
 	 */
 	public RevisionPdfExportTask(RevisionPdfExportService exportService, RevisionPdfExportRequest request,
 			PerformanceRecorder performanceRecorder, long parentOperationId) {
-
 		this.exportService = Objects.requireNonNull(exportService, "exportService");
 		this.request = Objects.requireNonNull(request, "request");
 		this.performanceRecorder = Objects.requireNonNull(performanceRecorder, "performanceRecorder");
@@ -43,28 +42,21 @@ public final class RevisionPdfExportTask extends Task<RevisionPdfExportResult> {
 	protected RevisionPdfExportResult call() throws Exception {
 		try (PerformanceOperation operation = performanceRecorder.start("revision.pdf.export.work",
 				parentOperationId)) {
-
 			try {
 				updateMessage("Starting PDF export...");
 				updateProgress(-1, 1);
-
 				RevisionPdfExportResult result = exportService.export(request, (message, completed, total) -> {
-
 					if (isCancelled()) {
 						throw new CancellationException("Revision PDF export cancelled");
 					}
-
 					updateMessage(message);
-
 					if (total > 0) {
 						updateProgress(completed, total);
 					} else {
 						updateProgress(-1, 1);
 					}
 				});
-
 				operation.resultCount(result.statistics().getRenderableQuestions());
-
 				return result;
 			} catch (Exception | Error failure) {
 				operation.failed();

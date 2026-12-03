@@ -91,17 +91,13 @@ public final class QuestionContentRenderer {
 	 */
 	public List<QuestionExtractor.RasterFragment> renderQuestionBodyParts(Question question) throws IOException {
 		Objects.requireNonNull(question, "question");
-
 		if (question.getContentParts().isEmpty()) {
 			throw new NoSuchElementException("Question has no content");
 		}
-
 		if (!requiresPdf(question.getContentParts())) {
 			return List.copyOf(renderBodyFragments(null, question.getContentParts(), new HashSet<>()));
 		}
-
 		Path sourcePdf = requireSourcePdf(question);
-
 		try (PdfSession session = PdfSession.open(sourcePdf)) {
 			return List.copyOf(renderBodyFragments(session, question.getContentParts(), new HashSet<>()));
 		} catch (IOException e) {
@@ -244,20 +240,16 @@ public final class QuestionContentRenderer {
 
 	private List<QuestionExtractor.RasterFragment> renderBodyFragments(PdfSession session,
 			List<QuestionContentPart> contentParts, Set<RegionKey> renderedPdfRegions) throws IOException {
-
 		List<QuestionExtractor.RasterFragment> fragments = new ArrayList<>();
-
 		for (QuestionContentPart part : contentParts) {
 			if (part instanceof ImageQuestionContentPart imagePart) {
 				fragments.add(new QuestionExtractor.RasterFragment(decodeImage(imagePart), 1.0f));
 				continue;
 			}
-
 			if (part instanceof PdfQuestionContentPart pdfPart) {
 				if (session == null) {
 					throw new IllegalStateException("PDF session required for PDF Question content");
 				}
-
 				QuestionRegion region = pdfPart.region();
 
 				// Preserve first-occurrence deduplication and physical scale.
@@ -267,16 +259,13 @@ public final class QuestionContentRenderer {
 				}
 				continue;
 			}
-
 			throw new IllegalStateException("Unsupported Question content part: " + part.getClass().getName());
 		}
-
 		return fragments;
 	}
 
 	private List<BufferedImage> renderBodyParts(PdfSession session, List<QuestionContentPart> contentParts,
 			Set<RegionKey> renderedPdfRegions) throws IOException {
-
 		return renderBodyFragments(session, contentParts, renderedPdfRegions).stream()
 				.map(QuestionExtractor.RasterFragment::image).toList();
 	}

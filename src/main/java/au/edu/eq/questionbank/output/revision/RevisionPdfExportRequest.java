@@ -35,7 +35,6 @@ public record RevisionPdfExportRequest(Subject subject, Path destination, Revisi
 		Objects.requireNonNull(destination, "destination");
 		Objects.requireNonNull(groupingMode, "groupingMode");
 		selectedCurriculumNodeIds = Set.copyOf(selectedCurriculumNodeIds);
-
 		if (selectedCurriculumNodeIds.isEmpty() || selectedCurriculumNodeIds.stream().anyMatch(id -> id < 1)) {
 			throw new IllegalArgumentException("Select at least one valid curriculum branch");
 		}

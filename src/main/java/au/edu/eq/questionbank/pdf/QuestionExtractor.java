@@ -34,7 +34,11 @@ import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
  */
 public class QuestionExtractor {
 
-	private static final float DEFAULT_RENDER_DPI = 300;
+	private static final float DEFAULT_RENDER_DPI = 150;
+	/**
+	 * Rendering resolution in dots per inch for printable PDF output.
+	 */
+	public static final float PRINTABLE_RENDER_DPI = 300;
 	private final float renderDpi;
 
 	/**
@@ -303,16 +307,13 @@ public class QuestionExtractor {
 	public List<RasterFragment> extractSharedContextParts(PdfSession session, SharedQuestionContext context)
 			throws IOException {
 		Objects.requireNonNull(context, "context");
-
 		List<RasterFragment> fragments = new ArrayList<>();
 		Set<RegionKey> renderedRegions = new HashSet<>();
-
 		for (SharedContextContentPart part : context.getContentParts()) {
 			if (part instanceof SharedQuestionContextRegion region) {
 				if (session == null) {
 					throw new IllegalArgumentException("PDF session required for PDF-backed Shared Context content");
 				}
-
 				if (renderedRegions.add(RegionKey.from(region))) {
 					fragments.add(new RasterFragment(extractRegion(session, region), getPointsPerPixel()));
 				}
@@ -328,7 +329,6 @@ public class QuestionExtractor {
 				throw new IllegalStateException("Unsupported Shared Context content part: " + part);
 			}
 		}
-
 		return List.copyOf(fragments);
 	}
 
@@ -414,7 +414,6 @@ public class QuestionExtractor {
 		 */
 		public RasterFragment {
 			Objects.requireNonNull(image, "image");
-
 			if (!Float.isFinite(pointsPerPixel) || pointsPerPixel <= 0) {
 				throw new IllegalArgumentException("Raster fragment scale must be positive and finite");
 			}

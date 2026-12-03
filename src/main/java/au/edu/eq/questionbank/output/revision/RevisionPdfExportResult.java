@@ -26,7 +26,6 @@ public record RevisionPdfExportResult(Path destination, RevisionCorpusStatistics
 	public RevisionPdfExportResult {
 		Objects.requireNonNull(destination, "destination");
 		Objects.requireNonNull(statistics, "statistics");
-
 		if (pageCount < 1) {
 			throw new IllegalArgumentException("A generated revision PDF must contain pages");
 		}

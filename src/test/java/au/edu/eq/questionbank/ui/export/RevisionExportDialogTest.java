@@ -86,20 +86,14 @@ class RevisionExportDialogTest {
 	@ParameterizedTest
 	@EnumSource(RevisionExportPresentation.class)
 	void defaultsToCurrentSubjectAndRequiresDestination(RevisionExportPresentation presentation) throws Exception {
-
 		String prefix = presentation.controlPrefix;
-
 		Subject chemistry = new Subject(1, "Chemistry");
 		SyllabusVersion syllabus = new SyllabusVersion(1, chemistry, "2025", true);
 		Unit unit = new Unit(10, syllabus, "1", "Unit 1", 1);
-
 		RevisionExportDialog[] holder = new RevisionExportDialog[1];
-
 		setupFixture(() -> holder[0] = new RevisionExportDialog(stage, presentation, chemistry, _ -> List.of(unit),
 				(_, _) -> true));
-
 		RevisionExportDialog dialog = holder[0];
-
 		Node subjectControl = dialog.getDialogPane().lookup("#" + prefix + "subject");
 		Button exportButton = exportButton(dialog);
 
@@ -110,13 +104,9 @@ class RevisionExportDialogTest {
 		assertEquals(chemistry, dialog.getSelectedSubject());
 		assertNull(dialog.getDestinationParent());
 		assertTrue(exportButton.isDisabled());
-
 		Path destination = tempDir.resolve("unused/../destination").toAbsolutePath().normalize();
-
 		setupFixture(() -> invokeDialog(dialog, "setDestinationParent", new Class<?>[] { Path.class }, destination));
-
 		WaitForAsyncUtils.waitForFxEvents();
-
 		assertEquals(destination, dialog.getDestinationParent());
 		assertFalse(exportButton.isDisabled());
 	}
@@ -125,39 +115,27 @@ class RevisionExportDialogTest {
 	@EnumSource(RevisionExportPresentation.class)
 	void descriptorGroupingIsOfferedOnlyWhenSubjectHasCompleteCoverage(RevisionExportPresentation presentation)
 			throws Exception {
-
 		String prefix = presentation.controlPrefix;
-
 		Subject chemistry = new Subject(1, "Chemistry");
 		SyllabusVersion chemistrySyllabus = new SyllabusVersion(1, chemistry, "2025", true);
 		Unit chemistryUnit = new Unit(10, chemistrySyllabus, "1", "Chemistry Unit", 1);
-
 		RevisionExportDialog[] chemistryHolder = new RevisionExportDialog[1];
-
 		setupFixture(() -> chemistryHolder[0] = new RevisionExportDialog(stage, presentation, chemistry,
 				_ -> List.of(chemistryUnit), (_, _) -> true));
-
 		RevisionExportDialog chemistryDialog = chemistryHolder[0];
-
 		@SuppressWarnings("unchecked")
 		ComboBox<RevisionGroupingMode> chemistryGroupingBox = (ComboBox<RevisionGroupingMode>) chemistryDialog
 				.getDialogPane().lookup("#" + prefix + "grouping");
-
 		assertEquals(List.of(RevisionGroupingMode.DESCRIPTOR, RevisionGroupingMode.SUBTOPIC),
 				chemistryGroupingBox.getItems());
 		assertEquals(RevisionGroupingMode.DESCRIPTOR, chemistryDialog.getGroupingMode());
-
 		Subject physics = new Subject(2, "Physics");
 		SyllabusVersion physicsSyllabus = new SyllabusVersion(2, physics, "2025", true);
 		Unit physicsUnit = new Unit(20, physicsSyllabus, "1", "Physics Unit", 1);
-
 		RevisionExportDialog[] physicsHolder = new RevisionExportDialog[1];
-
 		setupFixture(() -> physicsHolder[0] = new RevisionExportDialog(stage, presentation, physics,
 				_ -> List.of(physicsUnit), (_, _) -> false));
-
 		RevisionExportDialog physicsDialog = physicsHolder[0];
-
 		@SuppressWarnings("unchecked")
 		ComboBox<RevisionGroupingMode> physicsGroupingBox = (ComboBox<RevisionGroupingMode>) physicsDialog
 				.getDialogPane().lookup("#" + prefix + "grouping");
@@ -204,51 +182,34 @@ class RevisionExportDialogTest {
 			"PDF, pdf-export-, Export Revision PDF, Create a printable revision booklet, Choose PDF Export Destination" })
 	void preservesPresentationChooserAndCancellation(RevisionExportPresentation presentation, String prefix,
 			String title, String header, String chooserTitle) throws Exception {
-
 		Subject subject = new Subject(2, "Physics");
-
 		Unit unit = new Unit(20, new SyllabusVersion(2, subject, "2025", true), "1", "Physics Unit", 1);
-
 		setupFixture(() -> {
 			RevisionExportDialog dialog = new RevisionExportDialog(stage, presentation, subject, selected -> {
 				assertEquals(subject, selected);
 				return List.of(unit);
 			}, (_, _) -> true);
-
 			assertEquals(title, dialog.getTitle());
 			assertEquals(header, dialog.getHeaderText());
 			assertEquals(stage, dialog.getOwner());
 			assertEquals(prefix + "start", exportButton(dialog).getId());
-
 			assertNotNull(dialog.getDialogPane().lookup("#" + prefix + "browse"));
-
 			TextField destination = (TextField) dialog.getDialogPane().lookup("#" + prefix + "destination");
-
 			assertFalse(destination.isEditable());
 			assertEquals("Choose destination folder", destination.getPromptText());
-
 			DirectoryChooser chooser = (DirectoryChooser) invokeDialog(dialog, "createDestinationChooser",
 					new Class<?>[0]);
-
 			assertEquals(chooserTitle, chooser.getTitle());
 			assertNull(chooser.getInitialDirectory());
-
 			Path selected = tempDir.resolve("child/..");
-
 			invokeDialog(dialog, "setDestinationParent", new Class<?>[] { Path.class }, selected);
-
 			assertEquals(tempDir.toAbsolutePath().normalize(), dialog.getDestinationParent());
 			assertEquals(dialog.getDestinationParent().toString(), destination.getText());
-
 			chooser = (DirectoryChooser) invokeDialog(dialog, "createDestinationChooser", new Class<?>[0]);
-
 			assertEquals(tempDir.toFile(), chooser.getInitialDirectory());
 			assertFalse(exportButton(dialog).isDisabled());
-
 			dialog.show();
-
 			((Button) dialog.getDialogPane().lookupButton(ButtonType.CANCEL)).fire();
-
 			assertFalse(dialog.isShowing());
 			assertEquals(ButtonType.CANCEL, dialog.getResult());
 		});
