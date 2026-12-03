@@ -21,7 +21,7 @@ public final class RevisionCorpusStatistics {
 	private final int sharedContextReviewQuestions;
 	private final int uniqueApplicableQuestions;
 	private final Set<Long> mockReservationSnapshot;
-	private final Map<Long, Set<Long>> mockReservationWithheldByUnit;
+	private final Map<Long, Set<Long>> mockReservationWithheldByNode;
 
 	RevisionCorpusStatistics(int applicablePlacements, int uniqueApplicableQuestions, int renderableQuestions,
 			int missingQuestionRegionQuestions, int questionsWithAnswers, int questionsWithoutAnswers,
@@ -33,7 +33,7 @@ public final class RevisionCorpusStatistics {
 	RevisionCorpusStatistics(int applicablePlacements, int uniqueApplicableQuestions, int renderableQuestions,
 			int missingQuestionRegionQuestions, int questionsWithAnswers, int questionsWithoutAnswers,
 			int sharedContextReviewQuestions, Set<Long> mockReservationSnapshot,
-			Map<Long, Set<Long>> mockReservationWithheldByUnit) {
+			Map<Long, Set<Long>> mockReservationWithheldByNode) {
 		if (applicablePlacements < 0 || uniqueApplicableQuestions < 0 || renderableQuestions < 0
 				|| missingQuestionRegionQuestions < 0 || questionsWithAnswers < 0 || questionsWithoutAnswers < 0
 				|| sharedContextReviewQuestions < 0) {
@@ -41,7 +41,7 @@ public final class RevisionCorpusStatistics {
 		}
 		if (renderableQuestions + missingQuestionRegionQuestions != uniqueApplicableQuestions) {
 			throw new IllegalArgumentException(
-					"Renderable and missing-region counts must equal " + "unique applicable questions");
+					"Renderable and missing-region counts must equal unique applicable questions");
 		}
 		if (questionsWithAnswers + questionsWithoutAnswers != uniqueApplicableQuestions) {
 			throw new IllegalArgumentException("Answer counts must equal unique applicable questions");
@@ -54,10 +54,12 @@ public final class RevisionCorpusStatistics {
 		this.questionsWithoutAnswers = questionsWithoutAnswers;
 		this.sharedContextReviewQuestions = sharedContextReviewQuestions;
 		this.mockReservationSnapshot = Set.copyOf(mockReservationSnapshot);
+
+		// Retain withheld identities at their actual curriculum placement.
 		Map<Long, Set<Long>> immutableWithheld = new HashMap<>();
-		mockReservationWithheldByUnit
-				.forEach((unitId, questionIds) -> immutableWithheld.put(unitId, Set.copyOf(questionIds)));
-		this.mockReservationWithheldByUnit = Map.copyOf(immutableWithheld);
+		mockReservationWithheldByNode
+				.forEach((nodeId, questionIds) -> immutableWithheld.put(nodeId, Set.copyOf(questionIds)));
+		this.mockReservationWithheldByNode = Map.copyOf(immutableWithheld);
 	}
 
 	/**
@@ -82,13 +84,14 @@ public final class RevisionCorpusStatistics {
 	 * Counts distinct otherwise-applicable Questions withheld because of current
 	 * annual mock examination reservations, including protected multipart and
 	 * Shared Context relationships.
-	 *
-	 * Questions applicable to multiple selected Units are counted only once.
+	 * <p>
+	 * Questions applicable to multiple curriculum placements within the selected
+	 * scope are counted only once.
 	 *
 	 * @return unique withheld Question count
 	 */
 	public int getMockReservationWithheldQuestions() {
-		return Math.toIntExact(mockReservationWithheldByUnit.values().stream().flatMap(Set::stream).distinct().count());
+		return Math.toIntExact(mockReservationWithheldByNode.values().stream().flatMap(Set::stream).distinct().count());
 	}
 
 	/**
@@ -141,7 +144,7 @@ public final class RevisionCorpusStatistics {
 		return mockReservationSnapshot;
 	}
 
-	Map<Long, Set<Long>> mockReservationWithheldByUnit() {
-		return mockReservationWithheldByUnit;
+	Map<Long, Set<Long>> mockReservationWithheldByNode() {
+		return mockReservationWithheldByNode;
 	}
 }

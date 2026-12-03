@@ -52,6 +52,7 @@ import au.edu.eq.questionbank.service.retrieval.CurriculumSearchNodeExpansionSer
 import au.edu.eq.questionbank.service.retrieval.QuestionRetrievalService;
 import au.edu.eq.questionbank.service.revision.RevisionCorpus;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
+import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
 
 class SqliteRevisionOutputPipelineIntegrationTest {
@@ -142,6 +143,63 @@ class SqliteRevisionOutputPipelineIntegrationTest {
 			assertTrue(packagedHtml.contains(includedDescriptor.getName()));
 			assertFalse(packagedHtml.contains(excludedDescriptor.getName()));
 		}
+	}
+
+	@Test
+	void selectedSubtopicRestrictsBothHtmlAndScormOutput() throws Exception {
+		Fixture fixture = createPersistedFixture();
+		SqliteDatabase database = new SqliteDatabase(fixture.databasePath());
+		database.initialiseSchema();
+		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(database);
+		Subject chemistry = curriculum.findSubjectById(fixture.subjectId()).orElseThrow();
+		SyllabusVersion currentVersion = curriculum.findVersionById(fixture.currentVersionId()).orElseThrow();
+		CurriculumNode includedDescriptor = curriculum.findByCode(currentVersion, fixture.includedDescriptorCode())
+				.orElseThrow();
+		Subtopic selectedSubtopic = (Subtopic) includedDescriptor.getParent();
+		SqliteCurriculumWriter writer = new SqliteCurriculumWriter(database);
+		Subtopic siblingSubtopic = writer.insertSubtopic(selectedSubtopic.getParent(), "1.1.2",
+				"Unselected sibling subtopic", 2);
+		Descriptor siblingDescriptor = writer.insertDescriptor(siblingSubtopic, "1.1.2.1", "Unselected descriptor", 1);
+		SqliteQuestionRepository questions = new SqliteQuestionRepository(database);
+		Question selectedQuestion = questions.findById(fixture.questionId()).orElseThrow();
+		Question siblingQuestion = questions.save(selectedQuestion.getBooklet(), "Q2", "", 2,
+				selectedQuestion.getRegions(), siblingDescriptor, false);
+		QuestionRetrievalService retrieval = new QuestionRetrievalService(questions,
+				new CurriculumSearchNodeExpansionService(curriculum));
+		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculum, retrieval,
+				new SqliteQuestionOutputApplicabilityRepository(database));
+
+		// Both branches must contain eligible questions before applying selection.
+		assertEquals(2, corpusBuilder.build(chemistry).getStatistics().getRenderableQuestions());
+		RevisionExportService htmlService = createRevisionExportService(corpusBuilder, fixture.pdfRoot());
+		assertEquals(List.of(selectedSubtopic.getParent().getParent(), selectedSubtopic.getParent(), selectedSubtopic,
+				siblingSubtopic), htmlService.findExportableCurriculumNodes(chemistry));
+		Set<Long> selectedNodeIds = Set.of(selectedSubtopic.getId());
+		assertTrue(htmlService.isDescriptorGroupingAvailable(chemistry, selectedNodeIds));
+		Path htmlDestination = tempDir.resolve("scoped-html");
+		RevisionExportResult htmlResult = htmlService.export(new RevisionExportRequest(chemistry, htmlDestination,
+				RevisionGroupingMode.DESCRIPTOR, selectedNodeIds));
+		assertEquals(1, htmlResult.getStatistics().getRenderableQuestions());
+		String selectedAsset = "assets/questions/question-" + selectedQuestion.getId() + ".png";
+		String unselectedAsset = "assets/questions/question-" + siblingQuestion.getId() + ".png";
+		assertTrue(Files.isRegularFile(htmlDestination.resolve(selectedAsset)));
+		assertFalse(Files.exists(htmlDestination.resolve(unselectedAsset)));
+		assertFalse(readGeneratedHtml(htmlDestination).contains(siblingDescriptor.getName()));
+		ScormExportService scormService = new ScormExportService(htmlService, new ScormManifestWriter(),
+				new ScormSchemaSupport(), new ScormPackageValidator(), new ScormZipWriter());
+		Path scormDestination = tempDir.resolve("scoped-scorm.zip");
+		ScormExportResult scormResult = scormService.export(
+				new ScormExportRequest(chemistry, scormDestination, RevisionGroupingMode.DESCRIPTOR, selectedNodeIds));
+		assertEquals(1, scormResult.getStatistics().getRenderableQuestions());
+		try (ZipFile zip = new ZipFile(scormDestination.toFile(), StandardCharsets.UTF_8)) {
+			assertNotNull(zip.getEntry(selectedAsset));
+			assertFalse(zip.stream().anyMatch(entry -> entry.getName().equals(unselectedAsset)));
+			assertFalse(readGeneratedHtml(zip).contains(siblingDescriptor.getName()));
+		}
+
+		// Export selection must not modify either stored Question.
+		assertTrue(questions.findById(selectedQuestion.getId()).isPresent());
+		assertTrue(questions.findById(siblingQuestion.getId()).isPresent());
 	}
 
 	private Fixture createPersistedFixture() throws Exception {

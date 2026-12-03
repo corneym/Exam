@@ -419,8 +419,8 @@ class ContributorAssignmentDashboardWorkflowTest {
 		assertFalse(remove.isDisabled());
 		assertFalse(contribution.isDisable());
 		assertTrue(snapshot.isDisable());
-		for (String id : List.of("export-revision-html", "export-revision-scorm", "questions-exam-builder",
-				"import-contribution")) {
+		for (String id : List.of("export-revision-html", "export-revision-scorm", "export-revision-pdf",
+				"questions-exam-builder", "import-contribution")) {
 			MenuItem protectedItem = menuBar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
 					.filter(item -> id.equals(item.getId())).findFirst().orElseThrow();
 			assertTrue(protectedItem.isDisable(), id);
@@ -432,8 +432,8 @@ class ContributorAssignmentDashboardWorkflowTest {
 			assertNull(primaryStage.getScene().getRoot().lookup("#corpus-dashboard-switch-assignment"));
 		});
 
-		// Selecting the already active assignment must not change its
-		// persistent identity or remove the export permission.
+		// Selecting the already active assignment must not change its persistent
+		// identity or remove the export permission.
 		robot.interact(() -> assignments.getSelectionModel().selectFirst());
 		assertEquals(assignmentId, sessions().active().orElseThrow().assignmentId());
 		assertFalse(contribution.isDisable());

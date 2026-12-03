@@ -25,8 +25,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipFile;
 
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -50,6 +52,9 @@ import au.edu.eq.questionbank.output.revision.RevisionExportRequest;
 import au.edu.eq.questionbank.output.revision.RevisionExportResult;
 import au.edu.eq.questionbank.output.revision.RevisionExportService;
 import au.edu.eq.questionbank.output.revision.RevisionExportValidator;
+import au.edu.eq.questionbank.output.revision.RevisionPdfExportRequest;
+import au.edu.eq.questionbank.output.revision.RevisionPdfExportResult;
+import au.edu.eq.questionbank.output.revision.RevisionPdfExportService;
 import au.edu.eq.questionbank.output.revision.RevisionQuestionAssetRenderer;
 import au.edu.eq.questionbank.output.revision.RevisionSharedContextAssetRenderer;
 import au.edu.eq.questionbank.output.scorm.ScormExportRequest;
@@ -61,6 +66,7 @@ import au.edu.eq.questionbank.output.scorm.ScormSchemaSupport;
 import au.edu.eq.questionbank.output.scorm.ScormZipWriter;
 import au.edu.eq.questionbank.pdf.PdfStore;
 import au.edu.eq.questionbank.pdf.PrintableExamSettings;
+import au.edu.eq.questionbank.pdf.PrintableRevisionWriter;
 import au.edu.eq.questionbank.pdf.QuestionExtractor;
 import au.edu.eq.questionbank.repository.assessment.QuestionApplicabilityMatch;
 import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
@@ -82,6 +88,7 @@ import au.edu.eq.questionbank.service.revision.RevisionCorpus;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusScope;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusStatistics;
+import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraft;
 import au.edu.eq.questionbank.ui.model.ExamBuilderDraftFile;
@@ -650,6 +657,54 @@ class SqliteMockExamStoreTest {
 	}
 
 	@Test
+	void revisionPdfRejectsNewMockReservationsBeforePublication() throws Exception {
+		Fixture fixture = createFixture();
+		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
+		writeRevisionTestPdf(tempDirectory.resolve("questions.pdf"));
+		writeRevisionTestPdf(tempDirectory.resolve("answers.pdf"));
+		RevisionPdfExportService service = new RevisionPdfExportService(
+				createRevisionTestCorpusBuilder(fixture, CLOCK_2026), new PrintableRevisionWriter(
+						new PdfStore(tempDirectory), new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI)));
+		Path destination = tempDirectory.resolve("stale-reservations.pdf");
+		RevisionPdfExportRequest request = new RevisionPdfExportRequest(fixture.subject(), destination,
+				RevisionGroupingMode.SUBTOPIC, Set.of(fixture.subtopic().getId()));
+		assertThrows(IllegalStateException.class, () -> service.export(request, (message, _, _) -> {
+			if (message.equals("Publishing revision PDF...")) {
+				finaliseRevisionTestDraft(fixture, store);
+			}
+		}));
+		assertFalse(Files.exists(destination));
+		try (var paths = Files.list(tempDirectory)) {
+			assertFalse(paths.anyMatch(path -> path.getFileName().toString().endsWith(".staging.pdf")));
+		}
+	}
+
+	@Test
+	void revisionPdfWithholdsReservedMockParts() throws Exception {
+		Fixture fixture = createFixture();
+		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
+		finaliseRevisionTestDraft(fixture, store);
+		writeRevisionTestPdf(tempDirectory.resolve("questions.pdf"));
+		writeRevisionTestPdf(tempDirectory.resolve("answers.pdf"));
+		RevisionPdfExportService service = new RevisionPdfExportService(
+				createRevisionTestCorpusBuilder(fixture, CLOCK_2026), new PrintableRevisionWriter(
+						new PdfStore(tempDirectory), new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI)));
+		Path destination = tempDirectory.resolve("protected-revision.pdf");
+		RevisionPdfExportResult result = service.export(new RevisionPdfExportRequest(fixture.subject(), destination,
+				RevisionGroupingMode.SUBTOPIC, Set.of(fixture.subtopic().getId())));
+		assertEquals(2, result.statistics().getMockReservationWithheldQuestions());
+		assertEquals(1, result.statistics().getRenderableQuestions());
+		try (PDDocument document = Loader.loadPDF(destination.toFile())) {
+			String text = new PDFTextStripper().getText(document);
+			assertTrue(text.contains("Question 1 (4 marks)"));
+			assertTrue(text.contains("Question 22"));
+			assertFalse(text.contains("21a"));
+			assertFalse(text.contains("21b"));
+			assertFalse(text.contains("Question 2 ("));
+		}
+	}
+
+	@Test
 	void revisionPublicationRejectsNewReservations() throws Exception {
 		Fixture fixture = createFixture();
 		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
@@ -694,6 +749,8 @@ class SqliteMockExamStoreTest {
 		Unit secondUnit = writer.insertUnit(fixture.subtopic().getSyllabusVersion(), "4", "Unit 4", 2);
 		Topic secondTopic = writer.insertTopic(secondUnit, "4.1", "Topic 4.1", 1);
 		Subtopic secondSubtopic = writer.insertSubtopic(secondTopic, "4.1.1", "Subtopic 4.1.1", 1);
+		Subtopic siblingSubtopic = writer.insertSubtopic(fixture.subtopic().getParent(), "3.1.2", "Sibling subtopic",
+				2);
 		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(fixture.database());
 
 		// Supply overlapping current applicability while retaining real
@@ -701,6 +758,7 @@ class SqliteMockExamStoreTest {
 		QuestionRetrievalService retrieval = new QuestionRetrievalService(
 				_ -> List.of(new QuestionApplicabilityMatch(fixture.partA(), fixture.subtopic()),
 						new QuestionApplicabilityMatch(fixture.partA(), secondSubtopic),
+						new QuestionApplicabilityMatch(fixture.partA(), siblingSubtopic),
 						new QuestionApplicabilityMatch(fixture.partB(), fixture.subtopic()),
 						new QuestionApplicabilityMatch(fixture.standalone(), fixture.subtopic())),
 				new CurriculumSearchNodeExpansionService(curriculum));
@@ -709,10 +767,56 @@ class SqliteMockExamStoreTest {
 		RevisionCorpus corpus = builder.build(fixture.subject());
 		assertEquals(2, corpus.getStatistics().getMockReservationWithheldQuestions());
 		assertEquals(1, corpus.getStatistics().getApplicablePlacements());
-		RevisionCorpus selected = new RevisionCorpusScope().selectUnits(corpus, Set.of(secondUnit.getId()));
-		assertEquals(1, selected.getStatistics().getMockReservationWithheldQuestions());
-		assertEquals(0, selected.getStatistics().getApplicablePlacements());
-		builder.requireUnchangedMockReservations(fixture.subject(), selected.getStatistics());
+		RevisionCorpusScope scope = new RevisionCorpusScope();
+		RevisionCorpus selectedUnit = scope.selectUnits(corpus, Set.of(secondUnit.getId()));
+		assertEquals(1, selectedUnit.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(0, selectedUnit.getStatistics().getApplicablePlacements());
+		builder.requireUnchangedMockReservations(fixture.subject(), selectedUnit.getStatistics());
+
+		// A sibling within the original Unit must not inherit that Unit's
+		// entire withheld-question count.
+		RevisionCorpus selectedSibling = scope.selectCurriculumNodes(corpus, Set.of(siblingSubtopic.getId()));
+		assertEquals(1, selectedSibling.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(0, selectedSibling.getStatistics().getApplicablePlacements());
+		builder.requireUnchangedMockReservations(fixture.subject(), selectedSibling.getStatistics());
+		RevisionCorpus selectedOriginal = scope.selectCurriculumNodes(corpus, Set.of(fixture.subtopic().getId()));
+		assertEquals(2, selectedOriginal.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(1, selectedOriginal.getStatistics().getApplicablePlacements());
+	}
+
+	@Test
+	void scopedRevisionOutputsWithholdReservedParts() throws Exception {
+		Fixture fixture = createFixture();
+		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
+		finaliseRevisionTestDraft(fixture, store);
+		RevisionExportService htmlService = createRevisionTestExportService(fixture, CLOCK_2026);
+		ScormExportService scormService = createRevisionTestScormService(htmlService);
+		Set<Long> selectedNodeIds = Set.of(fixture.subtopic().getId());
+		Path htmlDestination = tempDirectory.resolve("scoped-protected-html");
+		RevisionExportResult htmlResult = htmlService
+				.export(new RevisionExportRequest(fixture.subject(), htmlDestination, null, selectedNodeIds));
+		assertEquals(2, htmlResult.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(1, htmlResult.getStatistics().getRenderableQuestions());
+		for (Question question : List.of(fixture.partA(), fixture.partB())) {
+			assertFalse(
+					Files.exists(htmlDestination.resolve("assets/questions/question-" + question.getId() + ".png")));
+			assertFalse(Files
+					.exists(htmlDestination.resolve("assets/answers/question-" + question.getId() + "-answer-01.png")));
+		}
+		assertTrue(Files.isRegularFile(
+				htmlDestination.resolve("assets/questions/question-" + fixture.standalone().getId() + ".png")));
+		Path scormDestination = tempDirectory.resolve("scoped-protected-scorm.zip");
+		ScormExportResult scormResult = scormService
+				.export(new ScormExportRequest(fixture.subject(), scormDestination, null, selectedNodeIds));
+		assertEquals(2, scormResult.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(1, scormResult.getStatistics().getRenderableQuestions());
+		try (ZipFile zip = new ZipFile(scormDestination.toFile())) {
+			for (Question question : List.of(fixture.partA(), fixture.partB())) {
+				assertNull(zip.getEntry("assets/questions/question-" + question.getId() + ".png"));
+				assertNull(zip.getEntry("assets/answers/question-" + question.getId() + "-answer-01.png"));
+			}
+			assertNotNull(zip.getEntry("assets/questions/question-" + fixture.standalone().getId() + ".png"));
+		}
 	}
 
 	@Test

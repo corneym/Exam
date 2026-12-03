@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Descriptor;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamBooklet;
@@ -16,6 +18,7 @@ import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.SourceDocument;
 import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
 import au.edu.eq.questionbank.model.Topic;
 import au.edu.eq.questionbank.model.Unit;
@@ -27,6 +30,13 @@ class RevisionCorpusScopeTest {
 		Fixture fixture = new Fixture();
 		List<Unit> units = new RevisionCorpusScope().findNonEmptyUnits(fixture.corpus);
 		assertEquals(List.of(fixture.firstUnit, fixture.secondUnit), units);
+	}
+
+	@Test
+	void findsSelectableCurriculumBranchesWithoutDescriptorsOrMetadataOnlyUnits() {
+		Fixture fixture = new Fixture();
+		List<CurriculumNode> nodes = new RevisionCorpusScope().findSelectableNodes(fixture.corpus);
+		assertEquals(List.of(10L, 11L, 20L, 21L), nodes.stream().map(CurriculumNode::getId).toList());
 	}
 
 	@Test
@@ -51,6 +61,85 @@ class RevisionCorpusScopeTest {
 		assertEquals(0, statistics.getQuestionsWithAnswers());
 		assertEquals(1, statistics.getQuestionsWithoutAnswers());
 		assertEquals(0, statistics.getSharedContextReviewQuestions());
+	}
+
+	@Test
+	void selectsSubtopicWithoutSiblingPlacementsAndRecalculatesGrouping() {
+		Fixture fixture = new Fixture();
+		Question firstQuestion = fixture.corpus.getRootNodes().getFirst().getChildren().getFirst().getChildren()
+				.getFirst().getQuestionPlacements().getFirst().getQuestion();
+		Question secondQuestion = fixture.corpus.getRootNodes().get(1).getChildren().getFirst().getChildren().getFirst()
+				.getQuestionPlacements().getFirst().getQuestion();
+		Topic topic = new Topic(40, fixture.currentVersion, fixture.firstUnit, "1.1", "Topic", 1);
+		Subtopic firstSubtopic = new Subtopic(41, fixture.currentVersion, topic, "1.1.1", "First subtopic", 1);
+		Subtopic secondSubtopic = new Subtopic(42, fixture.currentVersion, topic, "1.1.2", "Second subtopic", 2);
+		Descriptor descriptor = new Descriptor(43, fixture.currentVersion, firstSubtopic, "1.1.1.1", "Descriptor", 1);
+		RevisionCorpusNode descriptorNode = new RevisionCorpusNode(descriptor, List.of(),
+				List.of(new RevisionQuestionPlacement(firstQuestion, descriptor, 1)));
+		RevisionCorpusNode firstSubtopicNode = new RevisionCorpusNode(firstSubtopic, List.of(descriptorNode),
+				List.of());
+		RevisionCorpusNode secondSubtopicNode = new RevisionCorpusNode(secondSubtopic, List.of(),
+				List.of(new RevisionQuestionPlacement(secondQuestion, secondSubtopic, 2)));
+		RevisionCorpusNode topicNode = new RevisionCorpusNode(topic, List.of(firstSubtopicNode, secondSubtopicNode),
+				List.of());
+		RevisionCorpusNode unitNode = new RevisionCorpusNode(fixture.firstUnit, List.of(topicNode), List.of());
+		RevisionCorpusStatistics statistics = new RevisionCorpusStatistics(2, 2, 2, 0, 0, 2, 0, Set.of(90L, 91L),
+				Map.of(descriptor.getId(), Set.of(90L), secondSubtopic.getId(), Set.of(91L)));
+		RevisionCorpus corpus = new RevisionCorpus(fixture.chemistry, fixture.currentVersion, List.of(unitNode),
+				statistics);
+		RevisionCorpusScope scope = new RevisionCorpusScope();
+		RevisionPresentationPlanner planner = new RevisionPresentationPlanner();
+		assertEquals(List.of(fixture.firstUnit, topic, firstSubtopic, secondSubtopic),
+				scope.findSelectableNodes(corpus));
+		assertEquals(false, planner.isDescriptorGroupingAvailable(corpus));
+		RevisionCorpus selected = scope.selectCurriculumNodes(corpus, Set.of(firstSubtopic.getId()));
+		RevisionCorpusNode selectedTopic = selected.getRootNodes().getFirst().getChildren().getFirst();
+		assertEquals(List.of(firstSubtopic),
+				selectedTopic.getChildren().stream().map(RevisionCorpusNode::getCurriculumNode).toList());
+		assertEquals(1, selected.getStatistics().getApplicablePlacements());
+		assertEquals(1, selected.getStatistics().getRenderableQuestions());
+		assertEquals(1, selected.getStatistics().getMockReservationWithheldQuestions());
+		assertEquals(Set.of(90L, 91L), selected.getStatistics().mockReservationSnapshot());
+		assertEquals(true, planner.isDescriptorGroupingAvailable(selected));
+		RevisionCorpus wholeTopic = scope.selectCurriculumNodes(corpus, Set.of(topic.getId(), firstSubtopic.getId()));
+		assertEquals(2, wholeTopic.getStatistics().getApplicablePlacements());
+		assertEquals(2, wholeTopic.getStatistics().getMockReservationWithheldQuestions());
+		RevisionSelectionSnapshot snapshot = new RevisionSelectionSnapshot(corpus);
+		assertEquals(fixture.chemistry, snapshot.getSubject());
+		assertEquals(scope.findSelectableNodes(corpus), snapshot.getSelectableNodes());
+		List<Set<Long>> selections = List.of(Set.of(fixture.firstUnit.getId()), Set.of(topic.getId()),
+				Set.of(firstSubtopic.getId()), Set.of(secondSubtopic.getId()),
+				Set.of(firstSubtopic.getId(), secondSubtopic.getId()), Set.of(topic.getId(), firstSubtopic.getId()));
+
+		// Every interactive selection must agree with the full export pipeline.
+		for (Set<Long> selection : selections) {
+			assertEquals(planner.isDescriptorGroupingAvailable(scope.selectCurriculumNodes(corpus, selection)),
+					snapshot.isDescriptorGroupingAvailable(selection));
+		}
+		assertEquals(false, snapshot.isDescriptorGroupingAvailable(Set.of()));
+		assertThrows(IllegalArgumentException.class,
+				() -> snapshot.isDescriptorGroupingAvailable(Set.of(descriptor.getId())));
+	}
+
+	@Test
+	void selectsTopicsAndRejectsInvalidBranches() {
+		Fixture fixture = new Fixture();
+		RevisionCorpusScope scope = new RevisionCorpusScope();
+		RevisionCorpus selected = scope.selectCurriculumNodes(fixture.corpus, Set.of(11L));
+		assertEquals(1, selected.getRootNodes().size());
+		assertEquals(fixture.firstUnit, selected.getRootNodes().getFirst().getCurriculumNode());
+		assertEquals(1, selected.getStatistics().getApplicablePlacements());
+		assertEquals(1, selected.getStatistics().getRenderableQuestions());
+		RevisionCorpus overlapping = scope.selectCurriculumNodes(fixture.corpus, Set.of(10L, 11L));
+		assertEquals(1, overlapping.getStatistics().getApplicablePlacements());
+		RevisionCorpus multiple = scope.selectCurriculumNodes(fixture.corpus, Set.of(11L, 21L));
+		assertEquals(2, multiple.getRootNodes().size());
+		assertEquals(2, multiple.getStatistics().getApplicablePlacements());
+		assertThrows(IllegalArgumentException.class, () -> scope.selectCurriculumNodes(fixture.corpus, Set.of()));
+		assertThrows(IllegalArgumentException.class, () -> scope.selectCurriculumNodes(fixture.corpus, Set.of(12L)));
+		assertThrows(IllegalArgumentException.class, () -> scope.selectCurriculumNodes(fixture.corpus, Set.of(999L)));
+		assertThrows(IllegalArgumentException.class,
+				() -> scope.selectCurriculumNodes(fixture.corpus, Set.of(10L, 12L)));
 	}
 
 	private static final class Fixture {
