@@ -104,6 +104,21 @@ class RevisionCorpusScopeTest {
 		RevisionCorpus wholeTopic = scope.selectCurriculumNodes(corpus, Set.of(topic.getId(), firstSubtopic.getId()));
 		assertEquals(2, wholeTopic.getStatistics().getApplicablePlacements());
 		assertEquals(2, wholeTopic.getStatistics().getMockReservationWithheldQuestions());
+		RevisionSelectionSnapshot snapshot = new RevisionSelectionSnapshot(corpus);
+		assertEquals(fixture.chemistry, snapshot.getSubject());
+		assertEquals(scope.findSelectableNodes(corpus), snapshot.getSelectableNodes());
+		List<Set<Long>> selections = List.of(Set.of(fixture.firstUnit.getId()), Set.of(topic.getId()),
+				Set.of(firstSubtopic.getId()), Set.of(secondSubtopic.getId()),
+				Set.of(firstSubtopic.getId(), secondSubtopic.getId()), Set.of(topic.getId(), firstSubtopic.getId()));
+
+		// Every interactive selection must agree with the full export pipeline.
+		for (Set<Long> selection : selections) {
+			assertEquals(planner.isDescriptorGroupingAvailable(scope.selectCurriculumNodes(corpus, selection)),
+					snapshot.isDescriptorGroupingAvailable(selection));
+		}
+		assertEquals(false, snapshot.isDescriptorGroupingAvailable(Set.of()));
+		assertThrows(IllegalArgumentException.class,
+				() -> snapshot.isDescriptorGroupingAvailable(Set.of(descriptor.getId())));
 	}
 
 	@Test

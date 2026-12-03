@@ -31,7 +31,10 @@ import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.ExamBooklet;
 import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.model.Subtopic;
 import au.edu.eq.questionbank.model.SyllabusVersion;
+import au.edu.eq.questionbank.model.Topic;
+import au.edu.eq.questionbank.model.Unit;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamImporter;
 import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
 import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
@@ -44,6 +47,7 @@ import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBoxTreeItem;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
@@ -521,6 +525,57 @@ class ExportWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(dialog.lookup("#pdf-export-destination") != null);
 		robot.interact(((Button) dialog.lookupButton(ButtonType.CANCEL))::fire);
 		waitForDialogHidden(robot, "Export Revision PDF");
+	}
+
+	@Test
+	void revisionPdfSelectorLoadsOnceAcrossSelectionChanges(FxRobot robot) throws Exception {
+		Path csv = Files.createTempDirectory("revision-selector-diagnostics-").resolve("performance.csv");
+		setField(application, "performanceRecorder", new PerformanceRecorder(true, csv));
+		Subject chemistry = selectWorkingSubject(robot);
+		SqliteDatabase database = new SqliteDatabase(databasePath);
+		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(database);
+		SqliteCurriculumWriter curriculumWriter = new SqliteCurriculumWriter(database);
+		SyllabusVersion syllabus = curriculum.findVersionsForSubject(chemistry).stream()
+				.filter(SyllabusVersion::isCurrent).findFirst().orElseThrow();
+		CurriculumNode firstClassification = curriculum.findByCode(syllabus, "1.1.1").orElseThrow();
+		Unit secondUnit = curriculumWriter.insertUnit(syllabus, "2", "Second Unit", 2);
+		Topic secondTopic = curriculumWriter.insertTopic(secondUnit, "2.1", "Second Topic", 1);
+		Subtopic broaderClassification = curriculumWriter.insertSubtopic(secondTopic, "2.1.1", "Broader classification",
+				1);
+		SqliteExamWriter exams = new SqliteExamWriter(database);
+		ExamBooklet booklet = new SqliteExamImporter(database, exams).importExam(chemistry, "QCAA", 2025,
+				"Revision selector test", "Paper 1", pdfDataRoot.relativize(examPdf).toString().replace('\\', '/'));
+		SqliteQuestionRepository questions = new SqliteQuestionRepository(database);
+		questions.save(booklet, "1", "", 2, List.of(new QuestionRegion(booklet, 1, 0.0, 0.0, 0.5, 1.0)),
+				firstClassification, false);
+		questions.save(booklet, "2", "", 2, List.of(new QuestionRegion(booklet, 1, 0.5, 0.0, 0.5, 1.0)),
+				broaderClassification, false);
+		MenuItem exportItem = field(application, "revisionPdfExportMenuItem", MenuItem.class);
+		Platform.runLater(exportItem::fire);
+		waitForDialogShowing(robot, "Export Revision PDF");
+		DialogPane dialog = showingDialogPane(robot, "Export Revision PDF");
+		@SuppressWarnings("unchecked")
+		TreeView<CurriculumNode> tree = (TreeView<CurriculumNode>) dialog.lookup("#pdf-export-units");
+		@SuppressWarnings("unchecked")
+		ComboBox<RevisionGroupingMode> grouping = (ComboBox<RevisionGroupingMode>) dialog
+				.lookup("#pdf-export-grouping");
+		CheckBoxTreeItem<CurriculumNode> secondUnitItem = (CheckBoxTreeItem<CurriculumNode>) tree.getRoot()
+				.getChildren().stream().filter(item -> item.getValue().getId() == secondUnit.getId()).findFirst()
+				.orElseThrow();
+		assertEquals(List.of(RevisionGroupingMode.SUBTOPIC), grouping.getItems());
+		for (int iteration = 0; iteration < 3; iteration++) {
+			robot.interact(() -> secondUnitItem.setSelected(false));
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> evaluateOnFx(robot, () -> grouping.getItems().contains(RevisionGroupingMode.DESCRIPTOR)));
+			robot.interact(() -> secondUnitItem.setSelected(true));
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> evaluateOnFx(robot,
+					() -> grouping.getItems().equals(List.of(RevisionGroupingMode.SUBTOPIC))));
+		}
+		robot.interact(((Button) dialog.lookupButton(ButtonType.CANCEL))::fire);
+		waitForDialogHidden(robot, "Export Revision PDF");
+		List<String[]> rows = Files.readAllLines(csv).stream().skip(1).map(line -> line.split(",", -1)).toList();
+		assertEquals(1, rows.stream().filter(row -> row[3].equals("revision.selector.prepare")).count());
+		assertEquals(1, rows.stream().filter(row -> row[3].equals("revision.selector.prepare.work")).count());
 	}
 
 	@Test

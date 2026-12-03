@@ -11,6 +11,7 @@ import java.awt.font.TextLayout;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.text.AttributedString;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -206,30 +207,42 @@ public final class PrintablePageWriter {
 		appendImage(image, fragment.pointsPerPixel());
 	}
 
-	void appendRevisionText(String text) throws IOException {
-		Objects.requireNonNull(text, "text");
+	void appendRevisionGroup(List<RevisionBlock> blocks) throws IOException {
 		if (fonts != null) {
-			throw new IllegalStateException("Revision text requires a plain page writer");
+			throw new IllegalStateException("Revision content requires a plain page writer");
 		}
-		Font font = new Font(Font.SANS_SERIF, Font.PLAIN, 12);
-		FontRenderContext context = new FontRenderContext(null, true, true);
-		float width = PDRectangle.A4.getWidth() - 2 * leftMargin() - 4;
-		for (String paragraph : text.split("\\R", -1)) {
-			String normalised = paragraph.replace("\t", "    ").replaceAll("\\p{Cntrl}", " ");
-			if (normalised.isBlank()) {
-				continue;
+		if (blocks.isEmpty()) {
+			return;
+		}
+		float textHeight = 0;
+		float rasterHeight = 0;
+		int rasterCount = 0;
+		for (RevisionBlock block : blocks) {
+			if (block.line() != null) {
+				textHeight += block.line().height();
+			} else {
+				QuestionExtractor.RasterFragment fragment = block.raster();
+				rasterHeight += fragment.image().getHeight() * fittedRevisionScale(fragment);
+				rasterCount++;
 			}
+		}
+		float availableForImages = availableHeight() - textHeight - rasterCount * GAP - 0.5f;
+		if (availableForImages < 0 || (rasterCount > 0 && availableForImages <= 0)) {
+			throw new IOException("Revision content cannot fit together on one page");
+		}
 
-			// Break long curriculum descriptions and answer text at readable
-			// boundaries rather than letting text extend beyond the page.
-			AttributedString attributed = new AttributedString(normalised);
-			attributed.addAttribute(TextAttribute.FONT, font);
-			LineBreakMeasurer measurer = new LineBreakMeasurer(attributed.getIterator(), context);
-			while (measurer.getPosition() < normalised.length()) {
-				int start = measurer.getPosition();
-				TextLayout layout = measurer.nextLayout(width);
-				String line = normalised.substring(start, measurer.getPosition());
-				appendRevisionTextLine(line, layout);
+		// Keep a complete MCQ together. Reduce the physical size of its
+		// fragments proportionally only when the full group cannot fit.
+		float reduction = rasterCount == 0 ? 1.0f : Math.min(1.0f, availableForImages / rasterHeight);
+		float requiredHeight = textHeight + rasterCount * GAP + rasterHeight * reduction;
+		ensureSpace(requiredHeight + 0.25f);
+		for (RevisionBlock block : blocks) {
+			if (block.line() != null) {
+				appendRevisionTextLine(block.line());
+			} else {
+				QuestionExtractor.RasterFragment fragment = block.raster();
+				appendRasterImage(new QuestionExtractor.RasterFragment(fragment.image(),
+						fittedRevisionScale(fragment) * reduction));
 			}
 		}
 	}
@@ -239,6 +252,37 @@ public final class PrintablePageWriter {
 		// The trailing gap follows the last content item and
 		// does not need to fit inside the printable page.
 		return Float.isFinite(height) && height > GAP && height - GAP + 0.5f <= availableHeight();
+	}
+
+	List<RevisionBlock> layoutRevisionText(String text, PDFont pdfFont, Font layoutFont) {
+		Objects.requireNonNull(text, "text");
+		Objects.requireNonNull(pdfFont, "pdfFont");
+		Objects.requireNonNull(layoutFont, "layoutFont");
+		if (fonts != null) {
+			throw new IllegalStateException("Revision text requires a plain page writer");
+		}
+		List<RevisionBlock> blocks = new ArrayList<>();
+		FontRenderContext context = new FontRenderContext(null, true, true);
+		float width = PDRectangle.A4.getWidth() - 2 * leftMargin() - 4;
+		for (String paragraph : text.split("\\R", -1)) {
+			String normalised = paragraph.replace("\t", "    ").replaceAll("\\p{Cntrl}", " ");
+			if (normalised.isBlank()) {
+				continue;
+			}
+
+			// Use the requested font and size when determining line boundaries.
+			// Measurement and drawing share the same prepared line information.
+			AttributedString attributed = new AttributedString(normalised);
+			attributed.addAttribute(TextAttribute.FONT, layoutFont);
+			LineBreakMeasurer measurer = new LineBreakMeasurer(attributed.getIterator(), context);
+			while (measurer.getPosition() < normalised.length()) {
+				int start = measurer.getPosition();
+				TextLayout layout = measurer.nextLayout(width);
+				String line = normalised.substring(start, measurer.getPosition());
+				blocks.add(new RevisionBlock(new RevisionLine(line, pdfFont, layoutFont.getSize2D(), layout), null));
+			}
+		}
+		return List.copyOf(blocks);
 	}
 
 	float measureContent(float width, float height) {
@@ -278,21 +322,6 @@ public final class PrintablePageWriter {
 		nextContentMaximumHeight = reservedContentHeight;
 	}
 
-	void reserveRevisionStart(int headingLines, QuestionExtractor.RasterFragment fragment) throws IOException {
-		if (fonts != null || headingLines < 1) {
-			throw new IllegalArgumentException("Invalid revision content reservation");
-		}
-		BufferedImage image = fragment.image();
-		float headingHeight = headingLines * measureText();
-		float maximumContentHeight = availableHeight() - headingHeight - 0.5f;
-		float availableWidth = PDRectangle.A4.getWidth() - 2 * leftMargin();
-		float scale = Math.min(fragment.pointsPerPixel(),
-				Math.min(availableWidth / image.getWidth(), maximumContentHeight / image.getHeight()));
-		float contentHeight = image.getHeight() * scale;
-		reserveGroup(headingHeight + contentHeight + GAP, "Revision content");
-		nextContentMaximumHeight = contentHeight;
-	}
-
 	private void appendImage(PDImageXObject image) throws IOException {
 		appendImage(image, 1.0f);
 	}
@@ -317,45 +346,54 @@ public final class PrintablePageWriter {
 		cursorY = bottom - GAP;
 	}
 
-	private void appendRevisionTextLine(String text, TextLayout layout) throws IOException {
-		PDFont font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
-		float availableWidth = PDRectangle.A4.getWidth() - 2 * leftMargin();
+	private void appendRevisionTextLine(RevisionLine line) throws IOException {
+		float height = line.height();
+		float width = PDRectangle.A4.getWidth() - 2 * leftMargin();
+		ensureSpace(height);
+		boolean searchable = false;
 		try {
-			if (font.getStringWidth(text) * 12 / 1000 <= availableWidth) {
-				appendText(text);
-				return;
-			}
+			searchable = line.font().getStringWidth(line.text()) * line.size() / 1000 <= width;
 		} catch (IllegalArgumentException unsupportedCharacter) {
 
-			// Scientific symbols may not exist in the standard PDF font.
-			// Render that line using the available Java desktop font instead.
+			// Retain scientific symbols visually when a PDF font cannot encode them.
 		}
+		if (searchable) {
+			try (PDPageContentStream stream = new PDPageContentStream(document, page,
+					PDPageContentStream.AppendMode.APPEND, true, true)) {
+				stream.beginText();
+				stream.setFont(line.font(), line.size());
+				stream.newLineAtOffset(leftMargin(), cursorY - line.layout().getAscent() - 1);
+				stream.showText(line.text());
+				stream.endText();
+			}
+		} else {
 
-		// Rasterise only lines that cannot be represented safely as PDF text.
-		// Use a higher raster resolution while retaining the intended point size.
-		int scale = 3;
-		int imageWidth = (int) Math.ceil(availableWidth * scale);
-		int imageHeight = (int) Math.ceil((layout.getAscent() + layout.getDescent() + layout.getLeading() + 4) * scale);
-		BufferedImage image = new BufferedImage(imageWidth, imageHeight, BufferedImage.TYPE_INT_RGB);
-		Graphics2D graphics = image.createGraphics();
-		try {
-			graphics.setColor(Color.WHITE);
-			graphics.fillRect(0, 0, imageWidth, imageHeight);
-			graphics.setColor(Color.BLACK);
-			graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-			graphics.scale(scale, scale);
-			layout.draw(graphics, 1, layout.getAscent() + 1);
-		} finally {
-			graphics.dispose();
+			// Raster fallback is limited to unsupported text lines, preserving
+			// the selected typography and intended physical text size.
+			int scale = 3;
+			int imageWidth = (int) Math.floor(width * scale);
+			int imageHeight = (int) Math.ceil((height - 3) * scale);
+			BufferedImage image = new BufferedImage(imageWidth, imageHeight, BufferedImage.TYPE_INT_RGB);
+			Graphics2D graphics = image.createGraphics();
+			try {
+				graphics.setColor(Color.WHITE);
+				graphics.fillRect(0, 0, imageWidth, imageHeight);
+				graphics.setColor(Color.BLACK);
+				graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+				graphics.scale(scale, scale);
+				line.layout().draw(graphics, 1, line.layout().getAscent() + 1);
+			} finally {
+				graphics.dispose();
+			}
+			PDImageXObject raster = LosslessFactory.createFromImage(document, image);
+			float imageHeightPoints = (float) imageHeight / scale;
+			try (PDPageContentStream stream = new PDPageContentStream(document, page,
+					PDPageContentStream.AppendMode.APPEND, true, true)) {
+				stream.drawImage(raster, leftMargin(), cursorY - imageHeightPoints, (float) imageWidth / scale,
+						imageHeightPoints);
+			}
 		}
-		float height = (float) imageHeight / scale;
-		ensureSpace(height);
-		PDImageXObject raster = LosslessFactory.createFromImage(document, image);
-		try (PDPageContentStream stream = new PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND,
-				true, true)) {
-			stream.drawImage(raster, leftMargin(), cursorY - height, (float) imageWidth / scale, height);
-		}
-		cursorY -= Math.max(TEXT_HEIGHT, height) + GAP;
+		cursorY -= height;
 	}
 
 	private float availableHeight() {
@@ -382,6 +420,13 @@ public final class PrintablePageWriter {
 		if (cursorY - height < bottomMargin()) {
 			startPage();
 		}
+	}
+
+	private float fittedRevisionScale(QuestionExtractor.RasterFragment fragment) {
+		BufferedImage image = fragment.image();
+		float width = PDRectangle.A4.getWidth() - 2 * leftMargin();
+		return Math.min(fragment.pointsPerPixel(),
+				Math.min(width / image.getWidth(), (availableHeight() - GAP - 0.5f) / image.getHeight()));
 	}
 
 	private float leftMargin() {
@@ -447,5 +492,25 @@ public final class PrintablePageWriter {
 			baseline += 12;
 		}
 		PrintableExamPage.drawHorizontalRule(stream, page, left, page.getMediaBox().getWidth() - left, 209);
+	}
+
+	record RevisionLine(String text, PDFont font, float size, TextLayout layout) {
+
+		float height() {
+			return Math.max(size + 4, layout.getAscent() + layout.getDescent() + layout.getLeading() + 3) + 3;
+		}
+	}
+
+	record RevisionBlock(RevisionLine line, QuestionExtractor.RasterFragment raster) {
+
+		RevisionBlock {
+			if ((line == null) == (raster == null)) {
+				throw new IllegalArgumentException("A revision block must contain either text or an image");
+			}
+		}
+
+		static RevisionBlock image(QuestionExtractor.RasterFragment fragment) {
+			return new RevisionBlock(null, Objects.requireNonNull(fragment, "fragment"));
+		}
 	}
 }

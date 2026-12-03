@@ -15,7 +15,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.imageio.ImageIO;
@@ -32,6 +34,7 @@ import org.apache.pdfbox.pdmodel.graphics.PDXObject;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -124,6 +127,66 @@ class RevisionPdfExportServiceIntegrationTest {
 	}
 
 	@Test
+	void writesBoldHierarchyOnceAndKeepsMultipleChoiceFragmentsTogether() throws Exception {
+		Fixture fixture = createFixture(true);
+		Path destination = tempDir.resolve("formatted-revision.pdf");
+		fixture.service().export(new RevisionPdfExportRequest(fixture.subject(), destination,
+				RevisionGroupingMode.DESCRIPTOR, Set.of(fixture.unitNodeId())));
+		try (PDDocument document = Loader.loadPDF(destination.toFile())) {
+			String text = new PDFTextStripper().getText(document);
+			int answerStart = text.indexOf("Answers");
+			assertTrue(answerStart > 0);
+			String questionText = text.substring(0, answerStart);
+			String answerText = text.substring(answerStart);
+
+			// The selected Unit contains two Subtopics. Unit and Topic headings
+			// must not be repeated for the second Subtopic.
+			for (String section : List.of(questionText, answerText)) {
+				assertEquals(1, section.lines().map(String::strip).filter("Unit 3"::equals).count());
+				assertEquals(1, section.lines().map(String::strip).filter("Topic 3.1 Equilibrium"::equals).count());
+				assertEquals(1,
+						section.lines().map(String::strip).filter("Subtopic 3.1.1 Selected subtopic"::equals).count());
+				assertEquals(1, section.lines().map(String::strip).filter("Subtopic 3.1.2 Unselected subtopic"::equals)
+						.count());
+
+				// The MCQ appears before written responses within its bucket.
+				assertTrue(section.lines().map(String::strip).anyMatch("Question 1"::equals));
+				assertFalse(section.contains("Question 1 (1 mark)"));
+				assertTrue(section.contains("Question 2 (5 marks)"));
+			}
+			assertFalse(answerText.contains("Source:"));
+			assertTrue(answerText.lines().map(String::strip).anyMatch("C"::equals));
+			int multipleChoicePages = 0;
+			long multipleChoiceFragments = 0;
+			for (int index = 0; index < document.getNumberOfPages(); index++) {
+				PDPage page = document.getPage(index);
+				int fragmentsOnPage = 0;
+				for (COSName name : page.getResources().getXObjectNames()) {
+					PDXObject object = page.getResources().getXObject(name);
+					if (object instanceof PDImageXObject image
+							&& centreColour(image.getImage()) == Color.MAGENTA.getRGB()) {
+						fragmentsOnPage++;
+					}
+				}
+				if (fragmentsOnPage > 0) {
+					multipleChoicePages++;
+					multipleChoiceFragments += fragmentsOnPage;
+					PDFTextStripper stripper = new PDFTextStripper();
+					stripper.setStartPage(index + 1);
+					stripper.setEndPage(index + 1);
+					assertTrue(stripper.getText(document).lines().map(String::strip).anyMatch("Question 1"::equals));
+				}
+			}
+
+			// These two tall MCQ fragments would ordinarily occupy separate pages.
+			// The revision layout must keep both with their Question heading.
+			assertEquals(1, multipleChoicePages);
+			assertEquals(2, multipleChoiceFragments);
+			assertTypography(document);
+		}
+	}
+
+	@Test
 	void writesQuestionsThenMatchingAnswersUsingOnlySelectedCapturedPixels() throws Exception {
 		Fixture fixture = createFixture();
 		Path destination = tempDir.resolve("revision.pdf");
@@ -148,23 +211,33 @@ class RevisionPdfExportServiceIntegrationTest {
 			String answerText = text.substring(answers);
 			assertFalse(questionText.contains("Answer A"));
 			assertFalse(questionText.contains("Answer B"));
-			assertTrue(questionText.contains("Part 10a"));
-			assertTrue(questionText.contains("Part 10b"));
-			assertTrue(questionText.contains("Selected descriptor"));
+
+			// Multipart Questions retain one generated number and total marks.
+			assertFalse(questionText.contains("Part 10a"));
+			assertFalse(questionText.contains("Part 10b"));
+			assertTrue(questionText.contains("Unit 3"));
+			assertTrue(questionText.contains("Topic 3.1 Equilibrium"));
+			assertTrue(questionText.contains("Subtopic 3.1.1 Selected subtopic"));
+			assertTrue(questionText.contains("Descriptor 3.1.1.1 Selected descriptor"));
 			assertTrue(questionText.contains("Source: QCAA"));
+			assertTrue(questionText.contains("Questions 10a, 10b"));
 			assertFalse(text.contains("Unselected descriptor"));
 			assertFalse(text.contains("HIDDEN SOURCE CONTENT"));
-			int firstAnswer = answerText.indexOf("Question 1");
+			int firstAnswer = answerText.indexOf("Question 1 (5 marks)");
 			int partA = answerText.indexOf("Answer A");
 			int partB = answerText.indexOf("Answer B");
-			int secondAnswer = answerText.indexOf("Question 2");
+			int secondAnswer = answerText.indexOf("Question 2 (4 marks)");
 			assertTrue(firstAnswer >= 0);
 			assertTrue(partA > firstAnswer);
 			assertTrue(partB > partA);
 			assertTrue(secondAnswer > partB);
 			assertTrue(answerText.indexOf("Answer not yet available.") > secondAnswer);
 
-			// The Answers heading must begin on a separate page.
+			// Answers have matching numbering but no redundant part labels
+			// or source provenance.
+			assertFalse(answerText.contains("Source:"));
+			assertFalse(answerText.contains("Part 10a"));
+			assertFalse(answerText.contains("Part 10b"));
 			boolean foundAnswersPage = false;
 			List<BufferedImage> embeddedImages = new ArrayList<>();
 			for (int index = 0; index < document.getNumberOfPages(); index++) {
@@ -175,15 +248,17 @@ class RevisionPdfExportServiceIntegrationTest {
 				pageStripper.setStartPage(index + 1);
 				pageStripper.setEndPage(index + 1);
 				String pageText = pageStripper.getText(document);
-				if (pageText.contains("Answers")) {
+				if (pageText.lines().map(String::strip).anyMatch("Answers"::equals)) {
 					foundAnswersPage = true;
-					assertFalse(pageText.contains("Question 1 (5 marks)"));
-					assertFalse(pageText.contains("Question 2 (4 marks)"));
+
+					// The new section must not share a page with Questions.
+					assertFalse(pageText.contains("Source:"));
+					assertFalse(pageText.lines().map(String::strip).anyMatch("Questions"::equals));
 				}
 				for (COSName name : page.getResources().getXObjectNames()) {
 					PDXObject object = page.getResources().getXObject(name);
 
-					// A source-page Form XObject must never be embedded.
+					// Preserve the existing hidden-source-content protection.
 					assertTrue(object instanceof PDImageXObject,
 							"Unexpected embedded PDF object: " + object.getClass());
 					embeddedImages.add(((PDImageXObject) object).getImage());
@@ -191,8 +266,8 @@ class RevisionPdfExportServiceIntegrationTest {
 			}
 			assertTrue(foundAnswersPage);
 
-			// One shared context, two multipart body fragments, two tall
-			// Question fragments and one captured Answer.
+			// One shared context, two multipart fragments, two tall Question
+			// fragments and one captured Answer.
 			assertEquals(6, embeddedImages.size());
 			assertEquals(1,
 					embeddedImages.stream().filter(image -> centreColour(image) == Color.YELLOW.getRGB()).count());
@@ -200,9 +275,6 @@ class RevisionPdfExportServiceIntegrationTest {
 					embeddedImages.stream().filter(image -> centreColour(image) == Color.GREEN.getRGB()).count());
 			BufferedImage capturedQuestion = embeddedImages.stream()
 					.filter(image -> centreColour(image) == Color.RED.getRGB()).findFirst().orElseThrow();
-
-			// The selected source rectangle is exactly one inch square.
-			// Its embedded image must therefore be 300 by 300 pixels.
 			assertEquals(300, capturedQuestion.getWidth());
 			assertEquals(300, capturedQuestion.getHeight());
 			assertEquals(0,
@@ -210,8 +282,7 @@ class RevisionPdfExportServiceIntegrationTest {
 			assertEquals(1,
 					embeddedImages.stream().filter(image -> centreColour(image) == Color.ORANGE.getRGB()).count());
 
-			// Rendering at 72 DPI verifies that the 300-pixel source crop
-			// occupies approximately 72 physical PDF points, not 300 points.
+			// The higher raster resolution must not enlarge the printed content.
 			BufferedImage firstPage = new PDFRenderer(document).renderImageWithDPI(0, 72);
 			int redWidth = maximumHorizontalColourRun(firstPage, Color.RED.getRGB());
 			assertTrue(redWidth >= 70 && redWidth <= 74, "Incorrect physical scale: " + redWidth);
@@ -225,11 +296,45 @@ class RevisionPdfExportServiceIntegrationTest {
 		}
 	}
 
+	private void assertTypography(PDDocument document) throws IOException {
+		AtomicInteger boldHeadings = new AtomicInteger();
+		AtomicInteger sourceLabels = new AtomicInteger();
+		PDFTextStripper stripper = new PDFTextStripper() {
+
+			@Override
+			protected void writeString(String text, List<TextPosition> positions) throws IOException {
+				String value = text.strip();
+				if (value.startsWith("Chemistry") || value.startsWith("Unit") || value.startsWith("Topic")
+						|| value.startsWith("Subtopic") || value.startsWith("Descriptor")) {
+
+					// Inspect actual embedded text typography rather than
+					// merely testing the heading wording.
+					assertTrue(positions.getFirst().getFont().getName().toLowerCase(Locale.ROOT).contains("bold"));
+					boldHeadings.incrementAndGet();
+				}
+				if (value.startsWith("Source:")) {
+					assertEquals(8, positions.getFirst().getFontSizeInPt());
+					sourceLabels.incrementAndGet();
+				}
+				super.writeString(text, positions);
+			}
+		};
+		stripper.getText(document);
+		assertTrue(boldHeadings.get() >= 8);
+
+		// Three Question presentations, with no provenance in Answers.
+		assertEquals(3, sourceLabels.get());
+	}
+
 	private int centreColour(BufferedImage image) {
 		return image.getRGB(image.getWidth() / 2, image.getHeight() / 2);
 	}
 
 	private Fixture createFixture() throws Exception {
+		return createFixture(false);
+	}
+
+	private Fixture createFixture(boolean multipleChoice) throws Exception {
 		createSourcePdf(tempDir.resolve("questions.pdf"), Color.RED, true);
 		createSourcePdf(tempDir.resolve("answers.pdf"), Color.ORANGE, false);
 		Subject subject = new Subject(1, "Chemistry");
@@ -255,10 +360,17 @@ class RevisionPdfExportServiceIntegrationTest {
 		AnswerFile answerFile = new AnswerFile(1, exam, "Marking guide", new SourceDocument(2, "answers.pdf"));
 		partA.setAnswer(new Answer(1, "Answer A", List.of(new AnswerRegion(answerFile, 1, 0.0, 0.0, 0.5, 1.0))));
 		partB.setAnswer(new Answer(2, "Answer B", List.of()));
-		Question standalone = new Question(3, booklet, "20", "", 4,
+
+		// Reuse the tall captured fragments to exercise either ordinary
+		// written-response pagination or the indivisible MCQ layout.
+		Question standalone = new Question(3, booklet, "20", "", multipleChoice ? 1 : 4,
 				List.of(new QuestionRegion(booklet, 2, 0.0, 0.0, 1.0, 1.0),
 						new QuestionRegion(booklet, 3, 0.0, 0.0, 1.0, 1.0)),
-				selectedDescriptor, false);
+				selectedDescriptor, false, null, null,
+				multipleChoice ? QuestionResponseType.MULTIPLE_CHOICE : QuestionResponseType.WRITTEN_RESPONSE);
+		if (multipleChoice) {
+			standalone.setAnswer(new Answer(3, "C", List.of()));
+		}
 		Question outsideScope = new Question(4, booklet, "30", "", 1,
 				List.of(new QuestionRegion(booklet, 1, 0.5, 0.0, 0.5, 1.0)), unselectedDescriptor, false);
 		InMemoryCurriculumRepository curriculum = new InMemoryCurriculumRepository(List.of(subject), List.of(syllabus),
@@ -275,7 +387,7 @@ class RevisionPdfExportServiceIntegrationTest {
 				new InMemoryQuestionOutputApplicabilityRepository(), _ -> authority.get());
 		RevisionPdfExportService service = new RevisionPdfExportService(builder, new PrintableRevisionWriter(
 				new PdfStore(tempDir), new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI)));
-		return new Fixture(subject, selected.getId(), service, authority);
+		return new Fixture(subject, selected.getId(), unit.getId(), service, authority);
 	}
 
 	private void createSourcePdf(Path path, Color selectedColour, boolean tallPages) throws IOException {
@@ -349,7 +461,7 @@ class RevisionPdfExportServiceIntegrationTest {
 				Set.of(fixture.selectedNodeId()));
 	}
 
-	private record Fixture(Subject subject, long selectedNodeId, RevisionPdfExportService service,
+	private record Fixture(Subject subject, long selectedNodeId, long unitNodeId, RevisionPdfExportService service,
 			AtomicReference<ContributorCorpusScope> authority) {
 	}
 }

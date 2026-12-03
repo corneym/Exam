@@ -182,6 +182,7 @@ import au.edu.eq.questionbank.service.revision.RevisionCorpusBuilder;
 import au.edu.eq.questionbank.service.revision.RevisionCorpusStatistics;
 import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 import au.edu.eq.questionbank.service.revision.RevisionPresentationPlanner;
+import au.edu.eq.questionbank.service.revision.RevisionSelectionSnapshot;
 import au.edu.eq.questionbank.service.workpackage.ContributionExportOutcomeInspector;
 import au.edu.eq.questionbank.service.workpackage.ContributionExporter;
 import au.edu.eq.questionbank.service.workpackage.ContributorAssignmentDashboardContextResolver;
@@ -1182,35 +1183,6 @@ public class QuestionBankApplication extends Application {
 		// to return control to the Dashboard that originally launched it.
 		clearPendingLegacyQuestionImport();
 		finishLegacyQuestionImportDashboardReturn();
-	}
-
-	private boolean canOpenRevisionExport(Subject subject, ApplicationConfig config, String title) {
-		if (!allowProtectedOutput(subject, config, title)) {
-			return false;
-		}
-		CurriculumRepository repository = new SqliteCurriculumRepository(new SqliteDatabase(config.databasePath()));
-		List<SyllabusVersion> currentVersions = repository.findVersionsForSubject(subject).stream()
-				.filter(SyllabusVersion::isCurrent).toList();
-		if (currentVersions.size() == 1) {
-			return true;
-		}
-		if (currentVersions.isEmpty()) {
-
-			// Revision output is organised against the current curriculum. A newly
-			// created Subject therefore cannot enter the export dialog until a current
-			// syllabus exists.
-			showAlert(Alert.AlertType.INFORMATION, title, "Revision export is not available.", "The Working Subject "
-					+ subject.getName()
-					+ " has no current syllabus version. Add or mark a current syllabus before exporting revision material.");
-			return false;
-		}
-
-		// Multiple current versions are invalid application state. Do not allow the
-		// export builder to choose one arbitrarily.
-		showAlert(Alert.AlertType.ERROR, title, "Revision export is not available.", "The Working Subject "
-				+ subject.getName()
-				+ " has more than one current syllabus version. Resolve the curriculum state before exporting revision material.");
-		return false;
 	}
 
 	private void changeContributorAssignment(UUID assignmentId) {
@@ -6656,6 +6628,41 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void showPreparedRevisionSelection(Stage primaryStage, ApplicationConfig config,
+			RevisionExportPresentation presentation, String title, RevisionSelectionSnapshot snapshot,
+			long openingGeneration) {
+		Subject subject = snapshot.getSubject();
+		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, presentation, subject,
+				_ -> snapshot.getSelectableNodes(), (_, ids) -> snapshot.isDescriptorGroupingAvailable(ids));
+		Optional<ButtonType> result = dialog.showAndWait();
+		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
+			return;
+		}
+		if (openingGeneration != protectedOperationGeneration || !Objects.equals(subject, workingSubject)) {
+			showAlert(Alert.AlertType.WARNING, title, "Workspace context changed.", "Reopen the export dialog.");
+			return;
+		}
+		Path destinationParent = dialog.getDestinationParent();
+		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
+		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
+		if (destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
+			return;
+		}
+
+		// The selector snapshot is not used as export authority.
+		// Every output service rebuilds its own fresh corpus.
+		switch (presentation) {
+		case HTML -> startRevisionExport(primaryStage, config, subject,
+				revisionOutputDestination(destinationParent, subject, "-revision", ""), groupingMode, selectedNodeIds);
+		case SCORM -> startScormExport(primaryStage, config, subject,
+				revisionOutputDestination(destinationParent, subject, "-revision-scorm", ".zip"), groupingMode,
+				selectedNodeIds);
+		case PDF -> startRevisionPdfExport(primaryStage, config, subject,
+				revisionOutputDestination(destinationParent, subject, "-revision", ".pdf"), groupingMode,
+				selectedNodeIds);
+		}
+	}
+
 	private void showQuestionSearch(Stage primaryStage, ApplicationConfig config) {
 
 		// Ordinary Search uses the same fresh operational corpus policy as Dashboard
@@ -6866,32 +6873,7 @@ public class QuestionBankApplication extends Application {
 		if (revisionExportRunning) {
 			return;
 		}
-		Subject subject = workingSubject;
-		if (!canOpenRevisionExport(subject, config, "Export Revision HTML")) {
-			return;
-		}
-		RevisionExportService eligibilityService = createRevisionExportService(config);
-		long openingGeneration = protectedOperationGeneration;
-		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.HTML, subject,
-				eligibilityService::findExportableCurriculumNodes, eligibilityService::isDescriptorGroupingAvailable);
-		Optional<ButtonType> result = dialog.showAndWait();
-		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
-			return;
-		}
-		Subject selectedSubject = dialog.getSelectedSubject();
-		Path destinationParent = dialog.getDestinationParent();
-		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
-		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
-		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
-			return;
-		}
-		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision", "");
-		if (openingGeneration != protectedOperationGeneration) {
-			showAlert(Alert.AlertType.WARNING, "Revision export", "Workspace context changed.",
-					"Reopen the export dialog.");
-			return;
-		}
-		startRevisionExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedNodeIds);
+		showRevisionSelectionDialog(primaryStage, config, RevisionExportPresentation.HTML, "Export Revision HTML");
 	}
 
 	private void showRevisionExportSuccess(RevisionExportResult result) {
@@ -6903,64 +6885,87 @@ public class QuestionBankApplication extends Application {
 		if (revisionPdfExportRunning) {
 			return;
 		}
+		showRevisionSelectionDialog(primaryStage, config, RevisionExportPresentation.PDF, "Export Revision PDF");
+	}
+
+	private void showRevisionSelectionDialog(Stage primaryStage, ApplicationConfig config,
+			RevisionExportPresentation presentation, String title) {
 		Subject subject = workingSubject;
-		if (!canOpenRevisionExport(subject, config, "Export Revision PDF")) {
+		if (subject == null) {
+			showAlert(Alert.AlertType.WARNING, title, "Output is unavailable in the current context.",
+					"Select a Working Subject before starting output.");
 			return;
 		}
-		RevisionExportService eligibilityService = createRevisionExportService(config);
+		long request = applicationBusyOverlay.begin("Preparing revision curriculum...");
+		if (request == 0) {
+			return;
+		}
 		long openingGeneration = protectedOperationGeneration;
-		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.PDF, subject,
-				eligibilityService::findExportableCurriculumNodes, eligibilityService::isDescriptorGroupingAvailable);
-		Optional<ButtonType> result = dialog.showAndWait();
-		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
-			return;
+		PerformanceOperation operation = performanceRecorder.start("revision.selector.prepare");
+		try {
+			RevisionCorpusBuilder builder = createRevisionCorpusBuilder(config);
+			Task<RevisionSelectionSnapshot> task = new ApplicationBackgroundTask<>(() -> {
+				try (PerformanceOperation worker = performanceRecorder.start("revision.selector.prepare.work",
+						operation.id())) {
+					try {
+						RevisionSelectionSnapshot snapshot = new RevisionSelectionSnapshot(builder.build(subject));
+						worker.resultCount(snapshot.getSelectableNodes().size());
+						return snapshot;
+					} catch (RuntimeException | Error failure) {
+						worker.failed();
+						throw failure;
+					}
+				}
+			});
+			task.setOnSucceeded(_ -> {
+				boolean current = applicationBusyOverlay.owns(request)
+						&& openingGeneration == protectedOperationGeneration && Objects.equals(subject, workingSubject);
+				applicationBusyOverlay.finish(request);
+				if (!current) {
+					operation.failed();
+					operation.close();
+					return;
+				}
+				RevisionSelectionSnapshot snapshot = task.getValue();
+				operation.resultCount(snapshot.getSelectableNodes().size());
+				operation.close();
+
+				// Publish the prepared metadata only on the JavaFX thread.
+				// Checkbox changes consult this snapshot, not the database.
+				showPreparedRevisionSelection(primaryStage, config, presentation, title, snapshot, openingGeneration);
+			});
+			task.setOnFailed(_ -> {
+				boolean current = applicationBusyOverlay.owns(request)
+						&& openingGeneration == protectedOperationGeneration && Objects.equals(subject, workingSubject);
+				applicationBusyOverlay.finish(request);
+				operation.failed();
+				operation.close();
+				if (current) {
+					showAlert(Alert.AlertType.ERROR, title, "Revision export is not available.",
+							"The Working Subject " + subject.getName() + ":\n\n" + failureMessage(task.getException()));
+				}
+			});
+			task.setOnCancelled(_ -> {
+				applicationBusyOverlay.finish(request);
+				operation.failed();
+				operation.close();
+			});
+			Thread worker = new Thread(task, "revision-selector-prepare");
+			worker.setDaemon(true);
+			worker.start();
+		} catch (RuntimeException | Error failure) {
+			applicationBusyOverlay.finish(request);
+			operation.failed();
+			operation.close();
+			showAlert(Alert.AlertType.ERROR, title, "Revision export is not available.", failureMessage(failure));
 		}
-		Subject selectedSubject = dialog.getSelectedSubject();
-		Path destinationParent = dialog.getDestinationParent();
-		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
-		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
-		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
-			return;
-		}
-		if (openingGeneration != protectedOperationGeneration) {
-			showAlert(Alert.AlertType.WARNING, "Revision PDF export", "Workspace context changed.",
-					"Reopen the export dialog.");
-			return;
-		}
-		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision", ".pdf");
-		startRevisionPdfExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedNodeIds);
 	}
 
 	private void showScormExportDialog(Stage primaryStage, ApplicationConfig config) {
 		if (scormExportRunning) {
 			return;
 		}
-		Subject subject = workingSubject;
-		if (!canOpenRevisionExport(subject, config, "Export Revision SCORM")) {
-			return;
-		}
-		ScormExportService eligibilityService = createScormExportService(config);
-		long openingGeneration = protectedOperationGeneration;
-		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.SCORM, subject,
-				eligibilityService::findExportableCurriculumNodes, eligibilityService::isDescriptorGroupingAvailable);
-		Optional<ButtonType> result = dialog.showAndWait();
-		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
-			return;
-		}
-		Subject selectedSubject = dialog.getSelectedSubject();
-		Path destinationParent = dialog.getDestinationParent();
-		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
-		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
-		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
-			return;
-		}
-		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision-scorm", ".zip");
-		if (openingGeneration != protectedOperationGeneration) {
-			showAlert(Alert.AlertType.WARNING, "SCORM export", "Workspace context changed.",
-					"Reopen the export dialog.");
-			return;
-		}
-		startScormExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedNodeIds);
+		showRevisionSelectionDialog(primaryStage, config, RevisionExportPresentation.SCORM, "Export Revision SCORM");
 	}
 
 	private void showScormExportSuccess(ScormExportResult result) {
