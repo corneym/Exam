@@ -112,6 +112,7 @@ public final class ExamAssetsPane extends VBox {
 	private boolean editingExamDetails;
 	private Long lastLoadedExamId;
 	private boolean legacyImportPending;
+	private boolean legacyImportEnabled;
 	private Long newExamReturnExamId;
 	private PendingAnswerBookletEditor pendingAnswerBookletEditor;
 	private PendingQuestionBookletEditor pendingQuestionBookletEditor;
@@ -518,6 +519,20 @@ public final class ExamAssetsPane extends VBox {
 	}
 
 	/**
+	 * Controls whether new legacy Excel imports can be started from this pane.
+	 * Existing imported data and pending import work are unaffected.
+	 *
+	 * @param enabled whether the application-wide option is enabled
+	 */
+	public void setLegacyImportEnabled(boolean enabled) {
+		legacyImportEnabled = enabled;
+		if (!enabled) {
+			legacyImportCheckBox.setSelected(false);
+		}
+		updateAddNewExamState();
+	}
+
+	/**
 	 * Configures structural ownership before loading the Exam Assets workspace from
 	 * persistence.
 	 *
@@ -658,8 +673,8 @@ public final class ExamAssetsPane extends VBox {
 	}
 
 	/**
-	 * Opens Exam / Assets with ordinary creation and Legacy import available for
-	 * one authoritative Subject. The compact + control starts the chosen workflow.
+	 * Opens Exam / Assets with ordinary creation and optional Legacy import for one
+	 * authoritative Subject. The compact + control starts the chosen workflow.
 	 *
 	 * @param subject Subject that will own the new Exam
 	 * @throws SQLException          if the Subject's existing Exam hierarchy cannot
@@ -1046,7 +1061,7 @@ public final class ExamAssetsPane extends VBox {
 		if (!canBeginNewExam()) {
 			return;
 		}
-		if (legacyImportCheckBox.isSelected()) {
+		if (legacyImportEnabled && legacyImportCheckBox.isSelected()) {
 			legacyQuestionImportHandler.run();
 		} else {
 			beginNewExam();
@@ -2376,13 +2391,15 @@ public final class ExamAssetsPane extends VBox {
 
 	private void updateAddNewExamState() {
 
-		// The creation mode and its action remain visible but unavailable whenever
+		// The enabled creation mode and its action remain unavailable whenever
 		// another structural transaction currently owns the Exam/Assets workspace.
 		// This prevents an in-progress ordinary New Exam from changing into a legacy
 		// import before it is saved or cancelled.
 		boolean creationAvailable = canBeginNewExam();
 		addNewExamButton.setDisable(!creationAvailable);
-		legacyImportCheckBox.setDisable(!creationAvailable);
+		legacyImportCheckBox.setVisible(legacyImportEnabled);
+		legacyImportCheckBox.setManaged(legacyImportEnabled);
+		legacyImportCheckBox.setDisable(!legacyImportEnabled || !creationAvailable);
 	}
 
 	private void updateAnswerBookletAddState() {

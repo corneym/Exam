@@ -34,6 +34,7 @@ import au.edu.eq.questionbank.ApplicationDataLock;
 import au.edu.eq.questionbank.ApplicationPaths;
 import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.ConfigurationException;
+import au.edu.eq.questionbank.LegacyImportPreferences;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.diagnostics.PerformanceCorpusCheckpointRecorder;
@@ -317,6 +318,7 @@ public class QuestionBankApplication extends Application {
 	private MenuItem contributionImportMenuItem;
 	private MenuItem deleteSubjectMenuItem;
 	private boolean subjectDeletionEnabled;
+	private boolean legacyImportEnabled;
 
 	// Application configuration and lifecycle.
 	private ApplicationConfig applicationConfig;
@@ -3687,6 +3689,9 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void importLegacyQuestionMetadata(Stage primaryStage, ApplicationConfig config, boolean dashboardOwned) {
+		if (!legacyImportEnabled) {
+			return;
+		}
 		legacyQuestionImportDashboardOwned = dashboardOwned;
 		if (workingSubject == null) {
 			showAlert(Alert.AlertType.WARNING, "Legacy Question Import", "No Working Subject is selected.",
@@ -3933,6 +3938,7 @@ public class QuestionBankApplication extends Application {
 				(exam, sourcePath, name, questionFormat, expectedQuestionCount, legacyPaperCode,
 						answerFile) -> importQuestionBookletFromExamAssets(exam, sourcePath, name, questionFormat,
 								expectedQuestionCount, legacyPaperCode, answerFile, config));
+		examAssetsPane.setLegacyImportEnabled(legacyImportEnabled);
 		examAssetsPane.setLegacyQuestionImportHandler(this::showLegacyQuestionImportFromExamAssets);
 		workingSubjectExamAssetsSnapshotLoader = subject -> {
 			try {
@@ -6529,7 +6535,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showLegacyQuestionImportFromExamAssets() {
-		if (!allowExamAssetsTransition()) {
+		if (!legacyImportEnabled || !allowExamAssetsTransition()) {
 			return;
 		}
 		if (isWorkingSubjectSnapshotExportRestricted()) {
@@ -6653,7 +6659,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		OptionsDialog dialog = new OptionsDialog(primaryStage, config.dataRoot(), currentDiagnosticsPreference,
-				subjectDeletionEnabled);
+				subjectDeletionEnabled, legacyImportEnabled);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6663,6 +6669,11 @@ public class QuestionBankApplication extends Application {
 			boolean diagnosticsEnabled = dialog.isPerformanceDiagnosticsEnabled();
 			boolean dataRootChanged = !dataRoot.equals(config.dataRoot());
 			boolean diagnosticsChanged = diagnosticsEnabled != currentDiagnosticsPreference;
+			if (dialog.isLegacyImportEnabled() != legacyImportEnabled) {
+				LegacyImportPreferences.save(applicationPropertiesFile, dialog.isLegacyImportEnabled());
+				legacyImportEnabled = dialog.isLegacyImportEnabled();
+				examAssetsPane.setLegacyImportEnabled(legacyImportEnabled);
+			}
 			setSubjectDeletionEnabled(dialog.isSubjectDeletionEnabled());
 			if (!dataRootChanged && !diagnosticsChanged) {
 				return;
@@ -6679,6 +6690,9 @@ public class QuestionBankApplication extends Application {
 			Runnable completionAction = restart ? applicationRestartAction : applicationExitAction;
 			requestApplicationShutdown(primaryStage,
 					() -> completeOptionsChange(dataRoot, dataRootChanged, diagnosticsEnabled, completionAction));
+		} catch (IOException exception) {
+			showAlert(Alert.AlertType.ERROR, "Options", "Could not save the application options.",
+					failureMessage(exception));
 		} catch (IllegalArgumentException exception) {
 			showAlert(Alert.AlertType.ERROR, "Options", "The data location is invalid.", exception.getMessage());
 		}
@@ -7169,6 +7183,12 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startApplication(Stage primaryStage, ApplicationConfig config) throws SQLException {
+		legacyImportEnabled = false;
+		try {
+			legacyImportEnabled = LegacyImportPreferences.load(applicationPropertiesFile);
+		} catch (IOException | RuntimeException failure) {
+			System.err.println("Could not read legacy Excel import preference: " + failure.getClass().getSimpleName());
+		}
 		boolean diagnosticsPreference = false;
 		try {
 			diagnosticsPreference = PerformanceDiagnosticsPreferences.load(applicationPropertiesFile);

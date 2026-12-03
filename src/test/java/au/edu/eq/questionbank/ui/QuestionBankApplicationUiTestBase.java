@@ -636,6 +636,9 @@ abstract class QuestionBankApplicationUiTestBase {
 		applicationConfig = new ApplicationConfig(pdfDataRoot, curriculumDataRoot, databasePath);
 		primaryStage = stage;
 		application = new QuestionBankApplication();
+		Path propertiesFile = testRoot.resolve("questionbank.properties");
+		ApplicationConfig.saveDataRoot(propertiesFile, testRoot);
+		setField(application, "applicationPropertiesFile", propertiesFile);
 
 		// Prevent ordinary TestFX sessions from recording performance data
 		// against their temporary Question databases.
