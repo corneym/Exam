@@ -79,7 +79,7 @@ Refresh supports additions, corrections, removals and managed-file replacement w
 
 ## Backup, migration and recovery
 
-The current database schema is v53 and `.examwork` package format remains v1. The #317 simplification itself did not change the then-current v52 schema or package format. Upgrade through the application migration path; never downgrade a database in place. Existing locally authoritative Subjects remain local unless authority is deliberately recorded by import. Earlier Subject-first layout migration is a separate prerequisite where applicable.
+The current database schema is v54 and `.examwork` package format remains v1. The #317 simplification itself did not change the then-current v52 schema or package format. Upgrade through the application migration path; never downgrade a database in place. Existing locally authoritative Subjects remain local unless authority is deliberately recorded by import. Earlier Subject-first layout migration is a separate prerequisite where applicable.
 
 Historical compatibility is distinct from operational support: `IMPORT_RECEIPT` archives remain recognisable and validated, but receipt acknowledgement is explicitly unavailable. Historical receipt tables, immutable triggers, migrations and multiple-return lineage remain preserved. Older assignments' optional `reconciliation_evidence` is still validated without applying its mappings; new assignments omit it. Active coordinator arrival receipts are durable intake evidence, not exchanged receipt packages.
 

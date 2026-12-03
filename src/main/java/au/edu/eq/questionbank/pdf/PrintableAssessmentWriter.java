@@ -312,17 +312,16 @@ public final class PrintableAssessmentWriter {
 
 	void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path outputDirectory,
 			FontLoader fontLoader) throws IOException {
-		generate(settings, plan, outputDirectory, fontLoader, (_, _) -> {
-		});
+		generate(settings, plan, outputDirectory, fontLoader, PrintableAssessmentWriter::saveFlattenedDocument);
 	}
 
 	void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path outputDirectory,
-			FontLoader fontLoader, PreparedDocumentInspector inspector) throws IOException {
+			FontLoader fontLoader, PreparedDocumentWriter documentWriter) throws IOException {
 		Objects.requireNonNull(settings, "settings");
 		Objects.requireNonNull(plan, "plan");
 		Objects.requireNonNull(outputDirectory, "outputDirectory");
 		Objects.requireNonNull(fontLoader, "fontLoader");
-		Objects.requireNonNull(inspector, "inspector");
+		Objects.requireNonNull(documentWriter, "documentWriter");
 		ContributorCorpusScope authority = requireOutput(plan);
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
 		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
@@ -389,7 +388,16 @@ public final class PrintableAssessmentWriter {
 				documents.put(paperTwoPath, paperTwo);
 			}
 			documents.put(guidePath, guide);
-			publishDocuments(documents, outputDirectory, plan, authority, inspector);
+			publishDocuments(documents, outputDirectory, plan, authority, documentWriter);
+		}
+	}
+
+	static void saveFlattenedDocument(Path destination, PDDocument document) throws IOException {
+
+		// CREATE_NEW prevents accidental overwriting.
+		// Only the flattened PDF reaches the filesystem.
+		try (OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
+			PrintableAssessmentFlattener.save(document, output);
 		}
 	}
 
@@ -648,7 +656,7 @@ public final class PrintableAssessmentWriter {
 	}
 
 	private void publishDocuments(Map<Path, PDDocument> documents, Path outputDirectory, PrintableAssessmentPlan plan,
-			ContributorCorpusScope authority, PreparedDocumentInspector inspector) throws IOException {
+			ContributorCorpusScope authority, PreparedDocumentWriter documentWriter) throws IOException {
 		Path parent = outputDirectory.toAbsolutePath().normalize().getParent();
 		Files.createDirectories(parent);
 		Path staging = Files.createTempDirectory(parent, ".examination-staging-");
@@ -657,7 +665,7 @@ public final class PrintableAssessmentWriter {
 			// Complete flattening privately before the final authority
 			// check. Only flattened documents are written to staging.
 			for (var document : documents.entrySet()) {
-				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()), inspector);
+				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()), documentWriter);
 			}
 			if (!authority.equals(requireOutput(plan))) {
 				throw new IOException("Corpus authority changed during examination generation. Retry generation.");
@@ -709,7 +717,7 @@ public final class PrintableAssessmentWriter {
 		return scope;
 	}
 
-	private void saveNewDocument(PDDocument document, Path destination, PreparedDocumentInspector inspector)
+	private void saveNewDocument(PDDocument document, Path destination, PreparedDocumentWriter documentWriter)
 			throws IOException {
 		try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
 
@@ -717,13 +725,7 @@ public final class PrintableAssessmentWriter {
 			// entirely in memory. Never save the intermediate PDF to disk.
 			document.save(buffer);
 			try (PDDocument prepared = Loader.loadPDF(buffer.toByteArray())) {
-				inspector.inspect(destination.getFileName().toString(), prepared);
-
-				// CREATE_NEW prevents accidental overwriting.
-				// Only the flattened PDF reaches the filesystem.
-				try (OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
-					PrintableAssessmentFlattener.save(prepared, output);
-				}
+				documentWriter.write(destination, prepared);
 			}
 		}
 	}
@@ -735,8 +737,8 @@ public final class PrintableAssessmentWriter {
 	}
 
 	@FunctionalInterface
-	interface PreparedDocumentInspector {
+	interface PreparedDocumentWriter {
 
-		void inspect(String filename, PDDocument document) throws IOException;
+		void write(Path destination, PDDocument document) throws IOException;
 	}
 }

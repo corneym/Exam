@@ -34,7 +34,7 @@ Feature requests, defects, implementation decisions and acceptance evidence are 
 - **Windows distribution:** `jpackage` application image and per-user WiX-backed MSI, containing a private Java runtime.
 - **Application home:** Corpus Dashboard with authoritative Working Subject; Exam/Assets, capture, search, curriculum and revision-output workflows.
 - **Local data:** Configurable authoritative SQLite/data root separate from program files. Managed source assets use a subject-first layout. The repository-root `data/` directory is not an authoritative runtime data store and is excluded from source tracking.
-- **Data safety:** Backup, restore, validation and sequential migration protection for existing banks; schema v52; #318 and #340 introduce no schema or package-format change.
+- **Data safety:** Backup, restore, validation and sequential migration protection for existing banks; schema v54; sequential upgrades include Subject snapshot freshness and disposed-assignment baseline protection. The `.examwork` package format remains v1.
 - **Offline exchange:** `.examwork` packages with portable identities, validated lineage and managed assets; one-way whole-Exam assignment/final return and whole-Subject snapshot/refresh workflows.
 - **Authority:** Imported Subjects are read-only; ordinary mutations are guarded at UI, service and persistence boundaries. Coordinator-side Exam locks and contributor baseline protection limit assigned work. Approved import/refresh is the authorised Subject replacement path.
 - **Dashboard preparation:** Synchronous snapshot loading and immutable collection results live in the audit service layer. Baseline identity resolution is shared with Search; JavaFX lifecycle, generation checks and publication remain in the application.
@@ -54,7 +54,7 @@ The project uses the Maven Wrapper. From Git Bash on Windows:
 ./mvnw.cmd javadoc:javadoc
 ```
 
-The GitHub Actions pipeline runs sixteen non-UI partitions, fifteen JavaFX/UI partitions and the non-UI aggregate check. Discovery-only guards verify complete, unique coverage and consistency across Maven, CI and release selections. Windows UI Verification runs the release UI partition selection without packaging an installer. The production release workflow and its Windows verification gates are described in [Release build](release-build.md). The installer signing process is **not yet implemented**.
+The GitHub Actions pipeline runs sixteen non-UI partitions, fifteen JavaFX/UI partitions and the non-UI aggregate check. Discovery-only guards verify complete, unique coverage and consistency across Maven, CI and release selections. Windows UI Verification runs the release UI partition selection without packaging an installer. Pull requests targeting `main` or `revision/**` run CI; pushes run it only on `main`, avoiding duplicate development-branch runs. Use workflow dispatch for pre-PR verification. Each test matrix permits up to eight concurrent jobs, with separate non-UI and UI Maven caches. Superseded runs are cancelled within the same event/ref; manually dispatched and pinned release runs remain independent. The production release workflow and its Windows verification gates are described in [Release build](release-build.md). The installer signing process is **not yet implemented**.
 
 ## Documentation upkeep
 

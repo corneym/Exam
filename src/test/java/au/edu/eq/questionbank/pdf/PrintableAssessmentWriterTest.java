@@ -278,7 +278,8 @@ class PrintableAssessmentWriterTest {
 		Map<String, String> intermediateText = new HashMap<>();
 		Map<String, List<ExpectedPage>> expectedPages = new HashMap<>();
 		writer.generate(settings, plan, output, (_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts(),
-				(filename, document) -> {
+				(destination, document) -> {
+					String filename = destination.getFileName().toString();
 					intermediateText.put(filename, new PDFTextStripper().getText(document));
 					expectedPages.put(filename, captureExpectedPages(document));
 					if (filename.equals("Chemistry-2027-Mock-Paper-1.pdf")) {
@@ -288,6 +289,7 @@ class PrintableAssessmentWriterTest {
 								.contains(numberedPages + " of " + numberedPages));
 						verifyAdditionalPages(document);
 					}
+					PrintableAssessmentWriter.saveFlattenedDocument(destination, document);
 				});
 		List<String> filenames = List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Paper-1.pdf",
 				"Chemistry-2027-Mock-Paper-2.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf");
@@ -851,13 +853,15 @@ class PrintableAssessmentWriterTest {
 		AtomicInteger inspected = new AtomicInteger();
 		assertThrows(IOException.class,
 				() -> writer.generate(new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
-						(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts(), (_, _) -> {
+						(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts(),
+						(destination, document) -> {
 
 							// The first flattened document has already
 							// been staged when preparation of the second fails.
 							if (inspected.incrementAndGet() == 2) {
 								throw new IOException("Simulated document preparation failure");
 							}
+							PrintableAssessmentWriter.saveFlattenedDocument(destination, document);
 						}));
 		assertEquals(2, inspected.get());
 		assertFalse(Files.exists(output));
@@ -1256,11 +1260,13 @@ class PrintableAssessmentWriterTest {
 	private Map<String, String> generateAndInspect(PrintableAssessmentWriter writer, PrintableExamSettings settings,
 			PrintableAssessmentPlan plan, Path output, PrintableAssessmentWriter.FontLoader fonts) throws IOException {
 		Map<String, String> text = new HashMap<>();
-		writer.generate(settings, plan, output, fonts, (filename, document) -> {
+		writer.generate(settings, plan, output, fonts, (destination, document) -> {
+			String filename = destination.getFileName().toString();
 
 			// Preserve the existing layout assertions without
 			// writing an intermediate PDF to the filesystem.
 			text.put(filename, new PDFTextStripper().getText(document));
+			PrintableAssessmentWriter.saveFlattenedDocument(destination, document);
 		});
 		for (String filename : text.keySet()) {
 			assertFlattenedDocument(output.resolve(filename), null);
