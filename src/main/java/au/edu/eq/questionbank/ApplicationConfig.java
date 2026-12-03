@@ -3,9 +3,11 @@ package au.edu.eq.questionbank;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
 /**
@@ -70,7 +72,9 @@ public record ApplicationConfig(Path pdfDataRoot, Path curriculumDataRoot, Path 
 
 	/**
 	 * Loads the user configuration, migrating an existing legacy configuration or
-	 * creating a default configuration when this is the first application run.
+	 * creating a default configuration when this is the first application run. A
+	 * complete file is published from the same directory before readers can use it.
+	 * If another startup publishes first, its configuration remains authoritative.
 	 *
 	 * @param propertiesFile       user-writable configuration file
 	 * @param legacyPropertiesFile former working-directory configuration file
@@ -105,21 +109,8 @@ public record ApplicationConfig(Path pdfDataRoot, Path curriculumDataRoot, Path 
 			throw new IllegalArgumentException("Configuration file must have a parent directory");
 		}
 		Files.createDirectories(configurationDirectory);
-		if (!normalisedLegacyFile.equals(normalisedPropertiesFile) && Files.isRegularFile(normalisedLegacyFile)) {
-
-			// Preserve the existing file verbatim so legacy explicit path properties are
-			// not silently converted or lost during the location migration.
-			Files.copy(normalisedLegacyFile, normalisedPropertiesFile);
-			return load(normalisedPropertiesFile);
-		}
-		ApplicationConfig config = fromDataRoot(normalisedDefaultDataRoot);
-
-		// A fresh Subject-first installation needs only the application data root.
-		// Creating empty legacy pdf/ and curriculum/ directories would falsely suggest
-		// that those locations remain part of the active storage contract.
-		Files.createDirectories(config.dataRoot());
-		saveDataRoot(normalisedPropertiesFile, normalisedDefaultDataRoot);
-		return config;
+		publishInitialConfiguration(normalisedPropertiesFile, normalisedLegacyFile, normalisedDefaultDataRoot);
+		return load(normalisedPropertiesFile);
 	}
 
 	/**
@@ -198,6 +189,35 @@ public record ApplicationConfig(Path pdfDataRoot, Path curriculumDataRoot, Path 
 		properties.remove(DATABASE_PATH_PROPERTY);
 		try (Writer writer = Files.newBufferedWriter(propertiesFile)) {
 			properties.store(writer, "Exam Question Bank configuration");
+		}
+	}
+
+	private static void publishInitialConfiguration(Path propertiesFile, Path legacyFile, Path defaultDataRoot)
+			throws IOException {
+		Path staged = Files.createTempFile(propertiesFile.getParent(), ".questionbank-", ".tmp");
+		try {
+			if (!legacyFile.equals(propertiesFile) && Files.isRegularFile(legacyFile)) {
+
+				// Preserve legacy path properties verbatim, replacing only our own staging
+				// file.
+				Files.copy(legacyFile, staged, StandardCopyOption.REPLACE_EXISTING);
+			} else {
+
+				// Fresh installations create only the Subject-first data root.
+				Files.createDirectories(defaultDataRoot);
+				saveDataRoot(staged, defaultDataRoot);
+			}
+			try {
+
+				// A same-directory move publishes the complete file without replacing an
+				// existing configuration. Never expose the file while it is being written.
+				Files.move(staged, propertiesFile);
+			} catch (FileAlreadyExistsException publishedByAnotherStartup) {
+
+				// The caller loads and validates the winning file; an invalid file still fails.
+			}
+		} finally {
+			Files.deleteIfExists(staged);
 		}
 	}
 

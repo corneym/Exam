@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.ApplicationDataLock;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.migration.CurriculumWorkbookMigrationAssignment;
 import au.edu.eq.questionbank.service.migration.DataLayoutMigrationExecutor;
@@ -40,7 +41,8 @@ public final class DataLayoutMigrationTool {
 	}
 
 	/**
-	 * Runs dry-run or apply mode.
+	 * Runs dry-run or apply mode. Apply requires exclusive ownership of the data
+	 * directory; dry-run inspection does not create or acquire a lock file.
 	 *
 	 * @param args   migration arguments
 	 * @param output normal report destination
@@ -64,52 +66,59 @@ public final class DataLayoutMigrationTool {
 		}
 		try {
 			ApplicationConfig config = loadConfiguration(arguments);
-			SqliteDatabase database = new SqliteDatabase(config.databasePath());
-			DataLayoutMigrationPlan plan = new DataLayoutMigrationPlanner(config, database,
-					arguments.workbookAssignments()).plan();
-			printPlan(config, plan, output);
-			if (!plan.migrationRequired()) {
-
-				// A successful apply against an already-current installation is also
-				// the point at which an old explicit-path configuration can be reduced
-				// to the final data.root contract.
-				if (arguments.apply()) {
-					normaliseConfiguration(arguments, config, output);
+			try (ApplicationDataLock ownership = arguments.apply() ? ApplicationDataLock.tryAcquire(config.dataRoot())
+					: null) {
+				if (arguments.apply() && ownership == null) {
+					error.println("Migration apply cannot proceed: the data directory is in use: " + config.dataRoot());
+					return 1;
 				}
-				return 0;
-			}
-			if (!plan.canApply()) {
-				output.println();
-				output.println("Migration cannot be applied until every blocker is resolved.");
-				return 1;
-			}
-			if (!arguments.apply()) {
-				output.println();
-				output.println("Dry-run only. No files, database references or configuration were changed.");
-				return 0;
-			}
-			DataLayoutMigrationResult migration = new DataLayoutMigrationExecutor(config, database).apply(plan);
-			DataLayoutMigrationFinalizationResult finalization = new DataLayoutMigrationFinalizer(config, database)
-					.finalizeMigration();
+				SqliteDatabase database = new SqliteDatabase(config.databasePath());
+				DataLayoutMigrationPlan plan = new DataLayoutMigrationPlanner(config, database,
+						arguments.workbookAssignments()).plan();
+				printPlan(config, plan, output);
+				if (!plan.migrationRequired()) {
 
-			// A successful admin run must leave the same planner used by startup with
-			// no residual old-layout work.
-			DataLayoutMigrationPlan verification = new DataLayoutMigrationPlanner(config, database).plan();
-			if (verification.migrationRequired()) {
-				throw new IllegalStateException(
-						"Migration completed its apply phase but final verification still reports migration work");
+					// A successful apply against an already-current installation is also
+					// the point at which an old explicit-path configuration can be reduced
+					// to the final data.root contract.
+					if (arguments.apply()) {
+						normaliseConfiguration(arguments, config, output);
+					}
+					return 0;
+				}
+				if (!plan.canApply()) {
+					output.println();
+					output.println("Migration cannot be applied until every blocker is resolved.");
+					return 1;
+				}
+				if (!arguments.apply()) {
+					output.println();
+					output.println("Dry-run only. No files, database references or configuration were changed.");
+					return 0;
+				}
+				DataLayoutMigrationResult migration = new DataLayoutMigrationExecutor(config, database).apply(plan);
+				DataLayoutMigrationFinalizationResult finalization = new DataLayoutMigrationFinalizer(config, database)
+						.finalizeMigration();
+
+				// A successful admin run must leave the same planner used by startup with
+				// no residual old-layout work.
+				DataLayoutMigrationPlan verification = new DataLayoutMigrationPlanner(config, database).plan();
+				if (verification.migrationRequired()) {
+					throw new IllegalStateException(
+							"Migration completed its apply phase but final verification still reports migration work");
+				}
+				normaliseConfiguration(arguments, config, output);
+				output.println();
+				output.println("Subject-first migration completed successfully.");
+				output.println("Copied managed files: " + migration.copiedFiles());
+				output.println("Reused managed files: " + migration.reusedFiles());
+				output.println("Updated Exam source paths: " + migration.updatedExamPaths());
+				output.println("Updated curriculum source paths: " + migration.updatedCurriculumSourcePaths());
+				output.println("Archived legacy files: " + finalization.archivedFiles());
+				output.println("Reused recovery-archive files: " + finalization.reusedArchiveFiles());
+				output.println("Legacy managed roots are no longer active.");
+				return 0;
 			}
-			normaliseConfiguration(arguments, config, output);
-			output.println();
-			output.println("Subject-first migration completed successfully.");
-			output.println("Copied managed files: " + migration.copiedFiles());
-			output.println("Reused managed files: " + migration.reusedFiles());
-			output.println("Updated Exam source paths: " + migration.updatedExamPaths());
-			output.println("Updated curriculum source paths: " + migration.updatedCurriculumSourcePaths());
-			output.println("Archived legacy files: " + finalization.archivedFiles());
-			output.println("Reused recovery-archive files: " + finalization.reusedArchiveFiles());
-			output.println("Legacy managed roots are no longer active.");
-			return 0;
 		} catch (Exception exception) {
 			error.println(
 					"Migration " + (arguments.apply() ? "apply" : "inspection") + " failed: " + exception.getMessage());
