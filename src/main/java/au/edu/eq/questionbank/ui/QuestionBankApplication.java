@@ -30,9 +30,11 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.ApplicationDataLock;
 import au.edu.eq.questionbank.ApplicationPaths;
 import au.edu.eq.questionbank.ApplicationVersion;
 import au.edu.eq.questionbank.ConfigurationException;
+import au.edu.eq.questionbank.LegacyImportPreferences;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.diagnostics.DashboardPerformanceScope;
 import au.edu.eq.questionbank.diagnostics.PerformanceCorpusCheckpointRecorder;
@@ -316,6 +318,7 @@ public class QuestionBankApplication extends Application {
 	private MenuItem contributionImportMenuItem;
 	private MenuItem deleteSubjectMenuItem;
 	private boolean subjectDeletionEnabled;
+	private boolean legacyImportEnabled;
 
 	// Application configuration and lifecycle.
 	private ApplicationConfig applicationConfig;
@@ -409,6 +412,9 @@ public class QuestionBankApplication extends Application {
 	private final PdfWorkspacePane pdfWorkspace = new PdfWorkspacePane();
 	private final CaptureSelectionState captureSelectionState = new CaptureSelectionState();
 	private Runnable applicationExitAction = Platform::exit;
+	private ApplicationDataLock applicationDataLock;
+	private boolean applicationStopped;
+	private boolean restartAfterStop;
 	private final Label activeExamBookletLabel = new Label("No Exam booklet selected");
 	private final Button changeExamAssetsButton = new Button("Change Exam");
 	private final StackPane corpusDashboardHost = new StackPane();
@@ -487,6 +493,13 @@ public class QuestionBankApplication extends Application {
 		progress.close();
 	}
 
+	/**
+	 * Resolves configuration and acquires directory ownership before opening data.
+	 * A duplicate launch exits quietly; genuine startup failures remain visible.
+	 *
+	 * @param stage primary application window
+	 * @throws Exception if unexpected startup or resource cleanup fails
+	 */
 	@Override
 	public void start(Stage stage) throws Exception {
 		screenAwareWindows = new ScreenAwareWindows();
@@ -507,6 +520,19 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		try {
+			applicationDataLock = ApplicationDataLock.tryAcquire(config.dataRoot());
+		} catch (IOException | RuntimeException failure) {
+			showStartupError("Data Directory Error", "Could not lock the application data directory:\n"
+					+ config.dataRoot() + "\n\n" + failure.getMessage());
+			applicationExitAction.run();
+			return;
+		}
+		if (applicationDataLock == null) {
+			applicationExitAction.run();
+			return;
+		}
+		boolean started = false;
+		try {
 			SqliteDatabase database = new SqliteDatabase(config.databasePath());
 
 			// Database schema upgrades may occur before layout inspection, but no ordinary
@@ -517,6 +543,7 @@ public class QuestionBankApplication extends Application {
 			var pendingSubjectCleanup = ManagedAssetPublicationRecovery.recoverPending(config);
 			startApplication(stage, config);
 			SubjectDeletionDialog.showPendingCleanup(stage, pendingSubjectCleanup);
+			started = true;
 		} catch (DataLayoutMigrationRequiredException e) {
 			showStartupError("Data Migration Required", """
 					This data directory still uses managed files from the pre-Sprint-14 layout.
@@ -572,16 +599,44 @@ public class QuestionBankApplication extends Application {
 
 					%s
 					""".formatted(config.databasePath(), e.getMessage()));
+		} finally {
+			if (!started) {
+				try {
+					stop();
+				} finally {
+					applicationExitAction.run();
+				}
+			}
 		}
 	}
 
 	/**
-	 * Releases application resources and invalidates outstanding Dashboard work.
+	 * Releases application resources and directory ownership. A requested restart
+	 * launches only after all cleanup and lock release have completed.
 	 *
 	 * @throws Exception if application resources cannot be closed
 	 */
 	@Override
 	public void stop() throws Exception {
+		if (applicationStopped) {
+			return;
+		}
+		applicationStopped = true;
+		try {
+			closeApplicationResources();
+		} finally {
+			if (applicationDataLock != null) {
+				applicationDataLock.close();
+				applicationDataLock = null;
+			}
+		}
+		if (restartAfterStop) {
+			restartAfterStop = false;
+			launchReplacementApplication();
+		}
+	}
+
+	private void closeApplicationResources() throws Exception {
 		stopCorpusDashboardRefreshes();
 		if (screenAwareWindows != null) {
 			screenAwareWindows.close();
@@ -3634,6 +3689,9 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void importLegacyQuestionMetadata(Stage primaryStage, ApplicationConfig config, boolean dashboardOwned) {
+		if (!legacyImportEnabled) {
+			return;
+		}
 		legacyQuestionImportDashboardOwned = dashboardOwned;
 		if (workingSubject == null) {
 			showAlert(Alert.AlertType.WARNING, "Legacy Question Import", "No Working Subject is selected.",
@@ -3880,6 +3938,7 @@ public class QuestionBankApplication extends Application {
 				(exam, sourcePath, name, questionFormat, expectedQuestionCount, legacyPaperCode,
 						answerFile) -> importQuestionBookletFromExamAssets(exam, sourcePath, name, questionFormat,
 								expectedQuestionCount, legacyPaperCode, answerFile, config));
+		examAssetsPane.setLegacyImportEnabled(legacyImportEnabled);
 		examAssetsPane.setLegacyQuestionImportHandler(this::showLegacyQuestionImportFromExamAssets);
 		workingSubjectExamAssetsSnapshotLoader = subject -> {
 			try {
@@ -5008,6 +5067,13 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void restartApplicationAfterShutdown() {
+
+		// Launch only after stop() has closed every data user and released ownership.
+		restartAfterStop = true;
+		applicationExitAction.run();
+	}
+
+	private void launchReplacementApplication() {
 		try {
 			applicationRestartService.restart();
 		} catch (IOException | RuntimeException exception) {
@@ -5018,10 +5084,6 @@ public class QuestionBankApplication extends Application {
 							The application will now close. Start Exam Question Bank manually.
 							""".formatted(failureMessage(exception)));
 		}
-
-		// Whether relaunch succeeded or failed, shutdown has already completed and the
-		// current process must not resume using closed resources.
-		applicationExitAction.run();
 	}
 
 	private void restoreBackup(Stage primaryStage, ApplicationConfig config) {
@@ -6473,7 +6535,7 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void showLegacyQuestionImportFromExamAssets() {
-		if (!allowExamAssetsTransition()) {
+		if (!legacyImportEnabled || !allowExamAssetsTransition()) {
 			return;
 		}
 		if (isWorkingSubjectSnapshotExportRestricted()) {
@@ -6597,7 +6659,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		OptionsDialog dialog = new OptionsDialog(primaryStage, config.dataRoot(), currentDiagnosticsPreference,
-				subjectDeletionEnabled);
+				subjectDeletionEnabled, legacyImportEnabled);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6607,6 +6669,11 @@ public class QuestionBankApplication extends Application {
 			boolean diagnosticsEnabled = dialog.isPerformanceDiagnosticsEnabled();
 			boolean dataRootChanged = !dataRoot.equals(config.dataRoot());
 			boolean diagnosticsChanged = diagnosticsEnabled != currentDiagnosticsPreference;
+			if (dialog.isLegacyImportEnabled() != legacyImportEnabled) {
+				LegacyImportPreferences.save(applicationPropertiesFile, dialog.isLegacyImportEnabled());
+				legacyImportEnabled = dialog.isLegacyImportEnabled();
+				examAssetsPane.setLegacyImportEnabled(legacyImportEnabled);
+			}
 			setSubjectDeletionEnabled(dialog.isSubjectDeletionEnabled());
 			if (!dataRootChanged && !diagnosticsChanged) {
 				return;
@@ -6623,6 +6690,9 @@ public class QuestionBankApplication extends Application {
 			Runnable completionAction = restart ? applicationRestartAction : applicationExitAction;
 			requestApplicationShutdown(primaryStage,
 					() -> completeOptionsChange(dataRoot, dataRootChanged, diagnosticsEnabled, completionAction));
+		} catch (IOException exception) {
+			showAlert(Alert.AlertType.ERROR, "Options", "Could not save the application options.",
+					failureMessage(exception));
 		} catch (IllegalArgumentException exception) {
 			showAlert(Alert.AlertType.ERROR, "Options", "The data location is invalid.", exception.getMessage());
 		}
@@ -7113,6 +7183,12 @@ public class QuestionBankApplication extends Application {
 	}
 
 	private void startApplication(Stage primaryStage, ApplicationConfig config) throws SQLException {
+		legacyImportEnabled = false;
+		try {
+			legacyImportEnabled = LegacyImportPreferences.load(applicationPropertiesFile);
+		} catch (IOException | RuntimeException failure) {
+			System.err.println("Could not read legacy Excel import preference: " + failure.getClass().getSimpleName());
+		}
 		boolean diagnosticsPreference = false;
 		try {
 			diagnosticsPreference = PerformanceDiagnosticsPreferences.load(applicationPropertiesFile);

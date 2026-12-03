@@ -110,6 +110,10 @@ class SqlScriptExecutorTest {
 			assertTrue(failure.getMessage().contains("statement 2"));
 			assertTrue(failure.getCause() instanceof SQLException);
 			assertTrue(failure.getCause().getMessage().contains("table_that_does_not_exist"));
+			SQLException cause = (SQLException) failure.getCause();
+			assertTrue(failure.getMessage().contains(cause.getMessage()));
+			assertEquals(cause.getErrorCode(), failure.getErrorCode());
+			assertEquals(cause.getSQLState(), failure.getSQLState());
 		}
 	}
 

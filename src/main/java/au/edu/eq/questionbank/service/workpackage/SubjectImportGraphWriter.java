@@ -1556,8 +1556,8 @@ public final class SubjectImportGraphWriter {
 			EntityType type, long localId, ExchangeRecord record, ExamWorkAssetIndex assets) throws SQLException {
 		ExchangeRecord actual = content.snapshot(connection, type, localId).record();
 		if (!record.equals(actual)) {
-			throw new SQLException("Existing contributor record differs from " + "the issued baseline: " + type + ":"
-					+ record.recordId());
+			throw new SQLException(AssignmentBaselineVerifier.describeMismatch(record, actual)
+					+ " Ask the coordinator to resolve the baseline conflict; existing records have not been overwritten.");
 		}
 		String column;
 		String table;

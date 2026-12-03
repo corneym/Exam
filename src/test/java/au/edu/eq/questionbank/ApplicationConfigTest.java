@@ -8,6 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -16,6 +21,41 @@ class ApplicationConfigTest {
 
 	@TempDir
 	Path tempDir;
+
+	@Test
+	void concurrentFirstRunsReadTheCompletePublishedConfiguration() throws Exception {
+		for (int run = 0; run < 20; run++) {
+			Path root = tempDir.resolve("first-run-" + run);
+			assertConcurrentConfiguration(root.resolve("questionbank.properties"), root.resolve("missing.properties"),
+					root.resolve("data"));
+		}
+	}
+
+	@Test
+	void concurrentLegacyMigrationPublishesOneCompleteCopy() throws Exception {
+		Path legacy = tempDir.resolve("legacy.properties");
+		Path dataRoot = tempDir.resolve("legacy-data");
+
+		// Make the copy long enough to expose a reader of a partially written file;
+		// the required property is deliberately at the end.
+		String content = "# retained legacy configuration\n".repeat(100_000) + "data.root="
+				+ dataRoot.toString().replace('\\', '/') + "\n";
+		Files.writeString(legacy, content);
+		Path userFile = tempDir.resolve("user/questionbank.properties");
+		assertConcurrentConfiguration(userFile, legacy, tempDir.resolve("unused-default"));
+		assertEquals(content, Files.readString(userFile));
+		assertEquals(content, Files.readString(legacy));
+		assertEquals(dataRoot, ApplicationConfig.load(userFile).dataRoot());
+	}
+
+	@Test
+	void firstRunDoesNotReplaceAnExistingInvalidConfiguration() throws Exception {
+		Path userFile = tempDir.resolve("questionbank.properties");
+		Files.writeString(userFile, "invalid=true\n");
+		assertThrows(ConfigurationException.class, () -> ApplicationConfig.loadOrCreate(userFile,
+				tempDir.resolve("missing.properties"), tempDir.resolve("unused-default")));
+		assertEquals("invalid=true\n", Files.readString(userFile));
+	}
 
 	@Test
 	void loadOrCreateCreatesFirstRunConfigurationAndSubjectFirstDataRoot() throws IOException {
@@ -132,5 +172,33 @@ class ApplicationConfigTest {
 		assertEquals(tempDir.resolve("exams").toAbsolutePath().normalize(), config.pdfDataRoot());
 		assertEquals(tempDir.resolve("curriculum").toAbsolutePath().normalize(), config.curriculumDataRoot());
 		assertEquals(tempDir.resolve("questionbank.db").toAbsolutePath().normalize(), config.databasePath());
+	}
+
+	private void assertConcurrentConfiguration(Path userFile, Path legacy, Path defaultRoot) throws Exception {
+		CountDownLatch ready = new CountDownLatch(4);
+		CountDownLatch start = new CountDownLatch(1);
+		try (var executor = Executors.newFixedThreadPool(4)) {
+			var results = new ArrayList<Future<ApplicationConfig>>();
+			for (int worker = 0; worker < 4; worker++) {
+				results.add(executor.submit(() -> {
+					ready.countDown();
+					assertTrue(start.await(10, TimeUnit.SECONDS));
+					return ApplicationConfig.loadOrCreate(userFile, legacy, defaultRoot);
+				}));
+			}
+			try {
+				assertTrue(ready.await(10, TimeUnit.SECONDS));
+			} finally {
+				start.countDown();
+			}
+			ApplicationConfig published = results.getFirst().get(20, TimeUnit.SECONDS);
+			for (var result : results) {
+				assertEquals(published, result.get(20, TimeUnit.SECONDS));
+			}
+			assertEquals(published, ApplicationConfig.load(userFile));
+		}
+		try (var files = Files.list(userFile.getParent())) {
+			assertFalse(files.anyMatch(path -> path.getFileName().toString().endsWith(".tmp")));
+		}
 	}
 }

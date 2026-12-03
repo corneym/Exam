@@ -17,7 +17,7 @@ import javafx.stage.DirectoryChooser;
 import javafx.stage.Stage;
 
 /**
- * Edits application filesystem options.
+ * Edits application options.
  */
 final class OptionsDialog extends Dialog<ButtonType> {
 
@@ -26,9 +26,11 @@ final class OptionsDialog extends Dialog<ButtonType> {
 	private static final int FORM_PADDING = 10;
 	private final TextField dataRootField = new TextField();
 	private final CheckBox diagnosticsCheckBox = new CheckBox("Collect routine performance diagnostics");
+	private final CheckBox legacyImportCheckBox = new CheckBox("Enable legacy Excel import");
 	private final CheckBox subjectDeletionCheckBox = new CheckBox("Enable Subject Deletion");
 
-	OptionsDialog(Stage owner, Path currentDataRoot, boolean diagnosticsEnabled, boolean subjectDeletionEnabled) {
+	OptionsDialog(Stage owner, Path currentDataRoot, boolean diagnosticsEnabled, boolean subjectDeletionEnabled,
+			boolean legacyImportEnabled) {
 		if (owner == null) {
 			throw new NullPointerException("owner");
 		}
@@ -65,6 +67,12 @@ final class OptionsDialog extends Dialog<ButtonType> {
 		Label deletionNote = new Label("Applies immediately for this session. Resets when Delete Subject is invoked.");
 		deletionNote.setWrapText(true);
 		grid.add(deletionNote, 1, 4, 2, 1);
+		legacyImportCheckBox.setId("legacy-excel-import-enabled");
+		legacyImportCheckBox.setSelected(legacyImportEnabled);
+		grid.add(legacyImportCheckBox, 1, 5, 2, 1);
+		Label legacyImportNote = new Label("Applies immediately for all Subjects and is saved for future sessions.");
+		legacyImportNote.setWrapText(true);
+		grid.add(legacyImportNote, 1, 6, 2, 1);
 		GridPane.setHgrow(dataRootField, Priority.ALWAYS);
 		getDialogPane().setContent(grid);
 	}
@@ -89,6 +97,10 @@ final class OptionsDialog extends Dialog<ButtonType> {
 
 	boolean isPerformanceDiagnosticsEnabled() {
 		return diagnosticsCheckBox.isSelected();
+	}
+
+	boolean isLegacyImportEnabled() {
+		return legacyImportCheckBox.isSelected();
 	}
 
 	boolean isSubjectDeletionEnabled() {

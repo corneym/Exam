@@ -59,7 +59,7 @@ class SqliteSubjectDeletionSchemaTest {
 		}
 		database.initialiseSchema();
 		database.initialiseSchema();
-		assertEquals(53, database.schemaVersion());
+		assertEquals(SqliteDatabase.latestSchemaVersion(), database.schemaVersion());
 		database.verifySchema();
 		database.verifyIntegrity();
 		try (var connection = database.openConnection();
