@@ -1141,6 +1141,7 @@ public final class HistoricalSchemaFixture {
 	 * @throws SQLException if cleanup fails
 	 */
 	public static void removeVersion53Objects(Statement statement) throws SQLException {
+		removeVersion54Objects(statement);
 		List<String> triggers = new ArrayList<>();
 		try (var query = statement.getConnection().createStatement();
 				var rows = query.executeQuery(
@@ -1164,6 +1165,19 @@ public final class HistoricalSchemaFixture {
 				"subject_deletion_states")) {
 			statement.execute("DROP TABLE " + table);
 		}
+	}
+
+	/**
+	 * Removes detached assignment evidence before reconstructing a historical schema.
+	 *
+	 * @param statement historical fixture connection
+	 * @throws SQLException if cleanup fails
+	 */
+	public static void removeVersion54Objects(Statement statement) throws SQLException {
+		for (String suffix : List.of("preserve_session", "insert", "update", "delete")) {
+			statement.execute("DROP TRIGGER IF EXISTS trg_disposed_assignment_" + suffix);
+		}
+		statement.execute("DROP TABLE IF EXISTS disposed_assignment_baselines");
 	}
 
 	private static void dropAssignmentTriggers(Statement statement, String pattern) throws SQLException {

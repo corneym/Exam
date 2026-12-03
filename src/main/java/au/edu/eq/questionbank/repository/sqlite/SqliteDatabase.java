@@ -26,7 +26,7 @@ import java.util.stream.Stream;
  */
 public final class SqliteDatabase {
 
-	private static final int LATEST_SCHEMA_VERSION = 53;
+	private static final int LATEST_SCHEMA_VERSION = 54;
 	private static final List<String> VERSION_ONE_TABLES = List.of("schema_version", "subjects", "syllabus_versions",
 			"curriculum_nodes", "exam_providers", "source_documents", "exams", "exam_booklets", "questions",
 			"question_regions", "answer_files", "answers", "answer_regions");
@@ -1012,6 +1012,9 @@ public final class SqliteDatabase {
 		if (version >= 53) {
 			verifyVersion53SubjectDeletion(connection);
 		}
+		if (version >= 54) {
+			verifyVersion54DisposedAssignmentBaselines(connection);
+		}
 	}
 
 	private void verifyTableColumns(Connection connection, String tableName, List<ColumnRequirement> columnRequirements)
@@ -1992,6 +1995,18 @@ public final class SqliteDatabase {
 				"contributor receipt acknowledgement",
 				detached ? new String[] { "/db/migration-v42-to-v43.sql", "/db/migration-v49-to-v50.sql" }
 						: new String[] { "/db/migration-v42-to-v43.sql" });
+	}
+
+	private void verifyVersion54DisposedAssignmentBaselines(Connection connection) throws SQLException {
+		verifyTableSchema(connection, "disposed_assignment_baselines",
+				List.of(column("operation_id", true, 1), column("master_installation_id", true, 0),
+						column("subject_portable_id", true, 0), column("exam_portable_id", true, 0),
+						column("issued_at", true, 0), column("baseline_snapshot_id", true, 0),
+						column("records_sha256", true, 0), column("assets_sha256", true, 0),
+						column("baseline_records", true, 0), column("baseline_assets", true, 0)),
+				List.of(foreignKey("operation_id", "corpus_disposal_operations", "operation_id")), List.of());
+		SqliteMigrationTriggerVerifier.verify(connection, "trg_disposed_assignment_", "disposed assignment baseline",
+				"/db/migration-v53-to-v54.sql");
 	}
 
 	private void verifyVersion53SubjectDeletion(Connection connection) throws SQLException {

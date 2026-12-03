@@ -45,6 +45,12 @@ import au.edu.eq.questionbank.service.workpackage.WorkAssignmentArchiveStager.St
  * contributor work.
  *
  * <p>
+ * Changed curriculum may replace retained caches only after every affected
+ * assignment has been removed unchanged and no independent Subject data relies
+ * on it. Existing disposal recovery retains their immutable baselines and replay
+ * evidence; disposed assignments require a newly issued package to resume work.
+ *
+ * <p>
  * This service does not implement Dashboard controls or ordinary capture writer
  * restrictions. Those must use the persisted assignment selection and mutation
  * guard.
@@ -141,6 +147,7 @@ public final class WorkAssignmentInstallationCoordinator {
 				throw new IOException("This assignment has already been submitted. "
 						+ "It cannot be reopened by importing " + "the original work package.");
 			}
+			requireNotDisposed(assignmentId);
 			var existing = sessions.find(assignmentId);
 			if (existing.isPresent()) {
 				ManagedAssetPublicationRecovery.recoverPending(config, lock);
@@ -176,6 +183,7 @@ public final class WorkAssignmentInstallationCoordinator {
 				throw new PackageFormatException(
 						"Exam Provider reconciliation changed after review. " + "Review the assignment again.");
 			}
+			new RemovedAssignmentCurriculumRelease(config, database).releaseIfRequired(inspection, required, lock);
 			releaseSupersededAssignments(inspection, lock);
 			ManagedAssetPublicationRecovery.recoverPending(config, lock);
 			return installNew(source, inspection, required, lock);
@@ -294,6 +302,23 @@ public final class WorkAssignmentInstallationCoordinator {
 		return new LocalIds(requiredLocalId(installed, EntityType.SUBJECT, subject),
 				requiredLocalId(installed, EntityType.EXAM, exam),
 				requiredLocalId(installed, EntityType.SYLLABUS_VERSION, currentSyllabus), legacySyllabus);
+	}
+
+	private void requireNotDisposed(UUID assignmentId) throws SQLException, PackageFormatException {
+		try (Connection connection = database.openConnection();
+				PreparedStatement statement = connection.prepareStatement("""
+						SELECT 1 FROM corpus_disposal_operations
+						WHERE policy = 'CONTRIBUTOR_ASSIGNMENT' AND scope_id = ?
+						  AND state IN ('DATABASE_RELEASED', 'VERIFIED')
+						""")) {
+			statement.setString(1, assignmentId.toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				if (rows.next()) {
+					throw new PackageFormatException("This removed assignment has been superseded and its working "
+							+ "corpus disposed. Import a newly issued assignment from the coordinator.");
+				}
+			}
+		}
 	}
 
 	private void releaseSupersededAssignments(WorkAssignmentPackageInspector.Inspection incoming,

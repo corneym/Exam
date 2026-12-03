@@ -98,7 +98,14 @@ final class WorkAssignmentInstallationAuthority {
 				  AND entity.authority_installation_id = ?
 				  AND entity.reattachable = 1
 				LIMIT 1
-				""", exam, origin);
+				""", exam, origin) || exists(connection, """
+				SELECT 1 FROM disposed_assignment_baselines baseline
+				JOIN corpus_disposal_operations operation USING (operation_id)
+				WHERE baseline.master_installation_id = ?
+				  AND baseline.subject_portable_id = ?
+				  AND operation.state IN ('DATABASE_RELEASED', 'VERIFIED')
+				LIMIT 1
+				""", origin, subject);
 	}
 
 	private UUID installationId(Connection connection) throws SQLException {

@@ -175,9 +175,24 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 			return false;
 		}
 		Set<Long> syllabusIds = new HashSet<>();
-		syllabusIds.add(session.currentSyllabusLocalId());
-		if (session.legacySyllabusLocalId() != null) {
-			syllabusIds.add(session.legacySyllabusLocalId());
+		// The issued dependency graph includes every Subject syllabus, not only
+		// the two versions selected for capture. Retain any independently added version.
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT version.id, identity.portable_id
+				FROM syllabus_versions version
+				JOIN portable_entity_identities identity
+				  ON identity.entity_type = 'SYLLABUS_VERSION' AND identity.local_id = version.id
+				WHERE version.subject_id = ? AND identity.retired = 0
+				""")) {
+			statement.setLong(1, session.subjectLocalId());
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					if (baseline.containsKey(new BaselineKey(EntityType.SYLLABUS_VERSION,
+							parseUuid(rows.getString(2), "syllabus identity")))) {
+						syllabusIds.add(rows.getLong(1));
+					}
+				}
+			}
 		}
 		Set<Long> nodeIds = new HashSet<>();
 		for (long syllabusId : syllabusIds) {

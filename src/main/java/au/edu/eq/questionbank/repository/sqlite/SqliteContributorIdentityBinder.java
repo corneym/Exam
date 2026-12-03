@@ -300,16 +300,25 @@ public final class SqliteContributorIdentityBinder {
 				boolean evicted = false;
 				while (rows.next()) {
 					evicted = true;
+					// Curriculum and shared PDFs belong to the issuing Subject, not
+					// exclusively to the Exam that happened to release their cache.
+					boolean sharedDependency = scope != null
+							&& switch (binding.entityType()) {
+							case SYLLABUS_VERSION, CURRICULUM_NODE, CURRICULUM_MAPPING, SOURCE_DOCUMENT -> true;
+							default -> false;
+							}
+							&& hasDisposedSubjectEvidence(binding, scope);
 					if (scope == null || rows.getInt("reattachable") != 1
 							|| !binding.entityType().name().equals(rows.getString("entity_type"))
 							|| !scope.masterInstallationId().toString()
 									.equals(rows.getString("authority_installation_id"))
-							|| !scope.examPortableId().toString().equals(rows.getString("operation_exam_portable_id"))
+							|| (!sharedDependency && !scope.examPortableId().toString()
+									.equals(rows.getString("operation_exam_portable_id")))
 							|| (rows.getString("master_installation_id") != null && !scope.masterInstallationId()
 									.toString().equals(rows.getString("master_installation_id")))
 							|| (rows.getString("subject_portable_id") != null && !scope.subjectPortableId().toString()
 									.equals(rows.getString("subject_portable_id")))
-							|| (rows.getString("exam_portable_id") != null
+							|| (!sharedDependency && rows.getString("exam_portable_id") != null
 									&& !scope.examPortableId().toString().equals(rows.getString("exam_portable_id")))) {
 						throw new SQLException("Cache-evicted identity authority does not match the assignment");
 					}
@@ -317,6 +326,28 @@ public final class SqliteContributorIdentityBinder {
 				if (evicted && scope == null) {
 					throw new SQLException("Cannot reuse a cache-evicted identity outside assignment installation");
 				}
+			}
+		}
+	}
+
+	private boolean hasDisposedSubjectEvidence(Binding binding, ReattachmentScope scope) throws SQLException {
+		// Later verified baseline evidence can establish Subject ownership for
+		// older 1.3.4 evictions that retained only the releasing Exam identity.
+		try (PreparedStatement statement = connection.prepareStatement("""
+				SELECT 1 FROM portable_entity_cache_evictions eviction
+				JOIN disposed_assignment_baselines baseline USING (operation_id)
+				WHERE eviction.portable_id = ? AND eviction.entity_type = ?
+				  AND eviction.reattachable = 1 AND eviction.authority_installation_id = ?
+				  AND baseline.master_installation_id = ? AND baseline.subject_portable_id = ?
+				LIMIT 1
+				""")) {
+			statement.setString(1, binding.portableId().toString());
+			statement.setString(2, binding.entityType().name());
+			statement.setString(3, scope.masterInstallationId().toString());
+			statement.setString(4, scope.masterInstallationId().toString());
+			statement.setString(5, scope.subjectPortableId().toString());
+			try (ResultSet rows = statement.executeQuery()) {
+				return rows.next();
 			}
 		}
 	}
