@@ -1627,6 +1627,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void emptyDashboardAllowsLegacyImportBeforeAnyExamAndCancellationPreservesEmptyCorpus(FxRobot robot)
 			throws Exception {
+		LegacyImportOptionsWorkflowTest.changeOption(robot, primaryStage, false, true, true);
 		ComboBox<Subject> subjects = comboBox(robot, "#curriculum-subject");
 		robot.interact(() -> subjects.getSelectionModel().selectFirst());
 		SqliteExamWriter writer = new SqliteExamWriter(new SqliteDatabase(databasePath));
@@ -1695,6 +1696,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 	@Test
 	void examAssetsLegacyImportActionUsesExistingDialogAndStaysInWorkspaceOnCancel(FxRobot robot) throws Exception {
+		LegacyImportOptionsWorkflowTest.changeOption(robot, primaryStage, false, true, true);
 		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2025, "External Assessment", "Paper 1",
 				ExamBookletQuestionFormat.MIXED);
 		WaitForAsyncUtils.asyncFx(() -> {
