@@ -95,6 +95,7 @@ public final class RevisionCorpusBuilder {
 	 *
 	 * @param subject subject to assemble for revision
 	 * @return curriculum hierarchy with eligible Question placements and statistics
+	 * @throws NullPointerException  if subject is null
 	 * @throws IllegalStateException if output authority or reservation eligibility
 	 *                               cannot be established
 	 */
@@ -121,7 +122,7 @@ public final class RevisionCorpusBuilder {
 		}
 
 		// Apply all output eligibility rules before freezing the curriculum tree.
-		Map<Long, Set<Long>> mockReservationWithheldByUnit = placeQuestions(subject, currentVersion, nodesById, scope,
+		Map<Long, Set<Long>> mockReservationWithheldByNode = placeQuestions(subject, currentVersion, nodesById, scope,
 				mockReservationSnapshot);
 		List<RevisionCorpusNode> rootNodes = new ArrayList<RevisionCorpusNode>();
 
@@ -131,7 +132,7 @@ public final class RevisionCorpusBuilder {
 			rootNodes.add(freeze(mutableRoot, revisionNumbers));
 		}
 		RevisionCorpusStatistics statistics = buildStatistics(mutableRoots, mockReservationSnapshot,
-				mockReservationWithheldByUnit);
+				mockReservationWithheldByNode);
 		return new RevisionCorpus(subject, currentVersion, rootNodes, statistics);
 	}
 
@@ -230,7 +231,7 @@ public final class RevisionCorpusBuilder {
 	}
 
 	private RevisionCorpusStatistics buildStatistics(List<MutableCorpusNode> rootNodes,
-			Set<Long> mockReservationSnapshot, Map<Long, Set<Long>> mockReservationWithheldByUnit) {
+			Set<Long> mockReservationSnapshot, Map<Long, Set<Long>> mockReservationWithheldByNode) {
 		StatisticsAccumulator accumulator = new StatisticsAccumulator();
 		for (MutableCorpusNode rootNode : rootNodes) {
 			accumulateStatistics(rootNode, accumulator);
@@ -239,7 +240,7 @@ public final class RevisionCorpusBuilder {
 				accumulator.renderableQuestionIds.size(), accumulator.missingRegionQuestionIds.size(),
 				accumulator.questionIdsWithAnswers.size(), accumulator.questionIdsWithoutAnswers.size(),
 				accumulator.sharedContextReviewQuestionIds.size(), mockReservationSnapshot,
-				mockReservationWithheldByUnit);
+				mockReservationWithheldByNode);
 	}
 
 	private SyllabusVersion findCurrentVersion(Subject subject) {
@@ -314,7 +315,7 @@ public final class RevisionCorpusBuilder {
 
 	private Map<Long, Set<Long>> placeQuestions(Subject subject, SyllabusVersion currentVersion,
 			Map<Long, MutableCorpusNode> nodesById, ContributorCorpusScope scope, Set<Long> mockReservationSnapshot) {
-		Map<Long, Set<Long>> mockReservationWithheldByUnit = new HashMap<>();
+		Map<Long, Set<Long>> mockReservationWithheldByNode = new HashMap<>();
 		List<QuestionRetrievalResult> results = questionRetrievalService.findQuestionsApplicableTo(subject);
 		if (results == null) {
 			throw new IllegalStateException("Question retrieval service returned null");
@@ -354,14 +355,9 @@ public final class RevisionCorpusBuilder {
 				}
 				if (mockReservationSnapshot.contains(question.getId())) {
 
-					// Count only placements that would otherwise have been
-					// included. Record identifiers by Unit so selected-Unit
-					// statistics can deduplicate withheld Questions.
-					CurriculumNode unit = currentNode;
-					while (unit.getParent() != null) {
-						unit = unit.getParent();
-					}
-					mockReservationWithheldByUnit.computeIfAbsent(unit.getId(), _ -> new HashSet<>())
+					// Record otherwise-applicable withheld Questions at their exact
+					// placement so every hierarchical scope can count them accurately.
+					mockReservationWithheldByNode.computeIfAbsent(currentNode.getId(), _ -> new HashSet<>())
 							.add(question.getId());
 					continue;
 				}
@@ -370,7 +366,7 @@ public final class RevisionCorpusBuilder {
 				target.questionsById.putIfAbsent(question.getId(), question);
 			}
 		}
-		return mockReservationWithheldByUnit;
+		return mockReservationWithheldByNode;
 	}
 
 	private List<CurriculumNode> requireNodes(List<CurriculumNode> nodes, String message) {

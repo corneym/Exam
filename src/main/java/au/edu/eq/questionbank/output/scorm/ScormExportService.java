@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.model.Unit;
 import au.edu.eq.questionbank.output.revision.RevisionExportIdentity;
@@ -17,6 +18,7 @@ import au.edu.eq.questionbank.output.revision.RevisionExportProgressListener;
 import au.edu.eq.questionbank.output.revision.RevisionExportRequest;
 import au.edu.eq.questionbank.output.revision.RevisionExportResult;
 import au.edu.eq.questionbank.output.revision.RevisionExportService;
+import au.edu.eq.questionbank.service.revision.RevisionGroupingMode;
 
 /**
  * Coordinates generation of a complete SCORM 1.2 revision ZIP.
@@ -84,14 +86,16 @@ public final class ScormExportService {
 	 * validates the SCORM files, then publishes the completed ZIP after
 	 * revalidating output authority and annual mock examination reservations.
 	 *
-	 * @param request  export Subject and destination
+	 * @param request  export Subject, curriculum selection and destination
 	 * @param progress listener for revision and packaging progress
 	 * @return completed export result
-	 * @throws IOException           if content generation, validation, packaging,
-	 *                               publication or workspace cleanup fails
-	 * @throws IllegalStateException if authority or reservation eligibility cannot
-	 *                               be established or has changed
-	 * @throws NullPointerException  if either argument is null
+	 * @throws IOException              if content generation, validation,
+	 *                                  packaging, publication or workspace cleanup
+	 *                                  fails
+	 * @throws IllegalStateException    if authority or reservation eligibility
+	 *                                  cannot be established or has changed
+	 * @throws IllegalArgumentException if the curriculum selection is invalid
+	 * @throws NullPointerException     if either argument is null
 	 */
 	public ScormExportResult export(ScormExportRequest request, RevisionExportProgressListener progress)
 			throws IOException {
@@ -115,20 +119,12 @@ public final class ScormExportService {
 			Path revisionRoot = workspace.resolve("revision");
 			progress.update("Generating revision content...", 0, 0);
 
-			// Preserve the same grouping and Unit-selection semantics as HTML.
-			RevisionExportRequest revisionRequest;
-			if (request.hasGroupingMode() && request.hasUnitSelection()) {
-				revisionRequest = new RevisionExportRequest(request.getSubject(), revisionRoot,
-						request.getGroupingMode(), request.getSelectedUnitIds());
-			} else if (request.hasGroupingMode()) {
-				revisionRequest = new RevisionExportRequest(request.getSubject(), revisionRoot,
-						request.getGroupingMode());
-			} else if (request.hasUnitSelection()) {
-				revisionRequest = new RevisionExportRequest(request.getSubject(), revisionRoot, null,
-						request.getSelectedUnitIds());
-			} else {
-				revisionRequest = new RevisionExportRequest(request.getSubject(), revisionRoot);
-			}
+			// Pass the same curriculum scope and grouping to the HTML pipeline.
+			RevisionGroupingMode groupingMode = request.hasGroupingMode() ? request.getGroupingMode() : null;
+			Set<Long> selectedNodeIds = request.hasCurriculumSelection() ? request.getSelectedCurriculumNodeIds()
+					: null;
+			RevisionExportRequest revisionRequest = new RevisionExportRequest(request.getSubject(), revisionRoot,
+					groupingMode, selectedNodeIds);
 			RevisionExportResult revisionResult = revisionExportService.export(revisionRequest, progress);
 
 			// Inventory learning content before adding package infrastructure.
@@ -147,7 +143,7 @@ public final class ScormExportService {
 			zipWriter.write(revisionRoot, destination, () -> {
 				if (!authority.equals(revisionExportService.requireOutputScope(request.getSubject()))) {
 					throw new IllegalStateException(
-							"Corpus authority changed during SCORM generation. " + "Retry the export.");
+							"Corpus authority changed during SCORM generation. Retry the export.");
 				}
 
 				// Reuse the reservation snapshot from HTML generation rather
@@ -174,6 +170,20 @@ public final class ScormExportService {
 	}
 
 	/**
+	 * Returns selectable curriculum branches containing eligible renderable
+	 * revision content for SCORM export.
+	 *
+	 * @param subject subject whose revision corpus will be inspected
+	 * @return immutable curriculum nodes in hierarchy order
+	 * @throws NullPointerException  if subject is null
+	 * @throws IllegalStateException if output authority or eligibility cannot be
+	 *                               established
+	 */
+	public List<CurriculumNode> findExportableCurriculumNodes(Subject subject) {
+		return revisionExportService.findExportableCurriculumNodes(subject);
+	}
+
+	/**
 	 * Returns Units that contain renderable revision content for SCORM export.
 	 *
 	 * @param subject subject whose corpus will be inspected
@@ -195,15 +205,19 @@ public final class ScormExportService {
 	}
 
 	/**
-	 * Returns whether Descriptor grouping is safe within a selected Unit scope.
+	 * Returns whether Descriptor grouping is available for the selected curriculum
+	 * branches.
 	 *
-	 * @param subject         subject being considered for SCORM export
-	 * @param selectedUnitIds identifiers of Units included in the export
-	 * @return {@code true} when every renderable scoped placement is at Descriptor
-	 *         level
+	 * @param subject                   subject being considered for export
+	 * @param selectedCurriculumNodeIds selected Unit, Topic or Subtopic identifiers
+	 * @return true when every renderable scoped placement is at Descriptor level
+	 * @throws NullPointerException     if either argument is null
+	 * @throws IllegalArgumentException if the curriculum selection is invalid
+	 * @throws IllegalStateException    if output authority or eligibility cannot be
+	 *                                  established
 	 */
-	public boolean isDescriptorGroupingAvailable(Subject subject, Set<Long> selectedUnitIds) {
-		return revisionExportService.isDescriptorGroupingAvailable(subject, selectedUnitIds);
+	public boolean isDescriptorGroupingAvailable(Subject subject, Set<Long> selectedCurriculumNodeIds) {
+		return revisionExportService.isDescriptorGroupingAvailable(subject, selectedCurriculumNodeIds);
 	}
 
 	private List<Path> collectContentFiles(Path revisionRoot) throws IOException {

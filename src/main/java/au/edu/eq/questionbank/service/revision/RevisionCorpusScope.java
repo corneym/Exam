@@ -5,9 +5,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import au.edu.eq.questionbank.model.CurriculumLevel;
+import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Question;
 import au.edu.eq.questionbank.model.Unit;
 
@@ -41,6 +43,69 @@ public final class RevisionCorpusScope {
 			}
 		}
 		return List.copyOf(units);
+	}
+
+	/**
+	 * Returns selectable curriculum branches containing renderable revision
+	 * content.
+	 * <p>
+	 * Units, Topics and Subtopics are returned in hierarchy order, with parents
+	 * preceding their children. Descriptors remain available for presentation
+	 * grouping but are not independently selectable.
+	 *
+	 * @param corpus corpus to inspect
+	 * @return immutable list of selectable curriculum nodes
+	 * @throws NullPointerException if corpus is null
+	 */
+	public List<CurriculumNode> findSelectableNodes(RevisionCorpus corpus) {
+		Objects.requireNonNull(corpus, "corpus");
+		List<CurriculumNode> nodes = new ArrayList<>();
+		for (RevisionCorpusNode root : corpus.getRootNodes()) {
+			collectSelectableNodes(root, nodes);
+		}
+		return List.copyOf(nodes);
+	}
+
+	/**
+	 * Restricts a revision corpus to selected Units, Topics and Subtopics.
+	 * <p>
+	 * Selecting a node includes its complete subtree. Ancestors of individually
+	 * selected branches are retained to preserve curriculum organisation.
+	 * Overlapping selections do not duplicate placements.
+	 *
+	 * @param corpus          source revision corpus
+	 * @param selectedNodeIds identifiers of selected curriculum branches
+	 * @return immutable scoped corpus with recalculated statistics
+	 * @throws NullPointerException     if either argument or a selected identifier
+	 *                                  is null
+	 * @throws IllegalArgumentException if the selection is empty or contains an
+	 *                                  invalid, unknown or Descriptor identifier
+	 */
+	public RevisionCorpus selectCurriculumNodes(RevisionCorpus corpus, Set<Long> selectedNodeIds) {
+		Objects.requireNonNull(corpus, "corpus");
+		Objects.requireNonNull(selectedNodeIds, "selectedNodeIds");
+		if (selectedNodeIds.isEmpty()) {
+			throw new IllegalArgumentException("At least one curriculum branch must be selected");
+		}
+		Set<Long> requestedIds = Set.copyOf(selectedNodeIds);
+		if (requestedIds.stream().anyMatch(id -> id < 1)) {
+			throw new IllegalArgumentException("Selected curriculum node IDs must be positive");
+		}
+		Set<Long> foundIds = new HashSet<>();
+		List<RevisionCorpusNode> selectedRoots = new ArrayList<>();
+		for (RevisionCorpusNode root : corpus.getRootNodes()) {
+			RevisionCorpusNode selected = retainSelectedBranches(root, requestedIds, foundIds);
+			if (selected != null) {
+				selectedRoots.add(selected);
+			}
+		}
+		if (!foundIds.equals(requestedIds)) {
+			Set<Long> invalidIds = new HashSet<>(requestedIds);
+			invalidIds.removeAll(foundIds);
+			throw new IllegalArgumentException("Invalid curriculum branch selection: " + invalidIds);
+		}
+		RevisionCorpusStatistics statistics = buildStatistics(selectedRoots, corpus.getStatistics());
+		return new RevisionCorpus(corpus.getSubject(), corpus.getSyllabusVersion(), selectedRoots, statistics);
 	}
 
 	/**
@@ -123,20 +188,40 @@ public final class RevisionCorpusScope {
 	private RevisionCorpusStatistics buildStatistics(List<RevisionCorpusNode> rootNodes,
 			RevisionCorpusStatistics sourceStatistics) {
 		StatisticsAccumulator accumulator = new StatisticsAccumulator();
-		Map<Long, Set<Long>> mockReservationWithheldByUnit = new HashMap<>();
+		Map<Long, Set<Long>> mockReservationWithheldByNode = new HashMap<>();
 		for (RevisionCorpusNode root : rootNodes) {
 			accumulateStatistics(root, accumulator);
-			long unitId = root.getCurriculumNode().getId();
-			Set<Long> withheld = sourceStatistics.mockReservationWithheldByUnit().get(unitId);
-			if (withheld != null) {
-				mockReservationWithheldByUnit.put(unitId, withheld);
-			}
+			collectWithheldReservations(root, sourceStatistics.mockReservationWithheldByNode(),
+					mockReservationWithheldByNode);
 		}
 		return new RevisionCorpusStatistics(accumulator.applicablePlacements, accumulator.uniqueQuestionIds.size(),
 				accumulator.renderableQuestionIds.size(), accumulator.missingRegionQuestionIds.size(),
 				accumulator.questionIdsWithAnswers.size(), accumulator.questionIdsWithoutAnswers.size(),
 				accumulator.sharedContextReviewQuestionIds.size(), sourceStatistics.mockReservationSnapshot(),
-				mockReservationWithheldByUnit);
+				mockReservationWithheldByNode);
+	}
+
+	private void collectSelectableNodes(RevisionCorpusNode node, List<CurriculumNode> target) {
+		CurriculumNode curriculumNode = node.getCurriculumNode();
+		if (curriculumNode.getLevel() == CurriculumLevel.DESCRIPTOR || !hasRenderablePlacement(node)) {
+			return;
+		}
+		target.add(curriculumNode);
+		for (RevisionCorpusNode child : node.getChildren()) {
+			collectSelectableNodes(child, target);
+		}
+	}
+
+	private void collectWithheldReservations(RevisionCorpusNode node, Map<Long, Set<Long>> source,
+			Map<Long, Set<Long>> target) {
+		long nodeId = node.getCurriculumNode().getId();
+		Set<Long> withheld = source.get(nodeId);
+		if (withheld != null) {
+			target.put(nodeId, withheld);
+		}
+		for (RevisionCorpusNode child : node.getChildren()) {
+			collectWithheldReservations(child, source, target);
+		}
 	}
 
 	private boolean hasRenderablePlacement(RevisionCorpusNode node) {
@@ -151,6 +236,35 @@ public final class RevisionCorpusScope {
 			}
 		}
 		return false;
+	}
+
+	private RevisionCorpusNode retainSelectedBranches(RevisionCorpusNode node, Set<Long> requestedIds,
+			Set<Long> foundIds) {
+		CurriculumNode curriculumNode = node.getCurriculumNode();
+		boolean selected = curriculumNode.getLevel() != CurriculumLevel.DESCRIPTOR
+				&& requestedIds.contains(curriculumNode.getId());
+		if (selected) {
+			foundIds.add(curriculumNode.getId());
+		}
+		List<RevisionCorpusNode> selectedChildren = new ArrayList<>();
+		for (RevisionCorpusNode child : node.getChildren()) {
+			RevisionCorpusNode retained = retainSelectedBranches(child, requestedIds, foundIds);
+			if (retained != null) {
+				selectedChildren.add(retained);
+			}
+		}
+
+		// A selected branch includes its original subtree. Traversing its children
+		// first also validates any redundant descendant selections.
+		if (selected) {
+			return node;
+		}
+		if (selectedChildren.isEmpty()) {
+			return null;
+		}
+
+		// Retain ancestors only to organise explicitly selected descendants.
+		return new RevisionCorpusNode(curriculumNode, selectedChildren, List.of());
 	}
 
 	private static final class StatisticsAccumulator {

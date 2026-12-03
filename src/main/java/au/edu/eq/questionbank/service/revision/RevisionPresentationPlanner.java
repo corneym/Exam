@@ -113,6 +113,25 @@ public final class RevisionPresentationPlanner {
 		return new RevisionPresentationPlan(corpus, roots, groupingMode);
 	}
 
+	boolean hasCompleteDescriptorCoverage(RevisionCorpusNode node) {
+
+		// Metadata-only placements do not affect an export choice because
+		// they cannot appear in the generated student resource.
+		if (node.getCurriculumNode().getLevel() == CurriculumLevel.SUBTOPIC) {
+			for (RevisionQuestionPlacement placement : node.getQuestionPlacements()) {
+				if (placement.isRenderable()) {
+					return false;
+				}
+			}
+		}
+		for (RevisionCorpusNode child : node.getChildren()) {
+			if (!hasCompleteDescriptorCoverage(child)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private void addOrderedPlacements(List<RevisionQuestionPlacement> source, List<RevisionQuestionPlacement> target,
 			Set<Long> emittedQuestionIds) {
 		for (RevisionQuestionPlacement placement : orderedPlacements(source)) {
@@ -191,25 +210,6 @@ public final class RevisionPresentationPlanner {
 		members.sort(MEMBER_ORDER);
 		SharedQuestionContext sharedContext = resolveConsistentSharedContext(members, sourceQuestion);
 		return new PresentationDraft(members, sourceQuestion, sharedContext);
-	}
-
-	private boolean hasCompleteDescriptorCoverage(RevisionCorpusNode node) {
-
-		// Metadata-only placements do not affect an export choice because they cannot
-		// appear in the generated student resource.
-		if (node.getCurriculumNode().getLevel() == CurriculumLevel.SUBTOPIC) {
-			for (RevisionQuestionPlacement placement : node.getQuestionPlacements()) {
-				if (placement.isRenderable()) {
-					return false;
-				}
-			}
-		}
-		for (RevisionCorpusNode child : node.getChildren()) {
-			if (!hasCompleteDescriptorCoverage(child)) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	private List<RevisionQuestionPlacement> orderedPlacements(List<RevisionQuestionPlacement> placements) {
