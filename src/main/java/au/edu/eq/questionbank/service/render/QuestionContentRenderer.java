@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
 
 import javax.imageio.ImageIO;
@@ -63,36 +64,50 @@ public final class QuestionContentRenderer {
 	}
 
 	/**
-	 * Renders only the Question's own mixed body content.
-	 * <p>
-	 * Shared context is deliberately excluded.
+	 * Renders only the Question's mixed body content as one assembled image. Shared
+	 * Context is deliberately excluded.
 	 *
 	 * @param question Question to render
 	 * @return vertically assembled Question-body image
-	 * @throws IOException            if required source data cannot be read
+	 * @throws IOException            if required source content cannot be read
 	 * @throws NoSuchElementException if the Question has no body content
+	 * @throws NullPointerException   if question is null
 	 */
 	public BufferedImage renderQuestionBody(Question question) throws IOException {
-		if (question == null) {
-			throw new NullPointerException("question");
-		}
+		return combineImages(
+				renderQuestionBodyParts(question).stream().map(QuestionExtractor.RasterFragment::image).toList());
+	}
+
+	/**
+	 * Renders individual Question-body fragments in authoritative content order,
+	 * retaining their preferred physical scale. Linked Shared Context is excluded
+	 * and exact duplicate PDF rectangles retain first-occurrence behaviour.
+	 *
+	 * @param question Question whose body will be rendered
+	 * @return immutable ordered list of raster fragments
+	 * @throws IOException            if required source content cannot be read
+	 * @throws NoSuchElementException if the Question has no body content
+	 * @throws NullPointerException   if question is null
+	 */
+	public List<QuestionExtractor.RasterFragment> renderQuestionBodyParts(Question question) throws IOException {
+		Objects.requireNonNull(question, "question");
+
 		if (question.getContentParts().isEmpty()) {
 			throw new NoSuchElementException("Question has no content");
 		}
 
-		// An image-only Question must not require its source PDF to remain available.
 		if (!requiresPdf(question.getContentParts())) {
-			return combineImages(renderBodyParts(null, question.getContentParts(), new HashSet<>()));
+			return List.copyOf(renderBodyFragments(null, question.getContentParts(), new HashSet<>()));
 		}
-		Path sourcePdf = requireSourcePdf(question);
-		try (PdfSession session = PdfSession.open(sourcePdf)) {
 
-			// Keep PDF lifecycle failures inside the renderer's IOException boundary.
-			return combineImages(renderBodyParts(session, question.getContentParts(), new HashSet<>()));
+		Path sourcePdf = requireSourcePdf(question);
+
+		try (PdfSession session = PdfSession.open(sourcePdf)) {
+			return List.copyOf(renderBodyFragments(session, question.getContentParts(), new HashSet<>()));
 		} catch (IOException e) {
 			throw e;
 		} catch (Exception e) {
-			throw new IOException("Could not close PDF session for question " + question.getId(), e);
+			throw new IOException("Could not render PDF content for question " + question.getId(), e);
 		}
 	}
 
@@ -227,34 +242,43 @@ public final class QuestionContentRenderer {
 		}
 	}
 
-	private List<BufferedImage> renderBodyParts(PdfSession session, List<QuestionContentPart> contentParts,
-			Set<RegionKey> renderedPdfRegions) throws IOException {
-		List<BufferedImage> images = new ArrayList<>();
+	private List<QuestionExtractor.RasterFragment> renderBodyFragments(PdfSession session,
+			List<QuestionContentPart> contentParts, Set<RegionKey> renderedPdfRegions) throws IOException {
+
+		List<QuestionExtractor.RasterFragment> fragments = new ArrayList<>();
+
 		for (QuestionContentPart part : contentParts) {
 			if (part instanceof ImageQuestionContentPart imagePart) {
-
-				// Image content participates directly in assembly order and is never
-				// deduplicated by PDF coordinates.
-				images.add(decodeImage(imagePart));
+				fragments.add(new QuestionExtractor.RasterFragment(decodeImage(imagePart), 1.0f));
 				continue;
 			}
+
 			if (part instanceof PdfQuestionContentPart pdfPart) {
 				if (session == null) {
 					throw new IllegalStateException("PDF session required for PDF Question content");
 				}
-				QuestionRegion region = pdfPart.region();
-				RegionKey key = RegionKey.from(region);
 
-				// Preserve the existing first-occurrence behaviour for duplicate source
-				// rectangles.
-				if (renderedPdfRegions.add(key)) {
-					images.add(questionExtractor.extractRegion(session, region));
+				QuestionRegion region = pdfPart.region();
+
+				// Preserve first-occurrence deduplication and physical scale.
+				if (renderedPdfRegions.add(RegionKey.from(region))) {
+					fragments.add(new QuestionExtractor.RasterFragment(questionExtractor.extractRegion(session, region),
+							questionExtractor.getPointsPerPixel()));
 				}
 				continue;
 			}
+
 			throw new IllegalStateException("Unsupported Question content part: " + part.getClass().getName());
 		}
-		return images;
+
+		return fragments;
+	}
+
+	private List<BufferedImage> renderBodyParts(PdfSession session, List<QuestionContentPart> contentParts,
+			Set<RegionKey> renderedPdfRegions) throws IOException {
+
+		return renderBodyFragments(session, contentParts, renderedPdfRegions).stream()
+				.map(QuestionExtractor.RasterFragment::image).toList();
 	}
 
 	private Path requireSourcePdf(Question question) throws IOException {

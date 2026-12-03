@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Set;
 
 import javax.imageio.ImageIO;
@@ -33,12 +34,30 @@ import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
  */
 public class QuestionExtractor {
 
-	private static final float RENDER_DPI = 150;
+	private static final float DEFAULT_RENDER_DPI = 300;
+	private final float renderDpi;
 
 	/**
-	 * Creates an extractor for ordered question, answer and shared-context regions.
+	 * Creates an extractor using the existing default rendering resolution of 150
+	 * DPI.
 	 */
 	public QuestionExtractor() {
+		this(DEFAULT_RENDER_DPI);
+	}
+
+	/**
+	 * Creates an extractor using an explicit PDF raster rendering resolution.
+	 * Stored PNG content is not resampled.
+	 *
+	 * @param renderDpi positive rendering resolution in dots per inch
+	 * @throws IllegalArgumentException if the resolution is non-finite or
+	 *                                  non-positive
+	 */
+	public QuestionExtractor(float renderDpi) {
+		if (!Float.isFinite(renderDpi) || renderDpi <= 0) {
+			throw new IllegalArgumentException("Rendering resolution must be positive and finite");
+		}
+		this.renderDpi = renderDpi;
 	}
 
 	/**
@@ -179,40 +198,41 @@ public class QuestionExtractor {
 	 * Extracts one answer region using an existing PDF session. The session remains
 	 * open.
 	 *
-	 * @param session the session for the region's answer-file source document
-	 * @param region  the rectangular answer region to extract
-	 * @return the cropped region image
+	 * @param session session for the region's answer-file source document
+	 * @param region  rectangular answer region to extract
+	 * @return cropped region image
 	 * @throws IOException if the page cannot be rendered
 	 */
 	public BufferedImage extractRegion(PdfSession session, AnswerRegion region) throws IOException {
-		BufferedImage page = session.renderPage(region.pageNumber(), RENDER_DPI);
+		BufferedImage page = session.renderPage(region.pageNumber(), renderDpi);
 		return cropRegion(page, region.x(), region.y(), region.width(), region.height());
 	}
 
 	/**
-	 * Extracts one region using an existing PDF session. The session remains open.
+	 * Extracts one question region using an existing PDF session. The session
+	 * remains open.
 	 *
-	 * @param session the session for the region's booklet source document
-	 * @param region  the rectangular region to extract
-	 * @return the cropped region image
+	 * @param session session for the question booklet
+	 * @param region  rectangular question region to extract
+	 * @return cropped region image
 	 * @throws IOException if the page cannot be rendered
 	 */
 	public BufferedImage extractRegion(PdfSession session, QuestionRegion region) throws IOException {
-		BufferedImage page = session.renderPage(region.pageNumber(), RENDER_DPI);
+		BufferedImage page = session.renderPage(region.pageNumber(), renderDpi);
 		return cropRegion(page, region);
 	}
 
 	/**
-	 * Extracts one shared-question-context region using an existing PDF session.
-	 * The session remains open.
+	 * Extracts one shared-context region using an existing PDF session. The session
+	 * remains open.
 	 *
-	 * @param session the exam PDF session
-	 * @param region  the shared-context source region
-	 * @return the cropped region image
+	 * @param session exam PDF session
+	 * @param region  shared-context source region
+	 * @return cropped region image
 	 * @throws IOException if the page cannot be rendered
 	 */
 	public BufferedImage extractRegion(PdfSession session, SharedQuestionContextRegion region) throws IOException {
-		BufferedImage page = session.renderPage(region.pageNumber(), RENDER_DPI);
+		BufferedImage page = session.renderPage(region.pageNumber(), renderDpi);
 		return cropRegion(page, region.x(), region.y(), region.width(), region.height());
 	}
 
@@ -251,48 +271,75 @@ public class QuestionExtractor {
 
 	/**
 	 * Assembles an entire Shared Context in authoritative PDF/image content order.
-	 * PDF rectangles are extracted using the supplied session and exact duplicate
-	 * source rectangles are omitted. Stored images are decoded without PDF access.
-	 * The caller retains ownership of any supplied PDF session.
+	 * Exact duplicate PDF rectangles are omitted and stored images are decoded
+	 * without PDF access. The caller retains ownership of the supplied session.
 	 *
-	 * @param session active PDF session; may be {@code null} for image-only content
+	 * @param session active PDF session, or null for image-only content
 	 * @param context persisted ordered Shared Context
 	 * @return vertically assembled Shared Context image
 	 * @throws IOException              if PDF extraction or stored-image decoding
 	 *                                  fails
 	 * @throws IllegalArgumentException if PDF content is present without a session
+	 * @throws NullPointerException     if context is null
 	 */
 	public BufferedImage extractSharedContext(PdfSession session, SharedQuestionContext context) throws IOException {
-		if (context == null) {
-			throw new NullPointerException("context");
-		}
-		List<BufferedImage> images = new ArrayList<>();
+		return combineRegionImages(
+				extractSharedContextParts(session, context).stream().map(RasterFragment::image).toList());
+	}
+
+	/**
+	 * Extracts individual Shared Context fragments in authoritative content order,
+	 * retaining their preferred physical scale. Exact duplicate PDF rectangles are
+	 * omitted.
+	 *
+	 * @param session active PDF session, or null for image-only content
+	 * @param context persisted Shared Context
+	 * @return immutable ordered list of raster fragments
+	 * @throws IOException              if PDF extraction or image decoding fails
+	 * @throws IllegalArgumentException if PDF content is present without a session
+	 * @throws NullPointerException     if context is null
+	 * @throws IllegalStateException    if unsupported content is encountered
+	 */
+	public List<RasterFragment> extractSharedContextParts(PdfSession session, SharedQuestionContext context)
+			throws IOException {
+		Objects.requireNonNull(context, "context");
+
+		List<RasterFragment> fragments = new ArrayList<>();
 		Set<RegionKey> renderedRegions = new HashSet<>();
+
 		for (SharedContextContentPart part : context.getContentParts()) {
 			if (part instanceof SharedQuestionContextRegion region) {
 				if (session == null) {
 					throw new IllegalArgumentException("PDF session required for PDF-backed Shared Context content");
 				}
-				RegionKey key = RegionKey.from(region);
-				if (renderedRegions.add(key)) {
-					images.add(extractRegion(session, region));
+
+				if (renderedRegions.add(RegionKey.from(region))) {
+					fragments.add(new RasterFragment(extractRegion(session, region), getPointsPerPixel()));
 				}
 			} else if (part instanceof ImageSharedContextContentPart imagePart) {
-
-				// Each stored image occupies its own position in the reading order;
-				// image bytes must never be interpreted as PDF coordinates.
 				try (ByteArrayInputStream input = new ByteArrayInputStream(imagePart.pngBytes())) {
 					BufferedImage image = ImageIO.read(input);
 					if (image == null) {
 						throw new IOException("Stored Shared Context image is not a readable PNG");
 					}
-					images.add(image);
+					fragments.add(new RasterFragment(image, 1.0f));
 				}
 			} else {
 				throw new IllegalStateException("Unsupported Shared Context content part: " + part);
 			}
 		}
-		return combineRegionImages(images);
+
+		return List.copyOf(fragments);
+	}
+
+	/**
+	 * Returns the physical PDF scale corresponding to this extractor's raster
+	 * rendering resolution.
+	 *
+	 * @return PDF points per rendered pixel
+	 */
+	public float getPointsPerPixel() {
+		return 72.0f / renderDpi;
 	}
 
 	private BufferedImage combineRegionImages(List<BufferedImage> regionImages) {
@@ -346,6 +393,32 @@ public class QuestionExtractor {
 
 	private BufferedImage cropRegion(BufferedImage page, QuestionRegion region) {
 		return cropRegion(page, region.x(), region.y(), region.width(), region.height());
+	}
+
+	/**
+	 * One rendered content fragment and its preferred maximum physical scale. The
+	 * image retains its original rendered or stored pixel dimensions.
+	 *
+	 * @param image          rendered image
+	 * @param pointsPerPixel preferred PDF points per image pixel
+	 */
+	public record RasterFragment(BufferedImage image, float pointsPerPixel) {
+
+		/**
+		 * Creates a raster fragment without resampling its image.
+		 *
+		 * @param image          rendered image
+		 * @param pointsPerPixel positive finite preferred scale
+		 * @throws NullPointerException     if image is null
+		 * @throws IllegalArgumentException if the scale is invalid
+		 */
+		public RasterFragment {
+			Objects.requireNonNull(image, "image");
+
+			if (!Float.isFinite(pointsPerPixel) || pointsPerPixel <= 0) {
+				throw new IllegalArgumentException("Raster fragment scale must be positive and finite");
+			}
+		}
 	}
 
 	// All regions in one extraction use the same PDF; exact page and bounds

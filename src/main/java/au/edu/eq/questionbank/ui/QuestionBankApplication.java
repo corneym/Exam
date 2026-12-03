@@ -73,6 +73,9 @@ import au.edu.eq.questionbank.output.revision.RevisionExportRequest;
 import au.edu.eq.questionbank.output.revision.RevisionExportResult;
 import au.edu.eq.questionbank.output.revision.RevisionExportService;
 import au.edu.eq.questionbank.output.revision.RevisionExportValidator;
+import au.edu.eq.questionbank.output.revision.RevisionPdfExportRequest;
+import au.edu.eq.questionbank.output.revision.RevisionPdfExportResult;
+import au.edu.eq.questionbank.output.revision.RevisionPdfExportService;
 import au.edu.eq.questionbank.output.revision.RevisionQuestionAssetRenderer;
 import au.edu.eq.questionbank.output.revision.RevisionSharedContextAssetRenderer;
 import au.edu.eq.questionbank.output.scorm.ScormExportRequest;
@@ -85,6 +88,7 @@ import au.edu.eq.questionbank.output.scorm.ScormZipWriter;
 import au.edu.eq.questionbank.pdf.PdfStore;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentWriter;
 import au.edu.eq.questionbank.pdf.PrintableExamFonts;
+import au.edu.eq.questionbank.pdf.PrintableRevisionWriter;
 import au.edu.eq.questionbank.pdf.QuestionExtractor;
 import au.edu.eq.questionbank.repository.ExamMetadataOptionsRepository;
 import au.edu.eq.questionbank.repository.assessment.AnswerFileReassignmentService;
@@ -226,6 +230,7 @@ import au.edu.eq.questionbank.ui.exam.LegacyQuestionImportDialog;
 import au.edu.eq.questionbank.ui.export.RevisionExportDialog;
 import au.edu.eq.questionbank.ui.export.RevisionExportPresentation;
 import au.edu.eq.questionbank.ui.export.RevisionExportTask;
+import au.edu.eq.questionbank.ui.export.RevisionPdfExportTask;
 import au.edu.eq.questionbank.ui.export.ScormExportTask;
 import au.edu.eq.questionbank.ui.help.HelpDialog;
 import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
@@ -244,6 +249,7 @@ import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
 import javafx.concurrent.Task;
+import javafx.concurrent.Worker;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -447,6 +453,10 @@ public class QuestionBankApplication extends Application {
 	private final DashboardRefreshProgress corpusDashboardRefreshProgress = new DashboardRefreshProgress();
 	private boolean corpusDashboardRefreshStopped;
 	private Task<CorpusDashboardSnapshot> corpusDashboardRefreshTask;
+
+	private MenuItem revisionPdfExportMenuItem;
+
+	private boolean revisionPdfExportRunning;
 
 	/**
 	 * Creates the desktop application instance initialized by JavaFX.
@@ -2526,23 +2536,36 @@ public class QuestionBankApplication extends Application {
 	private Menu createExportMenu(Stage primaryStage, ApplicationConfig config) {
 		Menu exportMenu = createMenu("E_xport");
 		exportMenu.setOnShowing(_ -> updateProtectedOperationActions());
+
 		subjectSnapshotExportMenuItem = createMenuItem("Export Working _Subject Snapshot...",
 				() -> showExportWorkingSubjectSnapshot(primaryStage, config));
 		subjectSnapshotExportMenuItem.setId("export-subject-snapshot");
+
 		contributionExportMenuItem = createMenuItem("Export Assignment _Contribution...",
 				() -> showExportAssignmentContribution(primaryStage, config));
 		contributionExportMenuItem.setId("export-assignment-contribution");
+
 		revisionExportMenuItem = createMenuItem("_Revision HTML...",
 				() -> showRevisionExportDialog(primaryStage, config));
 		revisionExportMenuItem.setId("export-revision-html");
+
 		scormExportMenuItem = createMenuItem("Revision _SCORM...", () -> showScormExportDialog(primaryStage, config));
 		scormExportMenuItem.setId("export-revision-scorm");
+
+		revisionPdfExportMenuItem = createMenuItem("Revision _PDF...",
+				() -> showRevisionPdfExportDialog(primaryStage, config));
+		revisionPdfExportMenuItem.setId("export-revision-pdf");
+
 		revisionExportMenuItem.setDisable(true);
 		scormExportMenuItem.setDisable(true);
+		revisionPdfExportMenuItem.setDisable(true);
+
 		exportMenu.getItems().setAll(subjectSnapshotExportMenuItem, contributionExportMenuItem, new SeparatorMenuItem(),
-				revisionExportMenuItem, scormExportMenuItem);
+				revisionExportMenuItem, scormExportMenuItem, revisionPdfExportMenuItem);
+
 		subjectSnapshotExportMenuItem.setDisable(activeAssignmentContext != null);
 		contributionExportMenuItem.setDisable(activeAssignmentContext == null);
+
 		return exportMenu;
 	}
 
@@ -2691,26 +2714,47 @@ public class QuestionBankApplication extends Application {
 		return questionMenu;
 	}
 
-	private RevisionExportService createRevisionExportService(ApplicationConfig config) {
+	private RevisionCorpusBuilder createRevisionCorpusBuilder(ApplicationConfig config) {
 		SqliteDatabase database = new SqliteDatabase(config.databasePath());
+
 		CurriculumRepository curriculumRepository = new SqliteCurriculumRepository(database);
+
 		SqliteQuestionRepository revisionQuestionRepository = new SqliteQuestionRepository(database);
+
 		QuestionRetrievalService retrievalService = new QuestionRetrievalService(revisionQuestionRepository,
 				new CurriculumSearchNodeExpansionService(curriculumRepository));
+
 		SqliteQuestionOutputApplicabilityRepository outputApplicabilityRepository = new SqliteQuestionOutputApplicabilityRepository(
 				database);
 
-		// Retrieval establishes every curriculum-derived current placement. The
-		// output-applicability repository then removes only explicit Question-specific
-		// exceptions while constructing the revision corpus.
-		RevisionCorpusBuilder corpusBuilder = new RevisionCorpusBuilder(curriculumRepository, retrievalService,
-				outputApplicabilityRepository, outputScopeLookup(config));
+		// All revision formats share the same applicability, operational
+		// authority and annual mock reservation policies.
+		return new RevisionCorpusBuilder(curriculumRepository, retrievalService, outputApplicabilityRepository,
+				outputScopeLookup(config));
+	}
+
+	private RevisionExportService createRevisionExportService(ApplicationConfig config) {
+		RevisionCorpusBuilder corpusBuilder = createRevisionCorpusBuilder(config);
+
 		PdfStore pdfStore = createExamPdfStore(config);
 		QuestionExtractor extractor = new QuestionExtractor();
+
 		return new RevisionExportService(corpusBuilder, new RevisionPresentationPlanner(),
 				new RevisionQuestionAssetRenderer(pdfStore, extractor),
 				new RevisionSharedContextAssetRenderer(pdfStore, extractor),
 				new RevisionAnswerAssetRenderer(pdfStore, extractor), new RevisionExportValidator());
+	}
+
+	private RevisionPdfExportService createRevisionPdfExportService(ApplicationConfig config) {
+		RevisionCorpusBuilder corpusBuilder = createRevisionCorpusBuilder(config);
+
+		PdfStore pdfStore = createExamPdfStore(config);
+
+		// Printable output uses 300 DPI without changing the resolution
+		// of HTML, SCORM or interactive preview generation.
+		PrintableRevisionWriter writer = new PrintableRevisionWriter(pdfStore, new QuestionExtractor(300));
+
+		return new RevisionPdfExportService(corpusBuilder, writer);
 	}
 
 	private BorderPane createRootLayout(Stage primaryStage, ApplicationConfig config) {
@@ -3273,6 +3317,44 @@ public class QuestionBankApplication extends Application {
 	private void finishRevisionExport() {
 		revisionExportRunning = false;
 		updateProtectedOperationActions();
+	}
+
+	private void finishRevisionPdfExport(Task<RevisionPdfExportResult> task, Alert progressAlert,
+			PerformanceOperation operation) {
+
+		boolean successful = task.getState() == Worker.State.SUCCEEDED;
+		boolean cancelled = task.isCancelled();
+
+		try {
+			revisionPdfExportRunning = false;
+
+			updateProtectedOperationActions();
+			progressAlert.close();
+
+			if (successful) {
+				operation.resultCount(task.getValue().statistics().getRenderableQuestions());
+			} else {
+				operation.failed();
+			}
+		} catch (RuntimeException | Error failure) {
+			operation.failed();
+			throw failure;
+		} finally {
+
+			// Diagnostics finish before the user acknowledges the result dialog.
+			operation.close();
+		}
+
+		if (successful) {
+			RevisionPdfExportResult result = task.getValue();
+
+			showAlert(Alert.AlertType.INFORMATION, "Export Revision PDF", "Revision PDF exported successfully.",
+					revisionExportSuccessMessage("PDF file:", result.destination(), result.statistics()) + "\nPages: "
+							+ result.pageCount());
+		} else if (!cancelled) {
+			showAlert(Alert.AlertType.ERROR, "Export Revision PDF", "The revision PDF could not be completed.",
+					failureMessage(task.getException()));
+		}
 	}
 
 	private void finishScormExport() {
@@ -6841,6 +6923,50 @@ public class QuestionBankApplication extends Application {
 				revisionExportSuccessMessage("Export location:", result.getDestination(), result.getStatistics()));
 	}
 
+	private void showRevisionPdfExportDialog(Stage primaryStage, ApplicationConfig config) {
+		if (revisionPdfExportRunning) {
+			return;
+		}
+
+		Subject subject = workingSubject;
+
+		if (!canOpenRevisionExport(subject, config, "Export Revision PDF")) {
+			return;
+		}
+
+		RevisionExportService eligibilityService = createRevisionExportService(config);
+
+		long openingGeneration = protectedOperationGeneration;
+
+		RevisionExportDialog dialog = new RevisionExportDialog(primaryStage, RevisionExportPresentation.PDF, subject,
+				eligibilityService::findExportableCurriculumNodes, eligibilityService::isDescriptorGroupingAvailable);
+
+		Optional<ButtonType> result = dialog.showAndWait();
+
+		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
+			return;
+		}
+
+		Subject selectedSubject = dialog.getSelectedSubject();
+		Path destinationParent = dialog.getDestinationParent();
+		RevisionGroupingMode groupingMode = dialog.getGroupingMode();
+		Set<Long> selectedNodeIds = dialog.getSelectedCurriculumNodeIds();
+
+		if (selectedSubject == null || destinationParent == null || groupingMode == null || selectedNodeIds.isEmpty()) {
+			return;
+		}
+
+		if (openingGeneration != protectedOperationGeneration) {
+			showAlert(Alert.AlertType.WARNING, "Revision PDF export", "Workspace context changed.",
+					"Reopen the export dialog.");
+			return;
+		}
+
+		Path destination = revisionOutputDestination(destinationParent, selectedSubject, "-revision", ".pdf");
+
+		startRevisionPdfExport(primaryStage, config, selectedSubject, destination, groupingMode, selectedNodeIds);
+	}
+
 	private void showScormExportDialog(Stage primaryStage, ApplicationConfig config) {
 		if (scormExportRunning) {
 			return;
@@ -8081,6 +8207,57 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void startRevisionPdfExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
+			RevisionGroupingMode groupingMode, Set<Long> selectedNodeIds) {
+
+		if (!allowProtectedOutput(subject, config, "Export Revision PDF")) {
+			return;
+		}
+
+		if (revisionPdfExportRunning) {
+			return;
+		}
+
+		PerformanceOperation operation = performanceRecorder.start("revision.pdf.export");
+
+		try {
+			revisionPdfExportRunning = true;
+
+			if (revisionPdfExportMenuItem != null) {
+				revisionPdfExportMenuItem.setDisable(true);
+			}
+
+			RevisionPdfExportService exportService = createRevisionPdfExportService(config);
+
+			RevisionPdfExportRequest request = new RevisionPdfExportRequest(subject, destination, groupingMode,
+					selectedNodeIds);
+
+			RevisionPdfExportTask task = new RevisionPdfExportTask(exportService, request, performanceRecorder,
+					operation.id());
+
+			Alert progressAlert = createExportProgressAlert(primaryStage, task, "Export Revision PDF",
+					"Creating revision booklet...", "Starting PDF export...");
+
+			task.setOnSucceeded(_ -> finishRevisionPdfExport(task, progressAlert, operation));
+			task.setOnFailed(_ -> finishRevisionPdfExport(task, progressAlert, operation));
+			task.setOnCancelled(_ -> finishRevisionPdfExport(task, progressAlert, operation));
+
+			progressAlert.show();
+
+			Thread thread = new Thread(task, "revision-pdf-export");
+			thread.setDaemon(true);
+			thread.start();
+		} catch (RuntimeException | Error failure) {
+			revisionPdfExportRunning = false;
+
+			operation.failed();
+			operation.close();
+
+			updateProtectedOperationActions();
+			throw failure;
+		}
+	}
+
 	private void startScormExport(Stage primaryStage, ApplicationConfig config, Subject subject, Path destination,
 			RevisionGroupingMode groupingMode, Set<Long> selectedNodeIds) {
 		if (!allowProtectedOutput(subject, config, "Export Revision SCORM")) {
@@ -8723,9 +8900,11 @@ public class QuestionBankApplication extends Application {
 	private void updateProtectedOperationActions() {
 		boolean output = false;
 		boolean incorporation = false;
+
 		if (workingSubject != null && applicationConfig != null) {
 			try {
 				var resolver = new ContributorCorpusScopeResolver(new SqliteDatabase(applicationConfig.databasePath()));
+
 				var scope = resolver.resolve(workingSubject);
 				output = scope.permitsOutput();
 
@@ -8740,15 +8919,23 @@ public class QuestionBankApplication extends Application {
 				// enables Contribution import.
 			}
 		}
+
 		if (revisionExportMenuItem != null) {
 			revisionExportMenuItem.setDisable(!output || revisionExportRunning);
 		}
+
+		if (revisionPdfExportMenuItem != null) {
+			revisionPdfExportMenuItem.setDisable(!output || revisionPdfExportRunning);
+		}
+
 		if (scormExportMenuItem != null) {
 			scormExportMenuItem.setDisable(!output || scormExportRunning);
 		}
+
 		if (examBuilderMenuItem != null) {
 			examBuilderMenuItem.setDisable(!output);
 		}
+
 		if (contributionImportMenuItem != null) {
 			contributionImportMenuItem.setDisable(!incorporation);
 		}
