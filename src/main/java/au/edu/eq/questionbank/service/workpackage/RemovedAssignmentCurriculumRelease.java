@@ -23,7 +23,10 @@ import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSes
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentInstallationCoordinator.ProviderApproval;
 import au.edu.eq.questionbank.service.workpackage.WorkAssignmentPackageInspector.Inspection;
 
-/** Releases obsolete removed-assignment caches through the existing disposal lifecycle. */
+/**
+ * Releases obsolete removed-assignment caches through the existing disposal
+ * lifecycle.
+ */
 final class RemovedAssignmentCurriculumRelease {
 
 	private static final Set<String> CURRICULUM = Set.of("SYLLABUS_VERSION", "CURRICULUM_NODE", "CURRICULUM_MAPPING");
@@ -41,6 +44,7 @@ final class RemovedAssignmentCurriculumRelease {
 		try (Connection connection = database.openConnection()) {
 			connection.setAutoCommit(false);
 			try {
+
 				// Use the approved mapping only in this rolled-back preview. The
 				// installer still publishes it atomically with the incoming graph.
 				AssignmentProviderReconciliation.persist(connection, database, incoming, approval);
@@ -52,6 +56,7 @@ final class RemovedAssignmentCurriculumRelease {
 		var disposal = new ContributorAssignmentCorpusDisposalService(database,
 				new ManagedDataLayout(config.dataRoot()));
 		for (Session session : obsolete) {
+
 			// Each release revalidates the unchanged baseline and retains immutable
 			// history. Interrupted database/file cleanup uses existing recovery.
 			disposal.releaseRemovedUnchanged(session.assignmentId(), lock);
@@ -102,6 +107,7 @@ final class RemovedAssignmentCurriculumRelease {
 			throw new PackageFormatException(mismatch + " Independent Subject data uses this curriculum. "
 					+ "Resolve its authoritative Subject version with the coordinator before importing.");
 		}
+
 		// Verify every removed graph before releasing any of them. This also
 		// rejects unexpected local curriculum additions and captured work.
 		for (Session session : sessions) {
@@ -110,10 +116,12 @@ final class RemovedAssignmentCurriculumRelease {
 				var baseline = new ExamWorkJsonlCodec().readRecords(input);
 				var canonical = new AssignmentIdentityProjection(connection, session.masterInstallationId(), baseline)
 						.canonicalRecords(baseline);
-				AssignmentBaselineVerifier.requireComplete(connection, database, subjectId, session.examLocalId(), canonical);
+				AssignmentBaselineVerifier.requireComplete(connection, database, subjectId, session.examLocalId(),
+						canonical);
 			}
-			new ContributorAssignmentCorpusDisposalPlanner(database, new ManagedDataLayout(config.dataRoot()))
-					.plan(connection, session.assignmentId(), ContributorAssignmentCorpusDisposalPlanner.Reason.REMOVED_UNCHANGED);
+			new ContributorAssignmentCorpusDisposalPlanner(database, new ManagedDataLayout(config.dataRoot())).plan(
+					connection, session.assignmentId(),
+					ContributorAssignmentCorpusDisposalPlanner.Reason.REMOVED_UNCHANGED);
 		}
 		return sessions;
 	}
@@ -121,8 +129,8 @@ final class RemovedAssignmentCurriculumRelease {
 	private String curriculumMismatch(List<ExchangeRecord> expected, List<ExchangeRecord> current) {
 		for (ExchangeRecord incoming : expected) {
 			for (ExchangeRecord existing : current) {
-				if (incoming.recordType().equals(existing.recordType()) && incoming.recordId().equals(existing.recordId())
-						&& !incoming.equals(existing)) {
+				if (incoming.recordType().equals(existing.recordType())
+						&& incoming.recordId().equals(existing.recordId()) && !incoming.equals(existing)) {
 					return AssignmentBaselineVerifier.describeMismatch(incoming, existing);
 				}
 			}

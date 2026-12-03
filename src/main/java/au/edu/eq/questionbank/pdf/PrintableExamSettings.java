@@ -1,5 +1,7 @@
 package au.edu.eq.questionbank.pdf;
 
+import java.util.List;
+
 /**
  * User-supplied metadata for a generated mock examination.
  *
@@ -37,5 +39,35 @@ public record PrintableExamSettings(String subject, int year, int paperOnePerusa
 			throw new IllegalArgumentException("Invalid examination times.");
 		}
 		subject = subject.trim();
+	}
+
+	/**
+	 * Returns the descriptive filename for a generated examination PDF.
+	 *
+	 * <p>
+	 * Subject names are normalised for filesystem compatibility, retaining
+	 * international letters, numbers, spaces, underscores and hyphens.
+	 *
+	 * @param documentType MCQ, Paper-1, Paper-2 or Marking-Guide
+	 * @return the generated PDF filename
+	 * @throws IllegalArgumentException if the document type is unsupported
+	 */
+	public String outputFilename(String documentType) {
+		if (documentType == null || !List.of("MCQ", "Paper-1", "Paper-2", "Marking-Guide").contains(documentType)) {
+			throw new IllegalArgumentException("Unsupported examination document type: " + documentType);
+		}
+
+		// Apply the same subject-name normalisation used for
+		// examination output directories.
+		String subjectName = subject.replaceAll("[^\\p{L}\\p{N} _-]+", "_").replaceAll("\\s+", " ").strip();
+		if (subjectName.isBlank()) {
+			subjectName = "Examination";
+		}
+
+		// Limit filename length without splitting Unicode characters.
+		if (subjectName.codePointCount(0, subjectName.length()) > 60) {
+			subjectName = subjectName.substring(0, subjectName.offsetByCodePoints(0, 60)).strip();
+		}
+		return "%s-%d-Mock-%s.pdf".formatted(subjectName, year, documentType);
 	}
 }

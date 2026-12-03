@@ -2,6 +2,7 @@ package au.edu.eq.questionbank.pdf;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.FileAlreadyExistsException;
@@ -311,23 +312,31 @@ public final class PrintableAssessmentWriter {
 
 	void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path outputDirectory,
 			FontLoader fontLoader) throws IOException {
+		generate(settings, plan, outputDirectory, fontLoader, (_, _) -> {
+		});
+	}
+
+	void generate(PrintableExamSettings settings, PrintableAssessmentPlan plan, Path outputDirectory,
+			FontLoader fontLoader, PreparedDocumentInspector inspector) throws IOException {
 		Objects.requireNonNull(settings, "settings");
 		Objects.requireNonNull(plan, "plan");
 		Objects.requireNonNull(outputDirectory, "outputDirectory");
 		Objects.requireNonNull(fontLoader, "fontLoader");
+		Objects.requireNonNull(inspector, "inspector");
 		ContributorCorpusScope authority = requireOutput(plan);
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
 		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
 		boolean hasPaperTwo = !plan.getPaperTwo().isEmpty();
-		Path mcqPath = outputDirectory.resolve("MCQ.pdf");
-		Path paperOnePath = outputDirectory.resolve("Paper 1.pdf");
-		Path paperTwoPath = outputDirectory.resolve("Paper 2.pdf");
-		Path guidePath = outputDirectory.resolve("Marking Guide.pdf");
+		Path mcqPath = outputDirectory.resolve(settings.outputFilename("MCQ"));
+		Path paperOnePath = outputDirectory.resolve(settings.outputFilename("Paper-1"));
+		Path paperTwoPath = outputDirectory.resolve(settings.outputFilename("Paper-2"));
+		Path guidePath = outputDirectory.resolve(settings.outputFilename("Marking-Guide"));
 
-		// Protect all recognised examination outputs, including
-		// omitted booklets. A previous Paper 2 must not be mistaken
-		// for part of a newly generated Paper 1-only examination.
-		for (Path destination : List.of(mcqPath, paperOnePath, paperTwoPath, guidePath)) {
+		// Protect all recognised examination outputs, including omitted
+		// booklets and files created using the previous naming convention.
+		for (Path destination : List.of(mcqPath, paperOnePath, paperTwoPath, guidePath,
+				outputDirectory.resolve("MCQ.pdf"), outputDirectory.resolve("Paper 1.pdf"),
+				outputDirectory.resolve("Paper 2.pdf"), outputDirectory.resolve("Marking Guide.pdf"))) {
 			if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
 				throw new FileAlreadyExistsException(destination.toString(), null,
 						"Select a directory without existing examination PDFs.");
@@ -380,7 +389,7 @@ public final class PrintableAssessmentWriter {
 				documents.put(paperTwoPath, paperTwo);
 			}
 			documents.put(guidePath, guide);
-			publishDocuments(documents, outputDirectory, plan, authority);
+			publishDocuments(documents, outputDirectory, plan, authority, inspector);
 		}
 	}
 
@@ -639,16 +648,16 @@ public final class PrintableAssessmentWriter {
 	}
 
 	private void publishDocuments(Map<Path, PDDocument> documents, Path outputDirectory, PrintableAssessmentPlan plan,
-			ContributorCorpusScope authority) throws IOException {
+			ContributorCorpusScope authority, PreparedDocumentInspector inspector) throws IOException {
 		Path parent = outputDirectory.toAbsolutePath().normalize().getParent();
 		Files.createDirectories(parent);
 		Path staging = Files.createTempDirectory(parent, ".examination-staging-");
 		try {
 
-			// Serialisation can be slow. Finish it privately before the final authority
-			// check, leaving only same-filesystem moves at the publication boundary.
+			// Complete flattening privately before the final authority
+			// check. Only flattened documents are written to staging.
 			for (var document : documents.entrySet()) {
-				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()));
+				saveNewDocument(document.getValue(), staging.resolve(document.getKey().getFileName()), inspector);
 			}
 			if (!authority.equals(requireOutput(plan))) {
 				throw new IOException("Corpus authority changed during examination generation. Retry generation.");
@@ -656,7 +665,8 @@ public final class PrintableAssessmentWriter {
 			Files.createDirectories(outputDirectory);
 			for (Path destination : documents.keySet()) {
 
-				// Never overwrite a file created by another operation while rendering.
+				// Never overwrite a file created by another operation
+				// while rendering.
 				Files.move(staging.resolve(destination.getFileName()), destination);
 			}
 		} finally {
@@ -699,12 +709,22 @@ public final class PrintableAssessmentWriter {
 		return scope;
 	}
 
-	private void saveNewDocument(PDDocument document, Path destination) throws IOException {
+	private void saveNewDocument(PDDocument document, Path destination, PreparedDocumentInspector inspector)
+			throws IOException {
+		try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
 
-		// CREATE_NEW also prevents accidental source-file overwrite
-		// if the destination appears after the initial existence check.
-		try (OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
-			document.save(output);
+			// Complete PDF serialisation and embedded font preparation
+			// entirely in memory. Never save the intermediate PDF to disk.
+			document.save(buffer);
+			try (PDDocument prepared = Loader.loadPDF(buffer.toByteArray())) {
+				inspector.inspect(destination.getFileName().toString(), prepared);
+
+				// CREATE_NEW prevents accidental overwriting.
+				// Only the flattened PDF reaches the filesystem.
+				try (OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
+					PrintableAssessmentFlattener.save(prepared, output);
+				}
+			}
 		}
 	}
 
@@ -712,5 +732,11 @@ public final class PrintableAssessmentWriter {
 	interface FontLoader {
 
 		PrintableExamFonts load(PDDocument document, boolean markingGuide) throws IOException;
+	}
+
+	@FunctionalInterface
+	interface PreparedDocumentInspector {
+
+		void inspect(String filename, PDDocument document) throws IOException;
 	}
 }

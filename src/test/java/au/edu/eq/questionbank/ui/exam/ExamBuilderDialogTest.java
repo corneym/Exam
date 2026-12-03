@@ -370,12 +370,12 @@ class ExamBuilderDialogTest {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
 			dialog.configureOutputAuthority(() -> {
 			});
-			dialog.configureGeneration((_, _, output) -> {
-				createPreviewPdf(output.resolve("Paper 1.pdf"), "Valid Paper 1 questions.");
+			dialog.configureGeneration((settings, _, output) -> {
+				createPreviewPdf(output.resolve(settings.outputFilename("Paper-1")), "Valid Paper 1 questions.");
 
 				// Simulate output that exists but cannot
 				// be opened as a valid PDF.
-				Files.writeString(output.resolve("Marking Guide.pdf"), "Invalid PDF data.");
+				Files.writeString(output.resolve(settings.outputFilename("Marking-Guide")), "Invalid PDF data.");
 			}, dataRoot);
 			dialog.setPrintAction(_ -> {
 				printCalls.incrementAndGet();
@@ -384,23 +384,28 @@ class ExamBuilderDialogTest {
 			holder.set(dialog);
 		});
 		ExamBuilderDialog dialog = holder.get();
+		String paperFilename = "Chemistry-2026-Mock-Paper-1.pdf";
+		String guideFilename = "Chemistry-2026-Mock-Marking-Guide.pdf";
 		try {
 			robot.interact(dialog::show);
-			robot.interact(() -> dialog.startGeneration(destination));
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			TextField year = robot.lookup("#exam-builder-year").queryAs(TextField.class);
+			robot.interact(() -> {
+				year.setText("2026");
+				dialog.startGeneration(destination);
+			});
+			awaitGeneratedPreview(robot, paperFilename);
 			ComboBox<Path> files = robot.lookup("#exam-builder-preview-file").queryComboBox();
 			PdfWorkspacePane viewer = robot.lookup("#exam-builder-pdf-preview").queryAs(PdfWorkspacePane.class);
 			Label status = robot.lookup("#exam-builder-preview-status").queryAs(Label.class);
 			Label printStatus = robot.lookup("#exam-builder-print-status").queryAs(Label.class);
 			ImageView pageImage = robot.lookup("#pdf-page-view").queryAs(ImageView.class);
 			Button print = robot.lookup("#exam-builder-print-pdf").queryButton();
-			assertEquals(List.of("Paper 1.pdf", "Marking Guide.pdf"),
+			assertEquals(List.of(paperFilename, guideFilename),
 					files.getItems().stream().map(path -> path.getFileName().toString()).toList());
 			assertTrue(viewer.extractDisplayedPageText().contains("Valid Paper 1 questions."));
 			assertFalse(print.isDisabled());
-			Path invalid = files.getItems().stream()
-					.filter(path -> path.getFileName().toString().equals("Marking Guide.pdf")).findFirst()
-					.orElseThrow();
+			Path invalid = files.getItems().stream().filter(path -> path.getFileName().toString().equals(guideFilename))
+					.findFirst().orElseThrow();
 			robot.interact(() -> {
 				files.setValue(invalid);
 
@@ -410,7 +415,7 @@ class ExamBuilderDialogTest {
 				print.fire();
 			});
 			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-					() -> status.getText().startsWith("Cannot preview Marking Guide.pdf:"));
+					() -> status.getText().startsWith("Cannot preview " + guideFilename + ":"));
 			assertFalse(viewer.isVisible());
 			assertNull(pageImage.getImage());
 			assertTrue(print.isDisabled());
@@ -418,19 +423,19 @@ class ExamBuilderDialogTest {
 			assertEquals(0, printCalls.get());
 
 			// Return to a valid generated document.
-			selectGeneratedPreview(robot, files, "Paper 1.pdf");
+			selectGeneratedPreview(robot, files, paperFilename);
 			assertTrue(viewer.isVisible());
 			assertFalse(print.isDisabled());
 			assertTrue(viewer.extractDisplayedPageText().contains("Valid Paper 1 questions."));
 			robot.interact(print::fire);
 			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-					() -> printStatus.getText().equals("Print request submitted: Paper 1.pdf") && !print.isDisabled());
+					() -> printStatus.getText().equals("Print request submitted: " + paperFilename)
+							&& !print.isDisabled());
 			assertEquals(1, printCalls.get());
 
 			// Metadata changes must invalidate print eligibility
 			// even when the earlier generated file still exists.
 			Path previouslyGenerated = files.getValue();
-			TextField year = robot.lookup("#exam-builder-year").queryAs(TextField.class);
 			robot.interact(() -> year.setText("2028"));
 			assertTrue(files.getItems().isEmpty());
 			assertFalse(viewer.isVisible());
@@ -574,17 +579,25 @@ class ExamBuilderDialogTest {
 			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
 			dialog.configureOutputAuthority(() -> {
 			});
-			dialog.configureGeneration((_, plan, output) -> {
+			dialog.configureGeneration((settings, plan, output) -> {
 				generationCalls.incrementAndGet();
-				createGeneratedPreviewDocuments(plan, output);
+				createGeneratedPreviewDocuments(settings, plan, output);
 			}, dataRoot);
 			holder.set(dialog);
 		});
 		ExamBuilderDialog dialog = holder.get();
+		String mcqFilename = "Chemistry-2026-Mock-MCQ.pdf";
+		String paperOneFilename = "Chemistry-2026-Mock-Paper-1.pdf";
+		String paperTwoFilename = "Chemistry-2026-Mock-Paper-2.pdf";
+		String guideFilename = "Chemistry-2026-Mock-Marking-Guide.pdf";
 		try {
 			robot.interact(dialog::show);
-			robot.interact(() -> dialog.startGeneration(destination));
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			TextField year = robot.lookup("#exam-builder-year").queryAs(TextField.class);
+			robot.interact(() -> {
+				year.setText("2026");
+				dialog.startGeneration(destination);
+			});
+			awaitGeneratedPreview(robot, paperOneFilename);
 			ComboBox<Path> files = robot.lookup("#exam-builder-preview-file").queryComboBox();
 			PdfWorkspacePane viewer = robot.lookup("#exam-builder-pdf-preview").queryAs(PdfWorkspacePane.class);
 			Label previewStatus = robot.lookup("#exam-builder-preview-status").queryAs(Label.class);
@@ -592,10 +605,10 @@ class ExamBuilderDialogTest {
 			ImageView pageImage = robot.lookup("#pdf-page-view").queryAs(ImageView.class);
 			Path firstOutput = awaitGeneratedDirectory(generationStatus);
 			assertEquals(destination.toRealPath(), firstOutput.getParent());
-			assertEquals(List.of("MCQ.pdf", "Paper 1.pdf", "Paper 2.pdf", "Marking Guide.pdf"),
+			assertEquals(List.of(mcqFilename, paperOneFilename, paperTwoFilename, guideFilename),
 					files.getItems().stream().map(path -> path.getFileName().toString()).toList());
 			assertTrue(files.getItems().stream().allMatch(path -> path.getParent().equals(firstOutput)));
-			assertEquals("Paper 1.pdf", files.getValue().getFileName().toString());
+			assertEquals(paperOneFilename, files.getValue().getFileName().toString());
 			assertEquals(PdfWorkspacePane.DocumentMode.VIEWER, viewer.getDisplayedDocument());
 			assertEquals(1, viewer.getCurrentPageNumber());
 			assertTrue(viewer.extractDisplayedPageText().contains("Paper 1 page one."));
@@ -616,44 +629,48 @@ class ExamBuilderDialogTest {
 			});
 			assertEquals(2, viewer.getCurrentPageNumber());
 			assertTrue(viewer.extractDisplayedPageText().contains("Paper 1 page two."));
-			selectGeneratedPreview(robot, files, "Marking Guide.pdf");
+			selectGeneratedPreview(robot, files, guideFilename);
 			assertEquals(1, viewer.getCurrentPageNumber());
 			assertTrue(viewer.extractDisplayedPageText().contains("Combined examination answers."));
-			selectGeneratedPreview(robot, files, "MCQ.pdf");
+			selectGeneratedPreview(robot, files, mcqFilename);
 			assertTrue(viewer.extractDisplayedPageText().contains("Multiple choice questions."));
-			selectGeneratedPreview(robot, files, "Paper 2.pdf");
+			selectGeneratedPreview(robot, files, paperTwoFilename);
 			assertTrue(viewer.extractDisplayedPageText().contains("Paper 2 questions."));
 			assertEquals(1, generationCalls.get());
 			assertEquals(3, draft.getTotalSelectedCount());
 			assertFalse(draft.isFinalised());
-			byte[] originalPaper = Files.readAllBytes(firstOutput.resolve("Paper 1.pdf"));
-			byte[] originalGuide = Files.readAllBytes(firstOutput.resolve("Marking Guide.pdf"));
+			byte[] originalPaper = Files.readAllBytes(firstOutput.resolve(paperOneFilename));
+			byte[] originalGuide = Files.readAllBytes(firstOutput.resolve(guideFilename));
 
 			// Metadata changes invalidate the current preview
 			// without deleting the previously generated PDFs.
-			TextField year = robot.lookup("#exam-builder-year").queryAs(TextField.class);
 			robot.interact(() -> year.setText("2028"));
 			assertTrue(files.getItems().isEmpty());
 			assertTrue(files.isDisabled());
 			assertFalse(viewer.isVisible());
 			assertNull(pageImage.getImage());
 			assertTrue(previewStatus.getText().contains("Generate the examination"));
-			assertTrue(Files.isRegularFile(firstOutput.resolve("Paper 1.pdf")));
-			assertTrue(Files.isRegularFile(firstOutput.resolve("Marking Guide.pdf")));
+			assertTrue(Files.isRegularFile(firstOutput.resolve(paperOneFilename)));
+			assertTrue(Files.isRegularFile(firstOutput.resolve(guideFilename)));
 
 			// Reuse the same parent directory. Generation must
 			// succeed and publish a different examination directory.
 			robot.interact(() -> dialog.startGeneration(destination));
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			String updatedPaperOneFilename = "Chemistry-2028-Mock-Paper-1.pdf";
+			awaitGeneratedPreview(robot, updatedPaperOneFilename);
 			Path secondOutput = awaitGeneratedDirectory(generationStatus);
 			assertEquals(2, generationCalls.get());
 			assertNotEquals(firstOutput, secondOutput);
 			assertEquals(destination.toRealPath(), secondOutput.getParent());
 			assertTrue(secondOutput.getFileName().toString().startsWith("Chemistry - Mock 2028 - "));
+			assertEquals(
+					List.of("Chemistry-2028-Mock-MCQ.pdf", "Chemistry-2028-Mock-Paper-1.pdf",
+							"Chemistry-2028-Mock-Paper-2.pdf", "Chemistry-2028-Mock-Marking-Guide.pdf"),
+					files.getItems().stream().map(path -> path.getFileName().toString()).toList());
 			assertEquals(secondOutput, files.getValue().getParent());
 			assertTrue(files.getItems().stream().allMatch(path -> path.getParent().equals(secondOutput)));
-			assertArrayEquals(originalPaper, Files.readAllBytes(firstOutput.resolve("Paper 1.pdf")));
-			assertArrayEquals(originalGuide, Files.readAllBytes(firstOutput.resolve("Marking Guide.pdf")));
+			assertArrayEquals(originalPaper, Files.readAllBytes(firstOutput.resolve(paperOneFilename)));
+			assertArrayEquals(originalGuide, Files.readAllBytes(firstOutput.resolve(guideFilename)));
 
 			// Changing selected Questions must also clear the preview.
 			ComboBox<ExamBuilderDraft.Section> sections = robot.lookup("#exam-builder-section").queryComboBox();
@@ -669,7 +686,7 @@ class ExamBuilderDialogTest {
 			assertTrue(files.getItems().isEmpty());
 			assertFalse(viewer.isVisible());
 			assertNull(pageImage.getImage());
-			assertTrue(Files.isRegularFile(secondOutput.resolve("Paper 1.pdf")));
+			assertTrue(Files.isRegularFile(secondOutput.resolve(updatedPaperOneFilename)));
 		} finally {
 			robot.interact(dialog::close);
 		}
@@ -895,54 +912,6 @@ class ExamBuilderDialogTest {
 				assertEquals(2, children.filter(Files::isDirectory).count());
 			}
 			assertFalse(generate.isDisabled());
-		} finally {
-			robot.interact(dialog::close);
-		}
-	}
-
-	@Test
-	void staleDialogCannotGenerateOrPrintAfterAuthorityChanges(FxRobot robot) throws Exception {
-		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
-		assertTrue(draft.add(ExamBuilderDraft.Section.MULTIPLE_CHOICE,
-				createQuestion(1, "7", 1, QuestionResponseType.MULTIPLE_CHOICE)));
-		AtomicBoolean permitted = new AtomicBoolean(true);
-		AtomicInteger generations = new AtomicInteger();
-		AtomicInteger prints = new AtomicInteger();
-		Path dataRoot = Files.createDirectory(tempDirectory.resolve("stale-data"));
-		Path destination = Files.createDirectory(tempDirectory.resolve("stale-output"));
-		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
-		robot.interact(() -> {
-			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
-			dialog.configureOutputAuthority(() -> {
-				if (!permitted.get()) {
-					throw new IllegalStateException("Contributor context");
-				}
-			});
-			dialog.configureGeneration((_, plan, output) -> {
-				generations.incrementAndGet();
-				createGeneratedPreviewDocuments(plan, output);
-			}, dataRoot);
-			dialog.setPrintAction(_ -> {
-				prints.incrementAndGet();
-				return true;
-			});
-			holder.set(dialog);
-			dialog.show();
-			dialog.startGeneration(destination);
-		});
-		ExamBuilderDialog dialog = holder.get();
-		try {
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
-			Button print = robot.lookup("#exam-builder-print-pdf").queryButton();
-			assertFalse(print.isDisabled());
-			permitted.set(false);
-			robot.interact(print::fire);
-			assertEquals(0, prints.get());
-			assertTrue(print.isDisabled());
-			robot.interact(() -> dialog.startGeneration(destination));
-			assertEquals(1, generations.get());
-			assertTrue(robot.lookup("#exam-builder-status").queryAs(Label.class).getText()
-					.contains("Contributor context"));
 		} finally {
 			robot.interact(dialog::close);
 		}
@@ -1512,10 +1481,14 @@ class ExamBuilderDialogTest {
 		UUID examinationId = draft.getExaminationId();
 		Path dataRoot = Files.createDirectory(tempDirectory.resolve("data"));
 		Path destination = Files.createDirectory(tempDirectory.resolve("generated"));
+		String mcqFilename = "Chemistry-2026-Mock-MCQ.pdf";
+		String paperOneFilename = "Chemistry-2026-Mock-Paper-1.pdf";
+		String paperTwoFilename = "Chemistry-2026-Mock-Paper-2.pdf";
+		String guideFilename = "Chemistry-2026-Mock-Marking-Guide.pdf";
 
 		// Existing Paper 2 and unrelated PDFs in the parent
 		// directory must remain untouched and unlisted.
-		Path oldPaperTwo = destination.resolve("Paper 2.pdf");
+		Path oldPaperTwo = destination.resolve(paperTwoFilename);
 		createPreviewPdf(oldPaperTwo, "Previous examination Paper 2.");
 		byte[] originalPaperTwo = Files.readAllBytes(oldPaperTwo);
 		createPreviewPdf(destination.resolve("Unrelated.pdf"), "Unrelated PDF.");
@@ -1527,7 +1500,8 @@ class ExamBuilderDialogTest {
 					questions::findAll);
 			dialog.configureOutputAuthority(() -> {
 			});
-			dialog.configureGeneration((_, plan, output) -> createGeneratedPreviewDocuments(plan, output), dataRoot);
+			dialog.configureGeneration(
+					(settings, plan, output) -> createGeneratedPreviewDocuments(settings, plan, output), dataRoot);
 			TextField year = (TextField) dialog.getDialogPane().getContent().lookup("#exam-builder-year");
 			year.setText(Integer.toString(fixture.store().currentYear()));
 			dialog.configureDraftFiles(new ExamBuilderDraftFile(identities, questions, fixture.store()));
@@ -1549,19 +1523,19 @@ class ExamBuilderDialogTest {
 			assertFalse(stored.draft().isFinalised());
 			assertTrue(fixture.store().lockedQuestionIds(fixture.subject(), 2026).isEmpty());
 			robot.interact(() -> dialog.startGeneration(destination));
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			awaitGeneratedPreview(robot, paperOneFilename);
 			Path actualOutput = awaitGeneratedDirectory(generationStatus);
 			ComboBox<Path> files = robot.lookup("#exam-builder-preview-file").queryComboBox();
 			PdfWorkspacePane viewer = robot.lookup("#exam-builder-pdf-preview").queryAs(PdfWorkspacePane.class);
 			ImageView pageImage = robot.lookup("#pdf-page-view").queryAs(ImageView.class);
 			assertEquals(destination.toRealPath(), actualOutput.getParent());
-			assertEquals(List.of("MCQ.pdf", "Paper 1.pdf", "Marking Guide.pdf"),
+			assertEquals(List.of(mcqFilename, paperOneFilename, guideFilename),
 					files.getItems().stream().map(path -> path.getFileName().toString()).toList());
 			assertTrue(files.getItems().stream().allMatch(path -> path.getParent().equals(actualOutput)));
-			assertFalse(Files.exists(actualOutput.resolve("Paper 2.pdf")));
+			assertFalse(Files.exists(actualOutput.resolve(paperTwoFilename)));
 			assertFalse(Files.exists(actualOutput.resolve("Unrelated.pdf")));
 			assertArrayEquals(originalPaperTwo, Files.readAllBytes(oldPaperTwo));
-			selectGeneratedPreview(robot, files, "Marking Guide.pdf");
+			selectGeneratedPreview(robot, files, guideFilename);
 			assertTrue(viewer.extractDisplayedPageText().contains("Combined examination answers."));
 			assertTrue(fixture.store().lockedQuestionIds(fixture.subject(), 2026).isEmpty());
 			assertFalse(draft.isFinalised());
@@ -1574,7 +1548,7 @@ class ExamBuilderDialogTest {
 			assertTrue(files.getItems().isEmpty());
 			assertFalse(viewer.isVisible());
 			assertNull(pageImage.getImage());
-			assertTrue(Files.isRegularFile(actualOutput.resolve("Marking Guide.pdf")));
+			assertTrue(Files.isRegularFile(actualOutput.resolve(guideFilename)));
 			assertTrue(fixture.store().find(examinationId, fixture.subject()).isPresent());
 			assertTrue(fixture.store().lockedQuestionIds(fixture.subject(), 2026).isEmpty());
 		} finally {
@@ -1609,9 +1583,9 @@ class ExamBuilderDialogTest {
 					questions::findAll);
 			dialog.configureOutputAuthority(() -> {
 			});
-			dialog.configureGeneration((_, plan, output) -> {
+			dialog.configureGeneration((settings, plan, output) -> {
 				generationCalls.incrementAndGet();
-				createGeneratedPreviewDocuments(plan, output);
+				createGeneratedPreviewDocuments(settings, plan, output);
 			}, dataRoot);
 			TextField year = (TextField) dialog.getDialogPane().getContent().lookup("#exam-builder-year");
 			year.setText(Integer.toString(store.currentYear()));
@@ -1639,6 +1613,9 @@ class ExamBuilderDialogTest {
 			holder.set(dialog);
 		});
 		ExamBuilderDialog dialog = holder.get();
+		String mcqFilename = "Chemistry-2026-Mock-MCQ.pdf";
+		String paperOneFilename = "Chemistry-2026-Mock-Paper-1.pdf";
+		String guideFilename = "Chemistry-2026-Mock-Marking-Guide.pdf";
 		try {
 			robot.interact(dialog::show);
 			Button save = robot.lookup("#exam-builder-save-managed").queryButton();
@@ -1651,16 +1628,16 @@ class ExamBuilderDialogTest {
 			assertFalse(store.find(examinationId, fixture.subject()).orElseThrow().draft().isFinalised());
 			assertTrue(store.lockedQuestionIds(fixture.subject(), 2026).isEmpty());
 			robot.interact(() -> dialog.startGeneration(destination));
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			awaitGeneratedPreview(robot, paperOneFilename);
 			Path originalOutput = awaitGeneratedDirectory(generationStatus);
 			ComboBox<Path> files = robot.lookup("#exam-builder-preview-file").queryComboBox();
 			Button print = robot.lookup("#exam-builder-print-pdf").queryButton();
 			Label printStatus = robot.lookup("#exam-builder-print-status").queryAs(Label.class);
 			PdfWorkspacePane viewer = robot.lookup("#exam-builder-pdf-preview").queryAs(PdfWorkspacePane.class);
 			assertFalse(print.isDisabled());
-			selectGeneratedPreview(robot, files, "Marking Guide.pdf");
+			selectGeneratedPreview(robot, files, guideFilename);
 			Path guide = files.getValue();
-			assertEquals(originalOutput.resolve("Marking Guide.pdf"), guide);
+			assertEquals(originalOutput.resolve(guideFilename), guide);
 			byte[] originalGuide = Files.readAllBytes(guide);
 			robot.interact(print::fire);
 			assertTrue(printEntered.await(10, TimeUnit.SECONDS));
@@ -1695,14 +1672,15 @@ class ExamBuilderDialogTest {
 			assertTrue(store.lockedQuestionIds(fixture.subject(), 2026).isEmpty());
 
 			// Switch to the student PDF and move to its second page.
-			selectGeneratedPreview(robot, files, "Paper 1.pdf");
+			selectGeneratedPreview(robot, files, paperOneFilename);
 			Path paperOne = files.getValue();
 			Button next = robot.lookup("#next-pdf-page").queryButton();
 			robot.interact(next::fire);
 			assertEquals(2, viewer.getCurrentPageNumber());
 			robot.interact(print::fire);
 			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-					() -> printStatus.getText().equals("Print request submitted: Paper 1.pdf") && !print.isDisabled());
+					() -> printStatus.getText().equals("Print request submitted: " + paperOneFilename)
+							&& !print.isDisabled());
 			assertEquals(2, printCalls.get());
 
 			// Printing targets the complete PDF, not a screenshot
@@ -1740,18 +1718,19 @@ class ExamBuilderDialogTest {
 			assertTrue(print.isDisabled());
 			assertTrue(files.getItems().isEmpty());
 			robot.interact(() -> dialog.startGeneration(destination));
-			awaitGeneratedPreview(robot, "Paper 1.pdf");
+			awaitGeneratedPreview(robot, paperOneFilename);
 			Path committedOutput = awaitGeneratedDirectory(generationStatus);
 			assertNotEquals(originalOutput, committedOutput);
 			assertFalse(print.isDisabled());
-			selectGeneratedPreview(robot, files, "MCQ.pdf");
+			selectGeneratedPreview(robot, files, mcqFilename);
 			Path committedMcq = files.getValue();
 			robot.interact(print::fire);
 			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-					() -> printStatus.getText().equals("Print request submitted: MCQ.pdf") && !print.isDisabled());
+					() -> printStatus.getText().equals("Print request submitted: " + mcqFilename)
+							&& !print.isDisabled());
 			assertEquals(4, printCalls.get());
 			assertEquals(committedMcq, printedDocument.get());
-			assertEquals(committedOutput.resolve("MCQ.pdf"), committedMcq);
+			assertEquals(committedOutput.resolve(mcqFilename), committedMcq);
 			assertTrue(draft.isFinalised());
 			assertEquals(expectedReservations, store.lockedQuestionIds(fixture.subject(), 2026));
 			assertEquals(examinationId, draft.getExaminationId());
@@ -1772,6 +1751,56 @@ class ExamBuilderDialogTest {
 				dialog.setOnCloseRequest(null);
 				dialog.close();
 			});
+		}
+	}
+
+	@Test
+	void staleDialogCannotGenerateOrPrintAfterAuthorityChanges(FxRobot robot) throws Exception {
+		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
+		assertTrue(draft.add(ExamBuilderDraft.Section.MULTIPLE_CHOICE,
+				createQuestion(1, "7", 1, QuestionResponseType.MULTIPLE_CHOICE)));
+		AtomicBoolean permitted = new AtomicBoolean(true);
+		AtomicInteger generations = new AtomicInteger();
+		AtomicInteger prints = new AtomicInteger();
+		Path dataRoot = Files.createDirectory(tempDirectory.resolve("stale-data"));
+		Path destination = Files.createDirectory(tempDirectory.resolve("stale-output"));
+		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();
+		robot.interact(() -> {
+			ExamBuilderDialog dialog = new ExamBuilderDialog(stage, draft, (_, _) -> Optional.empty());
+			dialog.configureOutputAuthority(() -> {
+				if (!permitted.get()) {
+					throw new IllegalStateException("Contributor context");
+				}
+			});
+			dialog.configureGeneration((settings, plan, output) -> {
+				generations.incrementAndGet();
+				createGeneratedPreviewDocuments(settings, plan, output);
+			}, dataRoot);
+			dialog.setPrintAction(_ -> {
+				prints.incrementAndGet();
+				return true;
+			});
+			TextField year = (TextField) dialog.getDialogPane().getContent().lookup("#exam-builder-year");
+			year.setText("2026");
+			holder.set(dialog);
+			dialog.show();
+			dialog.startGeneration(destination);
+		});
+		ExamBuilderDialog dialog = holder.get();
+		try {
+			awaitGeneratedPreview(robot, "Chemistry-2026-Mock-Paper-1.pdf");
+			Button print = robot.lookup("#exam-builder-print-pdf").queryButton();
+			assertFalse(print.isDisabled());
+			permitted.set(false);
+			robot.interact(print::fire);
+			assertEquals(0, prints.get());
+			assertTrue(print.isDisabled());
+			robot.interact(() -> dialog.startGeneration(destination));
+			assertEquals(1, generations.get());
+			assertTrue(robot.lookup("#exam-builder-status").queryAs(Label.class).getText()
+					.contains("Contributor context"));
+		} finally {
+			robot.interact(dialog::close);
 		}
 	}
 
@@ -1820,21 +1849,23 @@ class ExamBuilderDialogTest {
 		}
 	}
 
-	private void createGeneratedPreviewDocuments(PrintableAssessmentPlan plan, Path outputDirectory)
-			throws IOException {
+	private void createGeneratedPreviewDocuments(PrintableExamSettings settings, PrintableAssessmentPlan plan,
+			Path outputDirectory) throws IOException {
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
 		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
 		boolean hasPaperTwo = !plan.getPaperTwo().isEmpty();
 		if (hasMcq) {
-			createPreviewPdf(outputDirectory.resolve("MCQ.pdf"), "Multiple choice questions.");
+			createPreviewPdf(outputDirectory.resolve(settings.outputFilename("MCQ")), "Multiple choice questions.");
 		}
 		if (hasPaperOne) {
-			createPreviewPdf(outputDirectory.resolve("Paper 1.pdf"), "Paper 1 page one.", "Paper 1 page two.");
+			createPreviewPdf(outputDirectory.resolve(settings.outputFilename("Paper-1")), "Paper 1 page one.",
+					"Paper 1 page two.");
 		}
 		if (hasPaperTwo) {
-			createPreviewPdf(outputDirectory.resolve("Paper 2.pdf"), "Paper 2 questions.");
+			createPreviewPdf(outputDirectory.resolve(settings.outputFilename("Paper-2")), "Paper 2 questions.");
 		}
-		createPreviewPdf(outputDirectory.resolve("Marking Guide.pdf"), "Combined examination answers.");
+		createPreviewPdf(outputDirectory.resolve(settings.outputFilename("Marking-Guide")),
+				"Combined examination answers.");
 	}
 
 	private ExamBuilderDialog createManagedExamDialog(FxRobot robot, ManagedExamFixture fixture, ExamBuilderDraft draft,

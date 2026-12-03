@@ -175,8 +175,10 @@ final class ContributorAssignmentCorpusDisposalPlanner {
 			return false;
 		}
 		Set<Long> syllabusIds = new HashSet<>();
+
 		// The issued dependency graph includes every Subject syllabus, not only
-		// the two versions selected for capture. Retain any independently added version.
+		// the two versions selected for capture. Retain any independently added
+		// version.
 		try (PreparedStatement statement = connection.prepareStatement("""
 				SELECT version.id, identity.portable_id
 				FROM syllabus_versions version
