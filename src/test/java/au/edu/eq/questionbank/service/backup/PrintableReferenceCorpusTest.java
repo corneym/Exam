@@ -19,8 +19,10 @@ import java.util.Map;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -128,17 +130,33 @@ class PrintableReferenceCorpusTest {
 				assertTrue(Files.isRegularFile(generated), "Missing generated document: " + filename);
 				try (PDDocument document = Loader.loadPDF(generated.toFile())) {
 					assertTrue(document.getNumberOfPages() > 0);
+					assertTrue(new PDFTextStripper().getText(document).isBlank());
+					for (PDPage page : document.getPages()) {
+						int imageCount = 0;
+						for (var name : page.getResources().getXObjectNames()) {
+							assertTrue(page.getResources().getXObject(name) instanceof PDImageXObject);
+							imageCount++;
+						}
+						assertEquals(1, imageCount);
+					}
 				}
 			}
-			String paperOneText = readPdfText(output.resolve("Paper 1.pdf"));
-			String guideText = readPdfText(output.resolve("Marking Guide.pdf"));
-			assertTrue(paperOneText.contains("QUESTION 5 (4 marks)"));
-			assertTrue(guideText.contains("Source: QCAA 2021 — Q22"));
-			assertTrue(guideText.contains("Source: QCAA 2022 — Q22"));
-			assertTrue(guideText.contains("Source: QCAA 2025 — Q22"));
-			assertTrue(guideText.contains("Source: NEAP 2021"));
-			assertTrue(guideText.contains("Source: Oxford 2025"));
-			assertTrue(guideText.contains("Source: Sylligence 2026"));
+
+			// Verify the existing layout and source attribution against
+			// in-memory documents without publishing unflattened PDFs.
+			try (PDDocument student = new PDDocument(); PDDocument guide = new PDDocument()) {
+				writer.appendPaperOne(student, studentFonts(), "Chemistry", 2027, 5, 60, plan);
+				writer.appendMarkingGuide(guide, guideFonts(), "Chemistry", 2027, plan);
+				String paperOneText = new PDFTextStripper().getText(student);
+				String guideText = new PDFTextStripper().getText(guide);
+				assertTrue(paperOneText.contains("QUESTION 5 (4 marks)"));
+				assertTrue(guideText.contains("Source: QCAA 2021 — Q22"));
+				assertTrue(guideText.contains("Source: QCAA 2022 — Q22"));
+				assertTrue(guideText.contains("Source: QCAA 2025 — Q22"));
+				assertTrue(guideText.contains("Source: NEAP 2021"));
+				assertTrue(guideText.contains("Source: Oxford 2025"));
+				assertTrue(guideText.contains("Source: Sylligence 2026"));
+			}
 
 			// Generation must not modify any staged source PDF.
 			for (var entry : sourceHashes.entrySet()) {
@@ -200,12 +218,6 @@ class PrintableReferenceCorpusTest {
 			hashes.put(path, sha256(path));
 		}
 		return hashes;
-	}
-
-	private String readPdfText(Path file) throws IOException {
-		try (PDDocument document = Loader.loadPDF(file.toFile())) {
-			return new PDFTextStripper().getText(document);
-		}
 	}
 
 	private Question requireQuestion(SqliteQuestionRepository repository, long id, String provider, int year,
