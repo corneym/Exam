@@ -42,6 +42,8 @@ public final class PrintablePageWriter {
 	private static final float GAP = 8;
 	private static final float MARGIN = 28;
 	private static final float TEXT_HEIGHT = 18;
+	private static final float REVISION_GRID_COLUMN_WIDTH = 100;
+	private static final float REVISION_GRID_ROW_HEIGHT = 22;
 	private float cursorY;
 	private final PDDocument document;
 	private PDPage page;
@@ -207,42 +209,104 @@ public final class PrintablePageWriter {
 		appendImage(image, fragment.pointsPerPixel());
 	}
 
+	void appendRevisionAnswerGrid(List<RevisionBlock> headings, PDFont regular, PDFont bold,
+			List<RevisionAnswerRow> rows) throws IOException {
+
+		if (fonts != null) {
+			throw new IllegalStateException("Revision grids require a plain page writer");
+		}
+
+		if (rows.isEmpty()) {
+			return;
+		}
+
+		float headingHeight = 0;
+
+		for (RevisionBlock heading : headings) {
+			if (heading.line() == null) {
+				throw new IllegalArgumentException("Grid headings must contain only text");
+			}
+
+			headingHeight += heading.line().height();
+		}
+
+		float requiredHeight = headingHeight + 2 * REVISION_GRID_ROW_HEIGHT + 0.5f;
+
+		if (requiredHeight > availableHeight()) {
+			throw new IOException("Revision answer grid heading cannot fit on one page");
+		}
+
+		// Keep pending curriculum headings, the table header and at least
+		// one response row together.
+		ensureSpace(requiredHeight);
+
+		appendRevisionGroup(headings);
+
+		appendRevisionGridRow(bold, "Question", "Response");
+
+		for (RevisionAnswerRow row : rows) {
+			if (cursorY - REVISION_GRID_ROW_HEIGHT < bottomMargin()) {
+				startPage();
+
+				// Repeat the column headings on continuation pages.
+				appendRevisionGridRow(bold, "Question", "Response");
+			}
+
+			appendRevisionGridRow(regular, Integer.toString(row.number()), row.response());
+		}
+
+		cursorY -= GAP;
+	}
+
 	void appendRevisionGroup(List<RevisionBlock> blocks) throws IOException {
 		if (fonts != null) {
 			throw new IllegalStateException("Revision content requires a plain page writer");
 		}
+
 		if (blocks.isEmpty()) {
 			return;
 		}
+
 		float textHeight = 0;
 		float rasterHeight = 0;
 		int rasterCount = 0;
+
 		for (RevisionBlock block : blocks) {
 			if (block.line() != null) {
 				textHeight += block.line().height();
 			} else {
 				QuestionExtractor.RasterFragment fragment = block.raster();
+
 				rasterHeight += fragment.image().getHeight() * fittedRevisionScale(fragment);
+
 				rasterCount++;
 			}
 		}
+
 		float availableForImages = availableHeight() - textHeight - rasterCount * GAP - 0.5f;
+
 		if (availableForImages < 0 || (rasterCount > 0 && availableForImages <= 0)) {
+
 			throw new IOException("Revision content cannot fit together on one page");
 		}
 
-		// Keep a complete MCQ together. Reduce the physical size of its
-		// fragments proportionally only when the full group cannot fit.
+		// Preserve complete MCQs and the opening Shared Context/Question
+		// group. Reduce physical size proportionally only when necessary.
 		float reduction = rasterCount == 0 ? 1.0f : Math.min(1.0f, availableForImages / rasterHeight);
+
 		float requiredHeight = textHeight + rasterCount * GAP + rasterHeight * reduction;
+
 		ensureSpace(requiredHeight + 0.25f);
+
 		for (RevisionBlock block : blocks) {
 			if (block.line() != null) {
 				appendRevisionTextLine(block.line());
 			} else {
 				QuestionExtractor.RasterFragment fragment = block.raster();
-				appendRasterImage(new QuestionExtractor.RasterFragment(fragment.image(),
-						fittedRevisionScale(fragment) * reduction));
+
+				PDImageXObject image = LosslessFactory.createFromImage(document, fragment.image());
+
+				appendImage(image, fittedRevisionScale(fragment) * reduction, block.bordered());
 			}
 		}
 	}
@@ -327,23 +391,84 @@ public final class PrintablePageWriter {
 	}
 
 	private void appendImage(PDImageXObject image, float maximumScale) throws IOException {
+
+		appendImage(image, maximumScale, false);
+	}
+
+	private void appendImage(PDImageXObject image, float maximumScale, boolean bordered) throws IOException {
+
 		float availableWidth = PDRectangle.A4.getWidth() - 2 * leftMargin();
+
 		float maximumHeight = Math.min(availableHeight(), nextContentMaximumHeight);
+
 		nextContentMaximumHeight = Float.POSITIVE_INFINITY;
 
-		// Preserve the intended physical size unless the printable area requires
-		// a proportional reduction. The embedded pixels are never downsampled.
+		// Preserve physical dimensions unless the printable area requires
+		// proportional reduction. The embedded pixels are not downsampled.
 		float scale = Math.min(maximumScale,
 				Math.min(availableWidth / image.getWidth(), maximumHeight / image.getHeight()));
+
 		float width = image.getWidth() * scale;
 		float height = image.getHeight() * scale;
+
 		ensureSpace(height);
+
 		float bottom = cursorY - height;
+
 		try (PDPageContentStream stream = new PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND,
 				true, true)) {
+
 			stream.drawImage(image, leftMargin(), bottom, width, height);
+
+			if (bordered) {
+				stream.saveGraphicsState();
+
+				stream.setStrokingColor(Color.BLACK);
+				stream.setLineWidth(0.5f);
+
+				// Place the border at the image boundary without changing
+				// the image size or adding extra pagination requirements.
+				stream.addRect(leftMargin(), bottom, width, height);
+				stream.stroke();
+
+				stream.restoreGraphicsState();
+			}
 		}
+
 		cursorY = bottom - GAP;
+	}
+
+	private void appendRevisionGridRow(PDFont font, String question, String response) throws IOException {
+
+		float left = leftMargin();
+		float bottom = cursorY - REVISION_GRID_ROW_HEIGHT;
+		float columnWidth = REVISION_GRID_COLUMN_WIDTH;
+
+		try (PDPageContentStream stream = new PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND,
+				true, true)) {
+
+			stream.saveGraphicsState();
+
+			stream.setStrokingColor(Color.BLACK);
+			stream.setLineWidth(0.5f);
+
+			stream.addRect(left, bottom, 2 * columnWidth, REVISION_GRID_ROW_HEIGHT);
+
+			stream.moveTo(left + columnWidth, bottom);
+			stream.lineTo(left + columnWidth, cursorY);
+
+			stream.stroke();
+
+			stream.restoreGraphicsState();
+
+			float baseline = bottom + 7;
+
+			writeRevisionGridCell(stream, font, question, left + columnWidth / 2, baseline);
+
+			writeRevisionGridCell(stream, font, response, left + columnWidth * 1.5f, baseline);
+		}
+
+		cursorY = bottom;
 	}
 
 	private void appendRevisionTextLine(RevisionLine line) throws IOException {
@@ -494,6 +619,22 @@ public final class PrintablePageWriter {
 		PrintableExamPage.drawHorizontalRule(stream, page, left, page.getMediaBox().getWidth() - left, 209);
 	}
 
+	private void writeRevisionGridCell(PDPageContentStream stream, PDFont font, String text, float centreX,
+			float baseline) throws IOException {
+
+		float size = 11;
+		float width = font.getStringWidth(text) * size / 1000;
+
+		stream.beginText();
+		stream.setFont(font, size);
+		stream.newLineAtOffset(centreX - width / 2, baseline);
+		stream.showText(text);
+		stream.endText();
+	}
+
+	record RevisionAnswerRow(int number, String response) {
+	}
+
 	record RevisionLine(String text, PDFont font, float size, TextLayout layout) {
 
 		float height() {
@@ -501,16 +642,30 @@ public final class PrintablePageWriter {
 		}
 	}
 
-	record RevisionBlock(RevisionLine line, QuestionExtractor.RasterFragment raster) {
+	record RevisionBlock(RevisionLine line, QuestionExtractor.RasterFragment raster, boolean bordered) {
 
 		RevisionBlock {
 			if ((line == null) == (raster == null)) {
 				throw new IllegalArgumentException("A revision block must contain either text or an image");
 			}
+
+			if (bordered && raster == null) {
+				throw new IllegalArgumentException("Only revision images may have borders");
+			}
+		}
+
+		RevisionBlock(RevisionLine line, QuestionExtractor.RasterFragment raster) {
+
+			this(line, raster, false);
 		}
 
 		static RevisionBlock image(QuestionExtractor.RasterFragment fragment) {
-			return new RevisionBlock(null, Objects.requireNonNull(fragment, "fragment"));
+			return new RevisionBlock(null, Objects.requireNonNull(fragment, "fragment"), false);
+		}
+
+		static RevisionBlock borderedImage(QuestionExtractor.RasterFragment fragment) {
+
+			return new RevisionBlock(null, Objects.requireNonNull(fragment, "fragment"), true);
 		}
 	}
 }

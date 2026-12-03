@@ -19,11 +19,14 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 import javax.imageio.ImageIO;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdfparser.PDFStreamParser;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -128,61 +131,137 @@ class RevisionPdfExportServiceIntegrationTest {
 
 	@Test
 	void writesBoldHierarchyOnceAndKeepsMultipleChoiceFragmentsTogether() throws Exception {
+
 		Fixture fixture = createFixture(true);
-		Path destination = tempDir.resolve("formatted-revision.pdf");
-		fixture.service().export(new RevisionPdfExportRequest(fixture.subject(), destination,
-				RevisionGroupingMode.DESCRIPTOR, Set.of(fixture.unitNodeId())));
-		try (PDDocument document = Loader.loadPDF(destination.toFile())) {
-			String text = new PDFTextStripper().getText(document);
-			int answerStart = text.indexOf("Answers");
-			assertTrue(answerStart > 0);
-			String questionText = text.substring(0, answerStart);
-			String answerText = text.substring(answerStart);
 
-			// The selected Unit contains two Subtopics. Unit and Topic headings
-			// must not be repeated for the second Subtopic.
-			for (String section : List.of(questionText, answerText)) {
-				assertEquals(1, section.lines().map(String::strip).filter("Unit 3"::equals).count());
-				assertEquals(1, section.lines().map(String::strip).filter("Topic 3.1 Equilibrium"::equals).count());
-				assertEquals(1,
-						section.lines().map(String::strip).filter("Subtopic 3.1.1 Selected subtopic"::equals).count());
-				assertEquals(1, section.lines().map(String::strip).filter("Subtopic 3.1.2 Unselected subtopic"::equals)
-						.count());
+		for (RevisionGroupingMode mode : RevisionGroupingMode.values()) {
 
-				// The MCQ appears before written responses within its bucket.
-				assertTrue(section.lines().map(String::strip).anyMatch("Question 1"::equals));
-				assertFalse(section.contains("Question 1 (1 mark)"));
-				assertTrue(section.contains("Question 2 (5 marks)"));
-			}
-			assertFalse(answerText.contains("Source:"));
-			assertTrue(answerText.lines().map(String::strip).anyMatch("C"::equals));
-			int multipleChoicePages = 0;
-			long multipleChoiceFragments = 0;
-			for (int index = 0; index < document.getNumberOfPages(); index++) {
-				PDPage page = document.getPage(index);
-				int fragmentsOnPage = 0;
-				for (COSName name : page.getResources().getXObjectNames()) {
-					PDXObject object = page.getResources().getXObject(name);
-					if (object instanceof PDImageXObject image
-							&& centreColour(image.getImage()) == Color.MAGENTA.getRGB()) {
-						fragmentsOnPage++;
-					}
+			Path destination = tempDir.resolve("formatted-revision-" + mode.name() + ".pdf");
+
+			fixture.service().export(
+					new RevisionPdfExportRequest(fixture.subject(), destination, mode, Set.of(fixture.unitNodeId())));
+
+			try (PDDocument document = Loader.loadPDF(destination.toFile())) {
+
+				String text = new PDFTextStripper().getText(document);
+
+				int answerStart = text.indexOf("Answers");
+
+				assertTrue(answerStart > 0);
+
+				String questionText = text.substring(0, answerStart);
+				String answerText = text.substring(answerStart);
+
+				for (String section : List.of(questionText, answerText)) {
+
+					assertEquals(1, section.lines().map(String::strip).filter("Unit 3"::equals).count());
+
+					assertEquals(1, section.lines().map(String::strip).filter("Topic 3.1 Equilibrium"::equals).count());
+
+					assertEquals(1, section.lines().map(String::strip)
+							.filter("Subtopic 3.1.1 Selected subtopic"::equals).count());
+
+					assertEquals(1, section.lines().map(String::strip)
+							.filter("Subtopic 3.1.2 Unselected subtopic"::equals).count());
+
+					int secondSubtopic = section.indexOf("Subtopic 3.1.2 Unselected subtopic");
+
+					String firstSubtopicText = section.substring(0, secondSubtopic);
+
+					String secondSubtopicText = section.substring(secondSubtopic);
+
+					assertFalse(firstSubtopicText.contains("Question 1 (1 mark)"));
+					assertTrue(firstSubtopicText.contains("Question 2 (5 marks)"));
+
+					// Restart numbering in the next Subtopic in both sections.
+					assertTrue(secondSubtopicText.contains("Question 1 (1 mark)"));
 				}
-				if (fragmentsOnPage > 0) {
-					multipleChoicePages++;
-					multipleChoiceFragments += fragmentsOnPage;
+
+				assertTrue(questionText.lines().map(String::strip).anyMatch("Question 1"::equals));
+
+				assertFalse(answerText.contains("Source:"));
+
+				// MCQ answers must appear as numbered table responses.
+				assertTrue(answerText.contains("Multiple choice"));
+				assertTrue(answerText.contains("Response"));
+
+				assertTrue(Pattern.compile("\\b1\\s+C\\b").matcher(answerText).find());
+
+				int multipleChoicePages = 0;
+				long multipleChoiceFragments = 0;
+				boolean foundContextAndFirstMember = false;
+				boolean foundBorderedAnswer = false;
+
+				for (int index = 0; index < document.getNumberOfPages(); index++) {
+
+					PDPage page = document.getPage(index);
+
+					int fragmentsOnPage = 0;
+					boolean containsContext = false;
+					boolean containsFirstMember = false;
+					boolean containsAnswer = false;
+
+					for (COSName name : page.getResources().getXObjectNames()) {
+
+						PDXObject object = page.getResources().getXObject(name);
+
+						assertTrue(object instanceof PDImageXObject);
+
+						int colour = centreColour(((PDImageXObject) object).getImage());
+
+						if (colour == Color.MAGENTA.getRGB()) {
+							fragmentsOnPage++;
+						}
+
+						containsContext |= colour == Color.YELLOW.getRGB();
+						containsFirstMember |= colour == Color.RED.getRGB();
+						containsAnswer |= colour == Color.ORANGE.getRGB();
+					}
+
 					PDFTextStripper stripper = new PDFTextStripper();
+
 					stripper.setStartPage(index + 1);
 					stripper.setEndPage(index + 1);
-					assertTrue(stripper.getText(document).lines().map(String::strip).anyMatch("Question 1"::equals));
-				}
-			}
 
-			// These two tall MCQ fragments would ordinarily occupy separate pages.
-			// The revision layout must keep both with their Question heading.
-			assertEquals(1, multipleChoicePages);
-			assertEquals(2, multipleChoiceFragments);
-			assertTypography(document);
+					String pageText = stripper.getText(document);
+
+					if (fragmentsOnPage > 0) {
+						multipleChoicePages++;
+						multipleChoiceFragments += fragmentsOnPage;
+
+						assertTrue(pageText.lines().map(String::strip).anyMatch("Question 1"::equals));
+					}
+
+					if (containsContext) {
+						assertTrue(containsFirstMember);
+						assertTrue(pageText.contains("Question 2 (5 marks)"));
+
+						foundContextAndFirstMember = true;
+					}
+
+					if (containsAnswer) {
+						List<Object> tokens = new PDFStreamParser(page).parse();
+
+						// The captured written-response region must have a
+						// stroked rectangular outline in the page content.
+						assertTrue(tokens.stream().anyMatch(
+								token -> token instanceof Operator operator && operator.getName().equals("re")));
+
+						assertTrue(tokens.stream().anyMatch(
+								token -> token instanceof Operator operator && operator.getName().equals("S")));
+
+						foundBorderedAnswer = true;
+					}
+				}
+
+				assertEquals(1, multipleChoicePages);
+				assertEquals(2, multipleChoiceFragments);
+
+				assertTrue(foundContextAndFirstMember);
+				assertTrue(foundBorderedAnswer);
+
+				assertTypography(document);
+			}
 		}
 	}
 
@@ -297,32 +376,39 @@ class RevisionPdfExportServiceIntegrationTest {
 	}
 
 	private void assertTypography(PDDocument document) throws IOException {
+
 		AtomicInteger boldHeadings = new AtomicInteger();
 		AtomicInteger sourceLabels = new AtomicInteger();
+
 		PDFTextStripper stripper = new PDFTextStripper() {
 
 			@Override
 			protected void writeString(String text, List<TextPosition> positions) throws IOException {
+
 				String value = text.strip();
+
 				if (value.startsWith("Chemistry") || value.startsWith("Unit") || value.startsWith("Topic")
 						|| value.startsWith("Subtopic") || value.startsWith("Descriptor")) {
 
-					// Inspect actual embedded text typography rather than
-					// merely testing the heading wording.
 					assertTrue(positions.getFirst().getFont().getName().toLowerCase(Locale.ROOT).contains("bold"));
+
 					boldHeadings.incrementAndGet();
 				}
+
 				if (value.startsWith("Source:")) {
-					assertEquals(8, positions.getFirst().getFontSizeInPt());
+
+					assertEquals(7, positions.getFirst().getFontSizeInPt());
+
 					sourceLabels.incrementAndGet();
 				}
+
 				super.writeString(text, positions);
 			}
 		};
-		stripper.getText(document);
-		assertTrue(boldHeadings.get() >= 8);
 
-		// Three Question presentations, with no provenance in Answers.
+		stripper.getText(document);
+
+		assertTrue(boldHeadings.get() >= 8);
 		assertEquals(3, sourceLabels.get());
 	}
 

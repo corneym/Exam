@@ -285,23 +285,25 @@ public final class RevisionExportDialog extends Dialog<ButtonType> {
 	private void refreshGroupingModes() {
 		RevisionGroupingMode previous = groupingBox.getValue();
 		Set<Long> selectedNodeIds = getSelectedCurriculumNodeIds();
+
 		if (selectedNodeIds.isEmpty()) {
 			groupingBox.getItems().clear();
 			groupingBox.setValue(null);
 			return;
 		}
+
 		boolean descriptorAvailable = descriptorGroupingAvailable.test(subject, selectedNodeIds);
+
 		if (descriptorAvailable) {
 			groupingBox.getItems().setAll(RevisionGroupingMode.DESCRIPTOR, RevisionGroupingMode.SUBTOPIC);
 		} else {
 			groupingBox.getItems().setAll(RevisionGroupingMode.SUBTOPIC);
 		}
 
-		// Retain the user's previous grouping whenever it remains valid.
+		// Retain an explicit user choice while it remains valid.
+		// Otherwise default to Subtopic grouping.
 		if (previous != null && groupingBox.getItems().contains(previous)) {
 			groupingBox.setValue(previous);
-		} else if (descriptorAvailable) {
-			groupingBox.setValue(RevisionGroupingMode.DESCRIPTOR);
 		} else {
 			groupingBox.setValue(RevisionGroupingMode.SUBTOPIC);
 		}
