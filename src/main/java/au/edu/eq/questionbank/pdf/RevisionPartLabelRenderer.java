@@ -257,7 +257,13 @@ final class RevisionPartLabelRenderer {
 			QuestionRegion region, float pageWidth, float pageHeight, List<TextPosition> positions,
 			List<TextPosition> matched, String replacementLabel, String fontFamily) {
 		BufferedImage original = fragment.image();
-		float scale = 1.0f / fragment.pointsPerPixel();
+
+		// Reconstruct the rendering DPI and use the same floating-point
+		// calculation as PDFRenderer.renderImageWithDPI().
+		// Directly inverting pointsPerPixel can produce a different
+		// rounded raster dimension.
+		float renderDpi = 72.0f / fragment.pointsPerPixel();
+		float scale = renderDpi / 72.0f;
 		int fullWidth = Math.max(1, (int) Math.floor(pageWidth * scale));
 		int fullHeight = Math.max(1, (int) Math.floor(pageHeight * scale));
 
