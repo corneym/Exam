@@ -6,7 +6,7 @@ The application is written in Java 25 with JavaFX. It maintains a local SQLite q
 
 ## Download and installation
 
-See [GitHub Releases](https://github.com/corneym/Exam/releases/latest) for the most recently published Windows installer and its release notes. The [v1.0 release](https://github.com/corneym/Exam/releases/tag/v1.0) was the first completed major version; [v1.0.1](https://github.com/corneym/Exam/releases/tag/v1.0.1) is the latest published release at the Sprint 24 verification checkpoint (26 November 2026). The offline exchange functionality described below is verified in the Sprint 24 release candidate; availability in a published installer depends on completion of the release process.
+See [GitHub Releases](https://github.com/corneym/Exam/releases/latest) for the latest published Windows installer and its release notes. Previous releases and their associated installers are available in the [release history](https://github.com/corneym/Exam/releases).
 
 The application is distributed as a per-user Windows MSI. You do not need to install Java separately to run the packaged application.
 
