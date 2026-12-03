@@ -521,6 +521,25 @@ class ExamAssetsPanePreviewTest {
 	}
 
 	@Test
+	void disablingLegacyModeRestoresOrdinaryCreationEvenWithStaleSelection(FxRobot robot) throws Exception {
+		robot.interact(() -> {
+			CheckBox legacy = (CheckBox) stage.getScene().getRoot().lookup("#exam-assets-legacy-import");
+			legacy.setSelected(true);
+			examAssetsPane.setLegacyImportEnabled(false);
+			assertFalse(legacy.isSelected());
+			assertFalse(legacy.isVisible());
+			assertFalse(legacy.isManaged());
+
+			// A stale selection cannot route the ordinary + action to legacy import.
+			legacy.setSelected(true);
+			((Button) stage.getScene().getRoot().lookup("#exam-assets-add-new-exam")).fire();
+			assertEquals(0, legacyImportRequests.get());
+			assertEquals("NEW EXAM", ((Label) stage.getScene().getRoot().lookup("#exam-assets-state")).getText());
+		});
+		assertEquals(1, examWriter.findExamsForSubject(workingSubject).size());
+	}
+
+	@Test
 	void legacyModeDoesNotEnterOrdinaryCreationOrClearItsPreview(FxRobot robot) throws Exception {
 		Path preview = createPdf("legacy-mode.pdf");
 		Button add = robot.lookup("#exam-assets-add-new-exam").queryAs(Button.class);
@@ -639,6 +658,7 @@ class ExamAssetsPanePreviewTest {
 					return null;
 				}, _ -> false, () -> {
 				}, (_, _, _, _, _, _, _) -> null);
+		examAssetsPane.setLegacyImportEnabled(true);
 		examAssetsPane.setLegacyQuestionImportHandler(legacyImportRequests::incrementAndGet);
 		examAssetsPane.refresh(workingSubject);
 		BorderPane root = new BorderPane();

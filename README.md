@@ -30,6 +30,12 @@ An installation contains the application and required runtime components, **not*
 
 The **Corpus Dashboard** is the main application entry point. Its Working Subject selection governs relevant curriculum, capture, search and export workflows. Built-in Help describes the main workflows; the [offline exchange guide](docs/offline-exchange.md) describes the Sprint 24 package workflows and their current limitations.
 
+## Optional legacy Excel import
+
+Legacy Excel Exam import is off by default, including after upgrades. To use it, open **File → Options**, tick **Enable legacy Excel import** and choose **Save**. Then open **Exam / Assets**, select **Legacy import** and press **+**. For the first Exam in a Subject, open Exam / Assets using the Dashboard's **Add Exam** action.
+
+The setting applies to all Subjects, takes effect immediately and is remembered on subsequent launches. Turning it off hides the control and prevents new legacy Excel imports; it leaves existing imported data, managed workbooks, capture and classification unchanged. An import already in progress can still be completed or cancelled. Existing eligibility and authority restrictions continue to apply.
+
 ## Offline collection and faculty consolidation
 
 There is one application, not separate coordinator, contributor and HoD editions. Authority depends on the Subject's provenance and any active Work Assignment. A coordinator issues a whole-Exam assignment and the authoritative Exam is locked until a valid final Contribution is merged or the assignment is cancelled. A contributor captures new assigned work, then publishes a single final Contribution. A HoD can import complete read-only Subject Snapshots from independent coordinators and approve subsequent refreshes from the originating authority.
