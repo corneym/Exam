@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -147,9 +148,12 @@ public final class SqliteDatabase {
 	/**
 	 * Creates a new database and applies all migrations, or upgrades an existing
 	 * supported database sequentially to the latest schema version. Creation and
-	 * migration run in one transaction. Existing databases with missing or invalid
-	 * version metadata, or missing required schema structures for their recorded
-	 * version, are rejected rather than repaired implicitly.
+	 * migration run in one immediate transaction, acquiring the write reservation
+	 * before inspecting the schema so concurrent initialisers cannot race to create
+	 * or upgrade it. Lock contention uses the connection's bounded busy timeout.
+	 * Existing databases with missing or invalid version metadata, or missing
+	 * required schema structures for their recorded version, are rejected rather
+	 * than repaired implicitly.
 	 *
 	 * @throws SQLException                  if the schema cannot be created, the
 	 *                                       version information is invalid, or the
@@ -160,7 +164,7 @@ public final class SqliteDatabase {
 	 *                                       defined
 	 */
 	public void initialiseSchema() throws SQLException {
-		try (Connection connection = openConnection()) {
+		try (Connection connection = openConnection("IMMEDIATE")) {
 			connection.setAutoCommit(false);
 			try {
 				int version = readSchemaVersion(connection);
@@ -216,6 +220,10 @@ public final class SqliteDatabase {
 	 *                      recursive trigger enforcement is unavailable
 	 */
 	public Connection openConnection() throws SQLException {
+		return openConnection("DEFERRED");
+	}
+
+	private Connection openConnection(String transactionMode) throws SQLException {
 		SqliteReadProbe probe = SqliteReadProbe.active();
 		long startedNanos = probe == null ? 0L : System.nanoTime();
 
@@ -233,7 +241,12 @@ public final class SqliteDatabase {
 		} else {
 			jdbcUrl = "jdbc:sqlite:" + databasePath;
 		}
-		Connection connection = DriverManager.getConnection(jdbcUrl);
+
+		// Only schema initialisation needs a write reservation before its first read.
+		// Keep ordinary repository transactions deferred and use JDBC commit/rollback.
+		Properties properties = new Properties();
+		properties.setProperty("transaction_mode", transactionMode);
+		Connection connection = DriverManager.getConnection(jdbcUrl, properties);
 		try {
 			try (Statement statement = connection.createStatement()) {
 				if (readOnly) {

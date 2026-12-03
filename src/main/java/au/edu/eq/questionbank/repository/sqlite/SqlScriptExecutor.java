@@ -48,7 +48,8 @@ final class SqlScriptExecutor {
 				statement.executeUpdate(statementText);
 			} catch (SQLException exception) {
 				String firstLine = statementText.lines().findFirst().orElse(statementText);
-				throw new SQLException("SQL script statement " + statementNumber + " failed: " + firstLine, exception);
+				throw new SQLException("SQL script statement " + statementNumber + " failed: " + firstLine + "\n"
+						+ exception.getMessage(), exception.getSQLState(), exception.getErrorCode(), exception);
 			}
 		}
 	}
