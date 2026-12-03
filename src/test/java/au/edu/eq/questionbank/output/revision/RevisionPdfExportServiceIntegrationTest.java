@@ -14,12 +14,15 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import javax.imageio.ImageIO;
 
@@ -44,6 +47,7 @@ import org.junit.jupiter.api.io.TempDir;
 import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.AnswerFile;
 import au.edu.eq.questionbank.model.AnswerRegion;
+import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.Descriptor;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamBooklet;
@@ -168,6 +172,128 @@ class RevisionPdfExportServiceIntegrationTest {
 			for (PDPage page : document.getPages()) {
 				for (COSName name : page.getResources().getXObjectNames()) {
 					assertTrue(page.getResources().getXObject(name) instanceof PDImageXObject);
+				}
+			}
+		}
+	}
+
+	@Test
+	void startsCurriculumBoundariesOnFreshPagesAndPreservesAnswerNumbering() throws Exception {
+		for (boolean topicFallback : List.of(false, true)) {
+			Fixture fixture = createLayoutFixture(topicFallback);
+			for (RevisionGroupingMode mode : RevisionGroupingMode.values()) {
+				boolean descriptorMode = mode == RevisionGroupingMode.DESCRIPTOR;
+				Path destination = tempDir.resolve("boundary-" + topicFallback + "-" + mode.name() + ".pdf");
+				fixture.service().export(new RevisionPdfExportRequest(fixture.subject(), destination, mode,
+						Set.of(fixture.unitNodeId())));
+				try (PDDocument document = Loader.loadPDF(destination.toFile())) {
+
+					// Each fixture boundary is small enough for one page.
+					// Two non-empty boundaries in each section give four
+					// pages, with no empty-boundary or separator pages.
+					assertEquals(4, document.getNumberOfPages());
+					String firstQuestions = pageText(document, 1);
+					String secondQuestions = pageText(document, 2);
+					String firstAnswers = pageText(document, 3);
+					String secondAnswers = pageText(document, 4);
+					String firstBoundary = topicFallback ? "Topic 3.1 First topic" : "Subtopic 3.1.1 First subtopic";
+					String secondBoundary = topicFallback ? "Topic 3.3 Second topic" : "Subtopic 3.1.3 Second subtopic";
+					assertTrue(firstQuestions.contains(firstBoundary));
+					assertFalse(firstQuestions.contains(secondBoundary));
+					assertTrue(secondQuestions.contains(secondBoundary));
+					assertFalse(secondQuestions.contains(firstBoundary));
+					assertTrue(firstAnswers.contains(firstBoundary));
+					assertFalse(firstAnswers.contains(secondBoundary));
+					assertTrue(secondAnswers.contains(secondBoundary));
+					assertFalse(secondAnswers.contains(firstBoundary));
+					assertTrue(firstQuestions.contains("Unit 3"));
+					assertTrue(firstAnswers.contains("Unit 3"));
+					assertFalse(secondQuestions.contains("Unit 3"));
+					assertFalse(secondAnswers.contains("Unit 3"));
+					if (!topicFallback) {
+						assertTrue(firstQuestions.contains("Topic 3.1"));
+						assertTrue(firstAnswers.contains("Topic 3.1"));
+						assertFalse(secondQuestions.contains("Topic 3.1"));
+						assertFalse(secondAnswers.contains("Topic 3.1"));
+					}
+
+					// In Descriptor mode the written response is
+					// Question 2. In rolled-up mode MCQs precede it.
+					int writtenNumber = descriptorMode ? 2 : 6;
+					int laterMcqNumber = descriptorMode ? 3 : 2;
+					int nonstandardNumber = descriptorMode ? 4 : 3;
+					int missingNumber = descriptorMode ? 5 : 4;
+					int regionOnlyNumber = descriptorMode ? 6 : 5;
+					assertTrue(firstQuestions.contains("Question " + writtenNumber));
+					assertTrue(firstQuestions.contains("(5 marks)"));
+					assertTrue(firstQuestions.lines().map(String::strip).anyMatch("Question 1"::equals));
+					assertTrue(
+							firstQuestions.lines().map(String::strip).anyMatch(("Question " + laterMcqNumber)::equals));
+
+					// Every response must be present in the complete
+					// grid before any explanation is emitted.
+					int explanationHeading = firstAnswers.indexOf("MCQ explanations");
+					assertTrue(explanationHeading > 0);
+					String grid = firstAnswers.substring(0, explanationHeading);
+					assertTrue(Pattern.compile("\\b1\\s+C\\b").matcher(grid).find());
+					assertTrue(Pattern.compile("\\b" + laterMcqNumber + "\\s+D\\b").matcher(grid).find());
+					assertTrue(Pattern.compile("\\b" + nonstandardNumber + "\\s+See below\\b").matcher(grid).find());
+					assertTrue(Pattern.compile("\\b" + missingNumber + "\\s+Not available\\b").matcher(grid).find());
+					assertTrue(Pattern.compile("\\b" + regionOnlyNumber + "\\s+Not available\\b").matcher(grid).find());
+					assertEquals(1, grid.lines().map(String::strip).filter("Multiple choice"::equals).count());
+					if (descriptorMode) {
+						String firstCode = topicFallback ? "3.1.1" : "3.1.1.1";
+						String secondCode = topicFallback ? "3.1.2" : "3.1.1.2";
+						assertTrue(Pattern.compile("\\b1\\s+C\\s+" + Pattern.quote(firstCode) + "\\b").matcher(grid)
+								.find());
+						assertTrue(Pattern
+								.compile("\\b" + laterMcqNumber + "\\s+D\\s+" + Pattern.quote(secondCode) + "\\b")
+								.matcher(grid).find());
+					} else {
+						assertFalse(grid.contains("Descriptor"));
+					}
+					int knownExplanation = firstAnswers.indexOf("Question 1 – C");
+					int nonstandardExplanation = firstAnswers.indexOf("Explanation without a known letter");
+					int regionOnlyExplanation = firstAnswers.indexOf("Question " + regionOnlyNumber,
+							explanationHeading);
+					int writtenHeading = firstAnswers.indexOf("Short response");
+					int writtenAnswer = firstAnswers.indexOf("Written sample response");
+					assertTrue(knownExplanation > explanationHeading);
+					assertTrue(nonstandardExplanation > knownExplanation);
+					assertTrue(regionOnlyExplanation > nonstandardExplanation);
+					assertTrue(writtenHeading > regionOnlyExplanation);
+					assertTrue(writtenAnswer > writtenHeading);
+					assertTrue(firstAnswers.substring(writtenHeading).contains("Question " + writtenNumber));
+					assertFalse(firstAnswers.substring(explanationHeading).lines().map(String::strip)
+							.anyMatch("C"::equals));
+
+					// Numbering restarts in the next curriculum boundary.
+					assertTrue(secondQuestions.contains("Question 1"));
+					assertTrue(secondAnswers.contains("Question 1"));
+					assertTrue(secondAnswers.contains("Second boundary answer"));
+					assertFalse(firstAnswers.contains("Source:"));
+					assertFalse(secondAnswers.contains("Source:"));
+					assertFalse(new PDFTextStripper().getText(document).contains("Empty boundary"));
+					assertFalse(new PDFTextStripper().getText(document).contains("HIDDEN SOURCE CONTENT"));
+					assertAlignedQuestionPage(document, 1, writtenNumber);
+
+					// All captured content remains raster-only.
+					// The first Answers page contains both MCQ explanation
+					// regions and the captured written-response Answer.
+					int capturedAnswers = 0;
+					for (PDPage page : document.getPages()) {
+						for (COSName name : page.getResources().getXObjectNames()) {
+							assertTrue(page.getResources().getXObject(name) instanceof PDImageXObject);
+						}
+					}
+					PDPage answerPage = document.getPage(2);
+					for (COSName name : answerPage.getResources().getXObjectNames()) {
+						PDImageXObject image = (PDImageXObject) answerPage.getResources().getXObject(name);
+						if (centreColour(image.getImage()) == Color.ORANGE.getRGB()) {
+							capturedAnswers++;
+						}
+					}
+					assertEquals(3, capturedAnswers);
 				}
 			}
 		}
@@ -369,6 +495,52 @@ class RevisionPdfExportServiceIntegrationTest {
 		assertNoStagingFiles();
 	}
 
+	private void assertAlignedQuestionPage(PDDocument document, int pageNumber, int writtenNumber) throws IOException {
+		List<TextPosition> positions = new ArrayList<>();
+		PDFTextStripper stripper = new PDFTextStripper() {
+
+			@Override
+			protected void processTextPosition(TextPosition text) {
+				positions.add(text);
+				super.processTextPosition(text);
+			}
+		};
+		stripper.setStartPage(pageNumber);
+		stripper.setEndPage(pageNumber);
+		stripper.getText(document);
+		float leftMargin = 28;
+		float rightMargin = document.getPage(pageNumber - 1).getMediaBox().getWidth() - leftMargin;
+		Map<Integer, List<TextPosition>> baselines = new LinkedHashMap<>();
+
+		// Group actual PDF glyph positions by baseline, rather than
+		// treating extracted whitespace as evidence of alignment.
+		for (TextPosition position : positions) {
+			int baseline = Math.round(position.getYDirAdj() * 10);
+			baselines.computeIfAbsent(baseline, _ -> new ArrayList<>()).add(position);
+		}
+		boolean foundWrittenHeading = false;
+		int sourceLabels = 0;
+		for (List<TextPosition> line : baselines.values()) {
+			String text = line.stream().map(TextPosition::getUnicode).collect(Collectors.joining()).replaceAll("\\s+",
+					"");
+			TextPosition first = line.getFirst();
+			TextPosition last = line.getLast();
+			float right = last.getXDirAdj() + last.getWidthDirAdj();
+			if (text.equals("Question" + writtenNumber + "(5marks)")) {
+				assertEquals(leftMargin, first.getXDirAdj(), 0.75f);
+				assertEquals(rightMargin, right, 0.75f);
+				foundWrittenHeading = true;
+			}
+			if (text.startsWith("Source:")) {
+				assertEquals(7, first.getFontSizeInPt(), 0.01f);
+				assertEquals(rightMargin, right, 0.75f);
+				sourceLabels++;
+			}
+		}
+		assertTrue(foundWrittenHeading, "Question number and marks must share one baseline");
+		assertEquals(6, sourceLabels);
+	}
+
 	private void assertNoStagingFiles() throws IOException {
 		try (var paths = Files.list(tempDir)) {
 			assertFalse(paths.anyMatch(path -> path.getFileName().toString().endsWith(".staging.pdf")));
@@ -469,6 +641,99 @@ class RevisionPdfExportServiceIntegrationTest {
 		return new Fixture(subject, selected.getId(), unit.getId(), service, authority);
 	}
 
+	private Fixture createLayoutFixture(boolean topicFallback) throws Exception {
+		createSourcePdf(tempDir.resolve("layout-questions.pdf"), Color.RED, false);
+		createSourcePdf(tempDir.resolve("layout-answers.pdf"), Color.ORANGE, false);
+		Subject subject = new Subject(1, "Chemistry");
+		SyllabusVersion syllabus = new SyllabusVersion(1, subject, "2025", true);
+		Unit unit = new Unit(10, syllabus, "3", "Unit 3", 1);
+		Topic firstTopic = new Topic(11, syllabus, unit, "3.1", "First topic", 1);
+		List<CurriculumNode> nodes = new ArrayList<>();
+		nodes.add(unit);
+		nodes.add(firstTopic);
+		Descriptor firstDescriptor;
+		Descriptor secondDescriptor;
+		Descriptor finalDescriptor;
+		long selectedNodeId;
+		if (topicFallback) {
+			Topic emptyTopic = new Topic(12, syllabus, unit, "3.2", "Empty boundary", 2);
+			Topic secondTopic = new Topic(13, syllabus, unit, "3.3", "Second topic", 3);
+			nodes.add(emptyTopic);
+			nodes.add(secondTopic);
+			firstDescriptor = new Descriptor(14, syllabus, firstTopic, "3.1.1", "First descriptor", 1);
+			secondDescriptor = new Descriptor(15, syllabus, firstTopic, "3.1.2", "Second descriptor", 2);
+			Descriptor emptyDescriptor = new Descriptor(16, syllabus, emptyTopic, "3.2.1", "Empty descriptor", 1);
+			finalDescriptor = new Descriptor(17, syllabus, secondTopic, "3.3.1", "Final descriptor", 1);
+			nodes.add(emptyDescriptor);
+			selectedNodeId = firstTopic.getId();
+		} else {
+			Subtopic firstSubtopic = new Subtopic(12, syllabus, firstTopic, "3.1.1", "First subtopic", 1);
+			Subtopic emptySubtopic = new Subtopic(13, syllabus, firstTopic, "3.1.2", "Empty boundary", 2);
+			Subtopic secondSubtopic = new Subtopic(18, syllabus, firstTopic, "3.1.3", "Second subtopic", 3);
+			nodes.add(firstSubtopic);
+			nodes.add(emptySubtopic);
+			nodes.add(secondSubtopic);
+			firstDescriptor = new Descriptor(14, syllabus, firstSubtopic, "3.1.1.1", "First descriptor", 1);
+			secondDescriptor = new Descriptor(15, syllabus, firstSubtopic, "3.1.1.2", "Second descriptor", 2);
+			Descriptor emptyDescriptor = new Descriptor(16, syllabus, emptySubtopic, "3.1.2.1", "Empty descriptor", 1);
+			finalDescriptor = new Descriptor(17, syllabus, secondSubtopic, "3.1.3.1", "Final descriptor", 1);
+			nodes.add(emptyDescriptor);
+			selectedNodeId = firstSubtopic.getId();
+		}
+		nodes.add(firstDescriptor);
+		nodes.add(secondDescriptor);
+		nodes.add(finalDescriptor);
+		Exam exam = new Exam(1, subject, new ExamProvider(1, "QCAA"), 2025, "External Assessment");
+		ExamBooklet booklet = new ExamBooklet(1, exam, "Paper 1", new SourceDocument(1, "layout-questions.pdf"));
+		AnswerFile answerFile = new AnswerFile(1, exam, "Marking guide", new SourceDocument(2, "layout-answers.pdf"));
+		AnswerRegion capturedAnswer = new AnswerRegion(answerFile, 1, 0.0, 0.0, 0.5, 1.0);
+		Question firstMcq = new Question(1, booklet, "10", "", 1,
+				List.of(new QuestionRegion(booklet, 1, 0.0, 0.0, 0.5, 1.0)), firstDescriptor, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		firstMcq.setAnswer(new Answer(1, "C", List.of(capturedAnswer)));
+		Question written = createLayoutQuestion(2, booklet, "11", 5, firstDescriptor,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		written.setAnswer(new Answer(2, "Written sample response", List.of(capturedAnswer)));
+		Question laterMcq = createLayoutQuestion(3, booklet, "12", 1, secondDescriptor,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		laterMcq.setAnswer(new Answer(3, "D", List.of()));
+		Question nonstandardMcq = createLayoutQuestion(4, booklet, "13", 1, secondDescriptor,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		nonstandardMcq.setAnswer(new Answer(4, "Explanation without a known letter", List.of()));
+		Question missingMcq = createLayoutQuestion(5, booklet, "14", 1, secondDescriptor,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		Question regionOnlyMcq = createLayoutQuestion(6, booklet, "15", 1, secondDescriptor,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		regionOnlyMcq.setAnswer(new Answer(6, null, List.of(capturedAnswer)));
+		Question secondBoundary = createLayoutQuestion(7, booklet, "20", 1, finalDescriptor,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		secondBoundary.setAnswer(new Answer(7, "Second boundary answer", List.of()));
+		InMemoryCurriculumRepository curriculum = new InMemoryCurriculumRepository(List.of(subject), List.of(syllabus),
+				nodes);
+		QuestionRetrievalService retrieval = new QuestionRetrievalService(
+				_ -> List.of(new QuestionApplicabilityMatch(firstMcq, firstDescriptor),
+						new QuestionApplicabilityMatch(written, firstDescriptor),
+						new QuestionApplicabilityMatch(laterMcq, secondDescriptor),
+						new QuestionApplicabilityMatch(nonstandardMcq, secondDescriptor),
+						new QuestionApplicabilityMatch(missingMcq, secondDescriptor),
+						new QuestionApplicabilityMatch(regionOnlyMcq, secondDescriptor),
+						new QuestionApplicabilityMatch(secondBoundary, finalDescriptor)),
+				new CurriculumSearchNodeExpansionService(curriculum));
+		AtomicReference<ContributorCorpusScope> authority = new AtomicReference<>(new ContributorCorpusScope(
+				subject.getId(), ContributorCorpusScope.Context.COORDINATOR, null, Set.of(exam.getId())));
+		RevisionCorpusBuilder builder = new RevisionCorpusBuilder(curriculum, retrieval,
+				new InMemoryQuestionOutputApplicabilityRepository(), _ -> authority.get());
+		RevisionPdfExportService service = new RevisionPdfExportService(builder, new PrintableRevisionWriter(
+				new PdfStore(tempDir), new QuestionExtractor(QuestionExtractor.PRINTABLE_RENDER_DPI)));
+		return new Fixture(subject, selectedNodeId, unit.getId(), service, authority);
+	}
+
+	private Question createLayoutQuestion(long id, ExamBooklet booklet, String code, int marks, Descriptor descriptor,
+			QuestionResponseType responseType) throws IOException {
+		return new Question(id, booklet, code, "", marks, List.of(), descriptor, false, null, null, responseType,
+				List.of(new ImageQuestionContentPart(png(Color.GREEN))));
+	}
+
 	private void createSourcePdf(Path path, Color selectedColour, boolean tallPages) throws IOException {
 		try (PDDocument document = new PDDocument()) {
 			PDPage first = new PDPage(new PDRectangle(144, 72));
@@ -518,6 +783,13 @@ class RevisionPdfExportServiceIntegrationTest {
 			}
 		}
 		return maximum;
+	}
+
+	private String pageText(PDDocument document, int pageNumber) throws IOException {
+		PDFTextStripper stripper = new PDFTextStripper();
+		stripper.setStartPage(pageNumber);
+		stripper.setEndPage(pageNumber);
+		return stripper.getText(document);
 	}
 
 	private byte[] png(Color colour) throws IOException {

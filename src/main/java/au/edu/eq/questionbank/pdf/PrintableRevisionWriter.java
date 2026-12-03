@@ -111,6 +111,11 @@ public final class PrintableRevisionWriter {
 		List<List<PrintablePageWriter.RevisionBlock>> groups = new ArrayList<>();
 		List<PrintableQuestionNumbering.NumberedQuestion> members = PrintableQuestionNumbering
 				.number(presentation.getMembers());
+
+		// A known MCQ letter is already included in the grid and
+		// explanation heading. Do not consume another line repeating it.
+		boolean letterInHeading = isMultipleChoice(presentation) && members.size() == 1
+				&& isKnownMcqLetter(mcqGridResponse(presentation));
 		for (int index = 0; index < members.size(); index++) {
 			var numbered = members.get(index);
 			Question member = numbered.question();
@@ -119,8 +124,8 @@ public final class PrintableRevisionWriter {
 			List<PrintablePageWriter.RevisionBlock> body = new ArrayList<>();
 			if (!partLabel.isEmpty()) {
 
-				// As with the mock marking guide, generate the answer
-				// identifier independently of the captured answer content.
+				// Generate the answer identifier independently of
+				// the captured answer content.
 				String label = member.hasAnswer() && !member.getAnswer().getRegions().isEmpty()
 						? fallbackPartLabel(partLabel, numbered.originalPartLabel())
 						: partLabel;
@@ -130,8 +135,9 @@ public final class PrintableRevisionWriter {
 				addText(body, writer, typography, "Answer not yet available.", false, ANSWER_SIZE);
 			} else {
 				Answer answer = member.getAnswer();
-				if (answer.getAnswerText() != null && !answer.getAnswerText().isBlank()) {
-					addText(body, writer, typography, answer.getAnswerText(), false, ANSWER_SIZE);
+				String answerText = answer.getAnswerText();
+				if (!letterInHeading && answerText != null && !answerText.isBlank()) {
+					addText(body, writer, typography, answerText, false, ANSWER_SIZE);
 				}
 				for (AnswerRegion region : answer.getRegions()) {
 					QuestionExtractor.RasterFragment fragment = renderAnswerRegion(region);
@@ -145,6 +151,70 @@ public final class PrintableRevisionWriter {
 			appendMemberGroups(groups, prefix, body, false);
 		}
 		return groups;
+	}
+
+	private void appendBucket(PrintablePageWriter writer, RevisionPresentationNode node, SectionTypography typography,
+			List<PrintablePageWriter.RevisionBlock> pendingHeadings, boolean answers, int total, int[] completed,
+			RevisionExportProgressListener progress) throws IOException {
+		List<NumberedPresentation> presentations = new ArrayList<>();
+		collectNumberedPresentations(node, presentations);
+		if (presentations.isEmpty()) {
+			return;
+		}
+
+		// Start each non-empty Subtopic, or equivalent Topic,
+		// on a fresh page without repeating its ancestor headings.
+		writer.startRevisionPage();
+		CurriculumNode boundary = node.getCurriculumNode();
+		if (!answers) {
+			appendNumberedPresentations(writer, typography, boundary, presentations, pendingHeadings, false, total,
+					completed, progress);
+			return;
+		}
+		List<PrintablePageWriter.RevisionAnswerRow> rows = new ArrayList<>();
+		List<NumberedPresentation> explanations = new ArrayList<>();
+		List<NumberedPresentation> writtenResponses = new ArrayList<>();
+		int gridOnlyCount = 0;
+
+		// Preserve the numbers assigned in Questions order before
+		// rearranging Answers into their three presentation phases.
+		for (NumberedPresentation numbered : presentations) {
+			RevisionQuestionPresentation presentation = numbered.presentation();
+			if (!isMultipleChoice(presentation)) {
+				writtenResponses.add(numbered);
+				continue;
+			}
+			CurriculumNode currentNode = presentation.getCurrentNode();
+			String descriptorCode = currentNode.getLevel() == CurriculumLevel.DESCRIPTOR ? currentNode.getCode() : "";
+			rows.add(new PrintablePageWriter.RevisionAnswerRow(numbered.number(), mcqGridResponse(presentation),
+					descriptorCode));
+			if (hasMcqExplanation(presentation)) {
+				explanations.add(numbered);
+			} else {
+				gridOnlyCount++;
+			}
+		}
+		boolean hasMultipleChoice = !rows.isEmpty();
+
+		// Complete the entire Subtopic grid before writing explanations
+		// or written responses, including across Descriptor boundaries.
+		appendMcqGrid(writer, typography, pendingHeadings, rows);
+		if (gridOnlyCount > 0) {
+			completed[0] += gridOnlyCount;
+			progress.update("Writing Answers...", completed[0], total);
+		}
+		if (!explanations.isEmpty()) {
+			addText(pendingHeadings, writer, typography, "MCQ explanations", true, QUESTION_SIZE);
+			appendNumberedPresentations(writer, typography, boundary, explanations, pendingHeadings, true, total,
+					completed, progress);
+		}
+		if (!writtenResponses.isEmpty()) {
+			if (hasMultipleChoice) {
+				addText(pendingHeadings, writer, typography, "Short response", true, QUESTION_SIZE);
+			}
+			appendNumberedPresentations(writer, typography, boundary, writtenResponses, pendingHeadings, true, total,
+					completed, progress);
+		}
 	}
 
 	private void appendMcqGrid(PrintablePageWriter writer, SectionTypography typography,
@@ -179,43 +249,44 @@ public final class PrintableRevisionWriter {
 
 	private void appendNode(PrintablePageWriter writer, RevisionPresentationNode node, SectionTypography typography,
 			List<PrintablePageWriter.RevisionBlock> pendingHeadings, boolean answers, int total, int[] completed,
-			int[] numbers, RevisionExportProgressListener progress) throws IOException {
+			RevisionExportProgressListener progress) throws IOException {
 		if (countPresentations(node) == 0) {
 			return;
 		}
 		CurriculumNode curriculum = node.getCurriculumNode();
-
-		// Restart numbering at each Subtopic. A Topic also provides the
-		// numbering boundary for curricula containing direct Descriptors.
-		if (curriculum.getLevel() == CurriculumLevel.TOPIC || curriculum.getLevel() == CurriculumLevel.SUBTOPIC) {
-			numbers[0] = 0;
-		}
 		addText(pendingHeadings, writer, typography, headingLabel(curriculum), true, headingSize(curriculum));
-		List<PrintablePageWriter.RevisionAnswerRow> rows = new ArrayList<>();
-		for (RevisionQuestionPresentation presentation : node.getPresentations()) {
-			int number = ++numbers[0];
-			if (answers && isMultipleChoice(presentation)) {
-				String response = mcqGridResponse(presentation);
-				if (response != null) {
-					rows.add(new PrintablePageWriter.RevisionAnswerRow(number, response));
-				} else {
+		if (isPaginationBoundary(node)) {
+			appendBucket(writer, node, typography, pendingHeadings, answers, total, completed, progress);
+			return;
+		}
 
-					// Retain non-standard MCQ answers, including explanations
-					// and captured regions, rather than truncating their content.
-					rows.add(new PrintablePageWriter.RevisionAnswerRow(number, "See below"));
-					appendMcqGrid(writer, typography, pendingHeadings, rows);
-					appendPresentation(writer, typography, presentation, pendingHeadings, true, number);
+		// Ancestor headings remain pending until the first non-empty
+		// pagination boundary beneath them is actually written.
+		for (RevisionPresentationNode child : node.getChildren()) {
+			appendNode(writer, child, typography, pendingHeadings, answers, total, completed, progress);
+		}
+	}
+
+	private void appendNumberedPresentations(PrintablePageWriter writer, SectionTypography typography,
+			CurriculumNode boundary, List<NumberedPresentation> presentations,
+			List<PrintablePageWriter.RevisionBlock> pendingHeadings, boolean answers, int total, int[] completed,
+			RevisionExportProgressListener progress) throws IOException {
+		CurriculumNode previous = boundary;
+		for (NumberedPresentation numbered : presentations) {
+			RevisionQuestionPresentation presentation = numbered.presentation();
+			CurriculumNode current = presentation.getCurrentNode();
+
+			// Descriptor headings retain the original curriculum
+			// association even when Answers are reorganised by type.
+			if (!current.equals(previous)) {
+				if (current.getLevel() == CurriculumLevel.DESCRIPTOR) {
+					addText(pendingHeadings, writer, typography, headingLabel(current), true, headingSize(current));
 				}
-			} else {
-				appendMcqGrid(writer, typography, pendingHeadings, rows);
-				appendPresentation(writer, typography, presentation, pendingHeadings, answers, number);
+				previous = current;
 			}
+			appendPresentation(writer, typography, presentation, pendingHeadings, answers, numbered.number());
 			completed[0]++;
 			progress.update(answers ? "Writing Answers..." : "Writing Questions...", completed[0], total);
-		}
-		appendMcqGrid(writer, typography, pendingHeadings, rows);
-		for (RevisionPresentationNode child : node.getChildren()) {
-			appendNode(writer, child, typography, pendingHeadings, answers, total, completed, numbers, progress);
 		}
 	}
 
@@ -244,24 +315,40 @@ public final class PrintableRevisionWriter {
 		List<PrintablePageWriter.RevisionBlock> headings = new ArrayList<>(pendingHeadings);
 		pendingHeadings.clear();
 		String questionHeading = "Question " + number;
-		if (!multipleChoice) {
-			questionHeading += " (" + marksLabel(presentation.getTotalMarks()) + ")";
+		if (!multipleChoice && !answers) {
+			Font layoutFont = new Font(typography.fontFamily(), Font.BOLD, 1).deriveFont(QUESTION_SIZE);
+			headings.addAll(writer.layoutRevisionHeading(questionHeading,
+					"(" + marksLabel(presentation.getTotalMarks()) + ")", typography.bold(), layoutFont));
+		} else {
+			if (!multipleChoice) {
+				questionHeading += " (" + marksLabel(presentation.getTotalMarks()) + ")";
+			} else if (answers) {
+				String response = mcqGridResponse(presentation);
+
+				// Display a known response on the same line as the
+				// corresponding explanation's Question identifier.
+				if (isKnownMcqLetter(response)) {
+					questionHeading += " – " + response;
+				}
+			}
+			addText(headings, writer, typography, questionHeading, true, QUESTION_SIZE);
 		}
-		addText(headings, writer, typography, questionHeading, true, QUESTION_SIZE);
 		List<List<PrintablePageWriter.RevisionBlock>> content;
 		if (answers) {
 			content = appendAnswerContent(writer, typography, presentation);
 		} else {
 			content = appendQuestionContent(writer, typography, presentation);
-			List<PrintablePageWriter.RevisionBlock> metadata = new ArrayList<>();
-			addText(metadata, writer, typography, sourceText(presentation), false, SOURCE_SIZE);
+			Font metadataFont = new Font(typography.fontFamily(), Font.PLAIN, 1).deriveFont(SOURCE_SIZE);
+			List<PrintablePageWriter.RevisionBlock> metadata = writer
+					.layoutRevisionRightAlignedText(sourceText(presentation), typography.regular(), metadataFont);
 			if (!metadata.isEmpty()) {
-				content.add(List.copyOf(metadata));
+				content.add(metadata);
 			}
 		}
 		if (multipleChoice && !answers) {
 
-			// Preserve the existing indivisible MCQ layout.
+			// Preserve the existing indivisible MCQ layout, including
+			// Shared Context and source attribution.
 			for (List<PrintablePageWriter.RevisionBlock> group : content) {
 				headings.addAll(group);
 			}
@@ -270,7 +357,7 @@ public final class PrintableRevisionWriter {
 		}
 
 		// Keep the Question heading with its first content group.
-		// That group may include Shared Context and a complete first member.
+		// That group may contain Shared Context and the entire first member.
 		if (!content.isEmpty()) {
 			headings.addAll(content.getFirst());
 		}
@@ -319,6 +406,18 @@ public final class PrintableRevisionWriter {
 		return groups;
 	}
 
+	private void collectNumberedPresentations(RevisionPresentationNode node, List<NumberedPresentation> presentations) {
+		for (RevisionQuestionPresentation presentation : node.getPresentations()) {
+
+			// Number once in the existing hierarchical Questions order.
+			// Descriptor boundaries do not restart the sequence.
+			presentations.add(new NumberedPresentation(presentations.size() + 1, presentation));
+		}
+		for (RevisionPresentationNode child : node.getChildren()) {
+			collectNumberedPresentations(child, presentations);
+		}
+	}
+
 	private int countPresentations(RevisionPresentationNode node) {
 		return node.getPresentations().size() + node.getChildren().stream().mapToInt(this::countPresentations).sum();
 	}
@@ -361,6 +460,27 @@ public final class PrintableRevisionWriter {
 		return letters + ")";
 	}
 
+	private boolean hasMcqExplanation(RevisionQuestionPresentation presentation) {
+		if (presentation.getMembers().size() != 1) {
+
+			// Unusual multipart MCQs cannot be represented safely
+			// by a single letter response.
+			return true;
+		}
+		Question question = presentation.getMembers().getFirst();
+		if (!question.hasAnswer()) {
+			return false;
+		}
+		Answer answer = question.getAnswer();
+		if (!answer.getRegions().isEmpty()) {
+			return true;
+		}
+		String text = answer.getAnswerText();
+
+		// Preserve nonstandard textual answers in the explanation phase.
+		return text != null && !text.isBlank() && !isKnownMcqLetter(mcqGridResponse(presentation));
+	}
+
 	private String headingLabel(CurriculumNode node) {
 		String level = switch (node.getLevel()) {
 		case UNIT -> "Unit";
@@ -394,9 +514,28 @@ public final class PrintableRevisionWriter {
 		};
 	}
 
+	private boolean isKnownMcqLetter(String response) {
+		return response != null && response.matches("[A-Z]");
+	}
+
 	private boolean isMultipleChoice(RevisionQuestionPresentation presentation) {
 		return presentation.getMembers().stream()
 				.allMatch(question -> question.getResponseType() == QuestionResponseType.MULTIPLE_CHOICE);
+	}
+
+	private boolean isPaginationBoundary(RevisionPresentationNode node) {
+		CurriculumLevel level = node.getCurriculumNode().getLevel();
+		if (level == CurriculumLevel.SUBTOPIC) {
+			return true;
+		}
+		if (level != CurriculumLevel.TOPIC) {
+			return false;
+		}
+
+		// A Topic directly containing Descriptors is the equivalent
+		// pagination boundary in a three-level curriculum.
+		return node.getChildren().stream()
+				.noneMatch(child -> child.getCurriculumNode().getLevel() == CurriculumLevel.SUBTOPIC);
 	}
 
 	private SectionTypography loadTypography(PDDocument document, boolean answers) throws IOException {
@@ -423,25 +562,25 @@ public final class PrintableRevisionWriter {
 
 	private String mcqGridResponse(RevisionQuestionPresentation presentation) {
 		if (presentation.getMembers().size() != 1) {
-			return null;
+			return "See below";
 		}
 		Question question = presentation.getMembers().getFirst();
 		if (!question.hasAnswer()) {
 			return "Not available";
 		}
 		Answer answer = question.getAnswer();
-		if (!answer.getRegions().isEmpty()) {
-			return null;
-		}
 		String response = answer.getAnswerText();
 		if (response == null || response.isBlank()) {
+
+			// Captured explanatory regions do not establish a known
+			// letter response. Never infer one from their presence.
 			return "Not available";
 		}
 		response = response.strip().toUpperCase(Locale.ROOT);
 
-		// Only simple letter responses belong directly inside the compact grid.
-		// More extensive answers are reproduced separately without data loss.
-		return response.matches("[A-Z]") ? response : null;
+		// A known letter remains in the grid irrespective of whether
+		// the Answer also contains captured explanatory regions.
+		return isKnownMcqLetter(response) ? response : "See below";
 	}
 
 	private QuestionExtractor.RasterFragment renderAnswerRegion(AnswerRegion region) throws IOException {
@@ -488,11 +627,13 @@ public final class PrintableRevisionWriter {
 		addText(pendingHeadings, writer, typography, plan.getSubject().getName() + " - Revision", true, SUBJECT_SIZE);
 		addText(pendingHeadings, writer, typography, answers ? "Answers" : "Questions", true, SECTION_SIZE);
 		int[] completed = { 0 };
-		int[] numbers = { 0 };
 		progress.update(answers ? "Writing Answers..." : "Writing Questions...", 0, total);
 		for (RevisionPresentationNode root : plan.getRootNodes()) {
-			appendNode(writer, root, typography, pendingHeadings, answers, total, completed, numbers, progress);
+			appendNode(writer, root, typography, pendingHeadings, answers, total, completed, progress);
 		}
+	}
+
+	private record NumberedPresentation(int number, RevisionQuestionPresentation presentation) {
 	}
 
 	private record SectionTypography(PDFont regular, PDFont bold, String fontFamily) {
