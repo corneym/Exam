@@ -1827,10 +1827,20 @@ class ExamBuilderDialogTest {
 
 	private void awaitGeneratedPreview(FxRobot robot, String filename) throws TimeoutException {
 		try {
-			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-					() -> robot.lookup("#exam-builder-preview-status").tryQuery().filter(
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> {
+				AtomicBoolean ready = new AtomicBoolean();
+				robot.interact(() -> {
+
+					// Loading can finish before the newly visible ScrollPane skin
+					// exposes its content. Wait for the actual rendered preview too.
+					boolean showing = robot.lookup("#exam-builder-preview-status").tryQuery().filter(
 							node -> node instanceof Label label && label.getText().equals("Showing " + filename))
-							.isPresent());
+							.isPresent();
+					ready.set(showing && robot.lookup("#pdf-page-view").tryQuery()
+							.filter(node -> node instanceof ImageView view && view.getImage() != null).isPresent());
+				});
+				return ready.get();
+			});
 		} catch (TimeoutException failure) {
 			AtomicReference<String> state = new AtomicReference<>();
 			robot.interact(
