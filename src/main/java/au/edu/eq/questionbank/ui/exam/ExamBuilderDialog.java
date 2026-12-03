@@ -437,7 +437,10 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 				try {
 					requireOutsideManagedData(outputDirectory);
 					action.generate(settings, plan, outputDirectory);
-					return new GeneratedOutput(outputDirectory, generatedPdfPaths(plan, outputDirectory));
+
+					// Use the same immutable settings that generated the
+					// documents when resolving their filenames.
+					return new GeneratedOutput(outputDirectory, generatedPdfPaths(settings, plan, outputDirectory));
 				} catch (IOException | RuntimeException failure) {
 
 					// Report the actual output location if generation
@@ -453,7 +456,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 			GeneratedOutput output = task.getValue();
 			finishGeneration("Examination generated: " + output.directory());
 			if (allowOutput()) {
-				publishGeneratedPreview(output.documents());
+				publishGeneratedPreview(settings, output.documents());
 			}
 		});
 		task.setOnFailed(_ -> {
@@ -1049,21 +1052,22 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		updatePrintActionState();
 	}
 
-	private List<Path> generatedPdfPaths(PrintableAssessmentPlan plan, Path outputDirectory) {
+	private List<Path> generatedPdfPaths(PrintableExamSettings settings, PrintableAssessmentPlan plan,
+			Path outputDirectory) {
 		List<Path> expected = new ArrayList<>();
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
 		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
 		boolean hasPaperTwo = !plan.getPaperTwo().isEmpty();
 		if (hasMcq) {
-			expected.add(outputDirectory.resolve("MCQ.pdf"));
+			expected.add(outputDirectory.resolve(settings.outputFilename("MCQ")));
 		}
 		if (hasPaperOne) {
-			expected.add(outputDirectory.resolve("Paper 1.pdf"));
+			expected.add(outputDirectory.resolve(settings.outputFilename("Paper-1")));
 		}
 		if (hasPaperTwo) {
-			expected.add(outputDirectory.resolve("Paper 2.pdf"));
+			expected.add(outputDirectory.resolve(settings.outputFilename("Paper-2")));
 		}
-		expected.add(outputDirectory.resolve("Marking Guide.pdf"));
+		expected.add(outputDirectory.resolve(settings.outputFilename("Marking-Guide")));
 
 		// Use the known output contract and actual files, rather
 		// than indiscriminately listing PDFs from the directory.
@@ -1240,7 +1244,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		statusLabel.setText(message);
 	}
 
-	private void publishGeneratedPreview(List<Path> documents) {
+	private void publishGeneratedPreview(PrintableExamSettings settings, List<Path> documents) {
 		Objects.requireNonNull(documents, "documents");
 		if (documents.isEmpty()) {
 			return;
@@ -1260,7 +1264,8 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 
 		// Prefer the Paper 1 response book when present.
 		// Otherwise select the first generated document.
-		Path preferred = documents.stream().filter(path -> path.getFileName().toString().equals("Paper 1.pdf"))
+		String paperOneFilename = settings.outputFilename("Paper-1");
+		Path preferred = documents.stream().filter(path -> path.getFileName().toString().equals(paperOneFilename))
 				.findFirst().orElse(documents.getFirst());
 		previewFiles.getSelectionModel().select(preferred);
 	}

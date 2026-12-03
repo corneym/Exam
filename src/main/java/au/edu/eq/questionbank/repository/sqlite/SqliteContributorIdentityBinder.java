@@ -300,14 +300,13 @@ public final class SqliteContributorIdentityBinder {
 				boolean evicted = false;
 				while (rows.next()) {
 					evicted = true;
+
 					// Curriculum and shared PDFs belong to the issuing Subject, not
 					// exclusively to the Exam that happened to release their cache.
-					boolean sharedDependency = scope != null
-							&& switch (binding.entityType()) {
-							case SYLLABUS_VERSION, CURRICULUM_NODE, CURRICULUM_MAPPING, SOURCE_DOCUMENT -> true;
-							default -> false;
-							}
-							&& hasDisposedSubjectEvidence(binding, scope);
+					boolean sharedDependency = scope != null && switch (binding.entityType()) {
+					case SYLLABUS_VERSION, CURRICULUM_NODE, CURRICULUM_MAPPING, SOURCE_DOCUMENT -> true;
+					default -> false;
+					} && hasDisposedSubjectEvidence(binding, scope);
 					if (scope == null || rows.getInt("reattachable") != 1
 							|| !binding.entityType().name().equals(rows.getString("entity_type"))
 							|| !scope.masterInstallationId().toString()
@@ -331,6 +330,7 @@ public final class SqliteContributorIdentityBinder {
 	}
 
 	private boolean hasDisposedSubjectEvidence(Binding binding, ReattachmentScope scope) throws SQLException {
+
 		// Later verified baseline evidence can establish Subject ownership for
 		// older 1.3.4 evictions that retained only the releasing Exam identity.
 		try (PreparedStatement statement = connection.prepareStatement("""

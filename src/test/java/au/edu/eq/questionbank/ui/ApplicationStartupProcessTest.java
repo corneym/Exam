@@ -5,9 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,14 +29,37 @@ class ApplicationStartupProcessTest {
 	Path directory;
 	private final List<Process> processes = new ArrayList<>();
 
-	@AfterEach
-	void stopOwnedProcesses() throws Exception {
-		for (Process process : processes) {
-			if (process.isAlive()) {
-				process.destroyForcibly();
-				assertTrue(process.waitFor(20, TimeUnit.SECONDS));
-			}
+	@Test
+	void corruptDatabaseIsReportedAndStartupFailureReleasesOwnership() throws Exception {
+		Path root = Files.createDirectory(directory.resolve("data"));
+		Files.writeString(root.resolve("questionbank.db"), "preserve corrupt database");
+		String result = completedOutput(start(configuration("corrupt", root)));
+		assertTrue(result.contains("DIALOG: Database Error"), result);
+		assertTrue(result.contains("SQLITE_NOTADB"), result);
+		assertTrue(result.contains("NOT_STARTED"), result);
+		assertTrue(result.contains("FAILED_START_LOCK_RELEASED: true"), result);
+		try (var owner = ApplicationDataLock.tryAcquire(root)) {
+			assertNotNull(owner);
 		}
+		assertEquals("preserve corrupt database", Files.readString(root.resolve("questionbank.db")));
+	}
+
+	@Test
+	void differentConfigurationsCanRunTogetherOnlyForDifferentDataDirectories() throws Exception {
+		Path firstRoot = directory.resolve("production");
+		Process production = start(configuration("production-config", firstRoot));
+		awaitStarted(production);
+		Process development = start(configuration("development-config", directory.resolve("development")));
+		awaitStarted(development);
+		Path child = Files.createDirectory(firstRoot.resolve("child"));
+		Process alias = start(configuration("alias-config", child.resolve("..")));
+		String rejected = completedOutput(alias);
+		assertTrue(rejected.contains("NOT_STARTED"), rejected);
+		assertFalse(rejected.contains("DIALOG:"), rejected);
+		assertTrue(production.isAlive());
+		assertTrue(development.isAlive());
+		finishNormally(production, "exit");
+		finishNormally(development, "exit");
 	}
 
 	@Test
@@ -71,24 +92,6 @@ class ApplicationStartupProcessTest {
 	}
 
 	@Test
-	void differentConfigurationsCanRunTogetherOnlyForDifferentDataDirectories() throws Exception {
-		Path firstRoot = directory.resolve("production");
-		Process production = start(configuration("production-config", firstRoot));
-		awaitStarted(production);
-		Process development = start(configuration("development-config", directory.resolve("development")));
-		awaitStarted(development);
-		Path child = Files.createDirectory(firstRoot.resolve("child"));
-		Process alias = start(configuration("alias-config", child.resolve("..")));
-		String rejected = completedOutput(alias);
-		assertTrue(rejected.contains("NOT_STARTED"), rejected);
-		assertFalse(rejected.contains("DIALOG:"), rejected);
-		assertTrue(production.isAlive());
-		assertTrue(development.isAlive());
-		finishNormally(production, "exit");
-		finishNormally(development, "exit");
-	}
-
-	@Test
 	void heldDirectoryPreventsEvenReadingACorruptDatabase() throws Exception {
 		Path root = Files.createDirectory(directory.resolve("data"));
 		Files.writeString(root.resolve("questionbank.db"), "preserve corrupt database");
@@ -98,21 +101,6 @@ class ApplicationStartupProcessTest {
 			String result = completedOutput(start(config));
 			assertTrue(result.contains("NOT_STARTED"), result);
 			assertFalse(result.contains("DIALOG:"), result);
-		}
-		assertEquals("preserve corrupt database", Files.readString(root.resolve("questionbank.db")));
-	}
-
-	@Test
-	void corruptDatabaseIsReportedAndStartupFailureReleasesOwnership() throws Exception {
-		Path root = Files.createDirectory(directory.resolve("data"));
-		Files.writeString(root.resolve("questionbank.db"), "preserve corrupt database");
-		String result = completedOutput(start(configuration("corrupt", root)));
-		assertTrue(result.contains("DIALOG: Database Error"), result);
-		assertTrue(result.contains("SQLITE_NOTADB"), result);
-		assertTrue(result.contains("NOT_STARTED"), result);
-		assertTrue(result.contains("FAILED_START_LOCK_RELEASED: true"), result);
-		try (var owner = ApplicationDataLock.tryAcquire(root)) {
-			assertNotNull(owner);
 		}
 		assertEquals("preserve corrupt database", Files.readString(root.resolve("questionbank.db")));
 	}
@@ -137,13 +125,31 @@ class ApplicationStartupProcessTest {
 		assertTrue(result.contains("RESTART_LOCK_RELEASED: true"), result);
 	}
 
-	private void awaitStarted(Process process) throws Exception {
-		try (var reader = Executors.newSingleThreadExecutor()) {
+	@AfterEach
+	void stopOwnedProcesses() throws Exception {
+		for (Process process : processes) {
 			try {
-				String line = reader
-						.submit(() -> new BufferedReader(
-								new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)).readLine())
-						.get(40, TimeUnit.SECONDS);
+				if (process.isAlive()) {
+					process.destroyForcibly();
+					assertTrue(process.waitFor(20, TimeUnit.SECONDS));
+				}
+			} finally {
+
+				// Release the shared reader even when a test fails
+				// before consuming the complete process output.
+				process.inputReader(StandardCharsets.UTF_8).close();
+			}
+		}
+	}
+
+	private void awaitStarted(Process process) throws Exception {
+		try (var executor = Executors.newSingleThreadExecutor()) {
+			try {
+
+				// Reuse the process-owned reader so subsequent reads
+				// retain any output already buffered by this reader.
+				String line = executor.submit(() -> process.inputReader(StandardCharsets.UTF_8).readLine()).get(40,
+						TimeUnit.SECONDS);
 				assertEquals("STARTED", line);
 			} catch (Exception | AssertionError failure) {
 
@@ -156,9 +162,19 @@ class ApplicationStartupProcessTest {
 
 	private String completedOutput(Process process) throws Exception {
 		assertTrue(process.waitFor(40, TimeUnit.SECONDS), "Application did not exit");
-		String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-		assertEquals(0, process.exitValue(), output);
-		return output;
+		StringBuilder output = new StringBuilder();
+
+		// Continue reading through the same reader used by awaitStarted.
+		// Do not mix buffered character reads with raw stream reads.
+		try (var reader = process.inputReader(StandardCharsets.UTF_8)) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				output.append(line).append('\n');
+			}
+		}
+		String result = output.toString();
+		assertEquals(0, process.exitValue(), result);
+		return result;
 	}
 
 	private Path configuration(String name, Path dataRoot) throws Exception {

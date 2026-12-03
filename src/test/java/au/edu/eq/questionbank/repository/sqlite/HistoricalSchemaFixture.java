@@ -1168,7 +1168,8 @@ public final class HistoricalSchemaFixture {
 	}
 
 	/**
-	 * Removes detached assignment evidence before reconstructing a historical schema.
+	 * Removes detached assignment evidence before reconstructing a historical
+	 * schema.
 	 *
 	 * @param statement historical fixture connection
 	 * @throws SQLException if cleanup fails

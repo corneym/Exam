@@ -21,7 +21,8 @@ class SqliteDisposedAssignmentBaselineSchemaTest {
 		String identity;
 		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
 			statement.execute("INSERT INTO subjects(subject_name) VALUES ('Physics')");
-			try (var rows = statement.executeQuery("SELECT portable_id FROM portable_entity_identities WHERE entity_type = 'SUBJECT'")) {
+			try (var rows = statement
+					.executeQuery("SELECT portable_id FROM portable_entity_identities WHERE entity_type = 'SUBJECT'")) {
 				rows.next();
 				identity = rows.getString(1);
 			}
@@ -36,7 +37,8 @@ class SqliteDisposedAssignmentBaselineSchemaTest {
 		assertEquals(53, database.schemaVersion());
 		database.verifySchema();
 		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
-			assertThrows(SQLException.class, () -> statement.executeQuery("SELECT * FROM disposed_assignment_baselines"));
+			assertThrows(SQLException.class,
+					() -> statement.executeQuery("SELECT * FROM disposed_assignment_baselines"));
 			statement.execute("DROP TRIGGER fail54");
 		}
 		database.initialiseSchema();
@@ -44,7 +46,8 @@ class SqliteDisposedAssignmentBaselineSchemaTest {
 		assertEquals(54, database.schemaVersion());
 		database.verifyIntegrity();
 		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
-			try (var rows = statement.executeQuery("SELECT portable_id FROM portable_entity_identities WHERE entity_type = 'SUBJECT'")) {
+			try (var rows = statement
+					.executeQuery("SELECT portable_id FROM portable_entity_identities WHERE entity_type = 'SUBJECT'")) {
 				rows.next();
 				assertEquals(identity, rows.getString(1));
 			}

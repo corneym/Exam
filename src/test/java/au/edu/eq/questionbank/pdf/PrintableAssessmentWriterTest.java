@@ -281,7 +281,7 @@ class PrintableAssessmentWriterTest {
 				(filename, document) -> {
 					intermediateText.put(filename, new PDFTextStripper().getText(document));
 					expectedPages.put(filename, captureExpectedPages(document));
-					if (filename.equals("Paper 1.pdf")) {
+					if (filename.equals("Chemistry-2027-Mock-Paper-1.pdf")) {
 						int numberedPages = document.getNumberOfPages() - 2;
 						assertTrue(extractPageText(document, 3).contains("1 of " + numberedPages));
 						assertTrue(extractPageText(document, document.getNumberOfPages())
@@ -289,7 +289,8 @@ class PrintableAssessmentWriterTest {
 						verifyAdditionalPages(document);
 					}
 				});
-		List<String> filenames = List.of("MCQ.pdf", "Paper 1.pdf", "Paper 2.pdf", "Marking Guide.pdf");
+		List<String> filenames = List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Paper-1.pdf",
+				"Chemistry-2027-Mock-Paper-2.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf");
 		for (String filename : filenames) {
 			Path file = output.resolve(filename);
 			assertTrue(Files.isRegularFile(file));
@@ -302,10 +303,10 @@ class PrintableAssessmentWriterTest {
 						document.getDocumentInformation().getCustomMetadataValue("Source examinations"));
 			}
 		}
-		String mcq = intermediateText.get("MCQ.pdf");
-		String paperOne = intermediateText.get("Paper 1.pdf");
-		String paperTwo = intermediateText.get("Paper 2.pdf");
-		String guide = intermediateText.get("Marking Guide.pdf");
+		String mcq = intermediateText.get("Chemistry-2027-Mock-MCQ.pdf");
+		String paperOne = intermediateText.get("Chemistry-2027-Mock-Paper-1.pdf");
+		String paperTwo = intermediateText.get("Chemistry-2027-Mock-Paper-2.pdf");
+		String guide = intermediateText.get("Chemistry-2027-Mock-Marking-Guide.pdf");
 		assertTrue(mcq.contains("QUESTION 1"));
 		assertTrue(mcq.contains("Select the correct species."));
 		assertTrue(paperOne.contains("QUESTION 2 (5 marks)"));
@@ -325,10 +326,11 @@ class PrintableAssessmentWriterTest {
 		assertNoStagingDirectories();
 
 		// A second generation must not overwrite the original output.
-		byte[] originalOutput = Files.readAllBytes(output.resolve("Paper 1.pdf"));
+		Path existingPaper = output.resolve("Chemistry-2027-Mock-Paper-1.pdf");
+		byte[] originalOutput = Files.readAllBytes(existingPaper);
 		assertThrows(FileAlreadyExistsException.class, () -> writer.generate(settings, plan, output,
 				(_, markingGuide) -> markingGuide ? createGuideTestFonts() : createStudentTestFonts()));
-		assertArrayEquals(originalOutput, Files.readAllBytes(output.resolve("Paper 1.pdf")));
+		assertArrayEquals(originalOutput, Files.readAllBytes(existingPaper));
 	}
 
 	@Test
@@ -420,10 +422,10 @@ class PrintableAssessmentWriterTest {
 		Map<String, String> text = generateAndInspect(writer, settings, plan, output,
 				(document, guide) -> guide ? PrintableExamFonts.loadMarkingGuide(document, fontDirectory)
 						: PrintableExamFonts.loadStudent(document, fontDirectory));
-		String mcq = text.get("MCQ.pdf");
-		String paperOne = text.get("Paper 1.pdf");
-		String paperTwo = text.get("Paper 2.pdf");
-		String guide = text.get("Marking Guide.pdf");
+		String mcq = text.get("Chemistry-2027-Mock-MCQ.pdf");
+		String paperOne = text.get("Chemistry-2027-Mock-Paper-1.pdf");
+		String paperTwo = text.get("Chemistry-2027-Mock-Paper-2.pdf");
+		String guide = text.get("Chemistry-2027-Mock-Marking-Guide.pdf");
 		assertTrue(mcq.contains("QUESTION 1"));
 		assertTrue(mcq.contains("QUESTION 2"));
 		assertTrue(paperOne.contains("QUESTION 3 (4 marks)"));
@@ -435,7 +437,8 @@ class PrintableAssessmentWriterTest {
 		assertTrue(guide.contains("Short response: Paper 2"));
 		Path inspection = Path.of("target", "pdf-feasibility", "authentic-examination").toAbsolutePath();
 		Files.createDirectories(inspection);
-		for (String filename : List.of("MCQ.pdf", "Paper 1.pdf", "Paper 2.pdf", "Marking Guide.pdf")) {
+		for (String filename : List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Paper-1.pdf",
+				"Chemistry-2027-Mock-Paper-2.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf")) {
 			Files.copy(output.resolve(filename), inspection.resolve(filename), StandardCopyOption.REPLACE_EXISTING);
 		}
 
@@ -568,12 +571,14 @@ class PrintableAssessmentWriterTest {
 		Map<String, String> text = generateAndInspect(writer, settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
 		try (var files = Files.list(output)) {
-			assertEquals(List.of("MCQ.pdf", "Marking Guide.pdf", "Paper 1.pdf"),
+			assertEquals(
+					List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf",
+							"Chemistry-2027-Mock-Paper-1.pdf"),
 					files.map(path -> path.getFileName().toString()).sorted().toList());
 		}
-		String mcq = text.get("MCQ.pdf");
-		String paperOne = text.get("Paper 1.pdf");
-		String guide = text.get("Marking Guide.pdf");
+		String mcq = text.get("Chemistry-2027-Mock-MCQ.pdf");
+		String paperOne = text.get("Chemistry-2027-Mock-Paper-1.pdf");
+		String guide = text.get("Chemistry-2027-Mock-Marking-Guide.pdf");
 		assertTrue(mcq.contains("Select the correct species."));
 		assertTrue(paperOne.contains("Section 1"));
 		assertFalse(paperOne.contains("Section 2"));
@@ -581,7 +586,7 @@ class PrintableAssessmentWriterTest {
 		assertTrue(guide.contains("Multiple choice"));
 		assertFalse(guide.contains("Short response: Paper 1"));
 		assertFalse(guide.contains("Short response: Paper 2"));
-		assertFalse(Files.exists(output.resolve("Paper 2.pdf")));
+		assertFalse(Files.exists(output.resolve("Chemistry-2027-Mock-Paper-2.pdf")));
 	}
 
 	@Test
@@ -597,12 +602,14 @@ class PrintableAssessmentWriterTest {
 		Map<String, String> text = generateAndInspect(writer, settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
 		try (var files = Files.list(output)) {
-			assertEquals(List.of("MCQ.pdf", "Marking Guide.pdf", "Paper 1.pdf"),
+			assertEquals(
+					List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf",
+							"Chemistry-2027-Mock-Paper-1.pdf"),
 					files.map(path -> path.getFileName().toString()).sorted().toList());
 		}
-		String mcq = text.get("MCQ.pdf");
-		String paperOne = text.get("Paper 1.pdf");
-		String guide = text.get("Marking Guide.pdf");
+		String mcq = text.get("Chemistry-2027-Mock-MCQ.pdf");
+		String paperOne = text.get("Chemistry-2027-Mock-Paper-1.pdf");
+		String guide = text.get("Chemistry-2027-Mock-Marking-Guide.pdf");
 		assertTrue(mcq.contains("Select the correct species."));
 
 		// Paper 1 numbering continues after the MCQ section.
@@ -613,7 +620,7 @@ class PrintableAssessmentWriterTest {
 		assertTrue(guide.contains("The reaction is endothermic."));
 		assertFalse(guide.contains("Short response: Paper 2"));
 		assertFalse(guide.contains("Oxidation state = +3"));
-		assertFalse(Files.exists(output.resolve("Paper 2.pdf")));
+		assertFalse(Files.exists(output.resolve("Chemistry-2027-Mock-Paper-2.pdf")));
 	}
 
 	@Test
@@ -628,19 +635,19 @@ class PrintableAssessmentWriterTest {
 		Map<String, String> text = generateAndInspect(writer, settings, plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
 		try (var files = Files.list(output)) {
-			assertEquals(List.of("Marking Guide.pdf", "Paper 1.pdf"),
+			assertEquals(List.of("Chemistry-2027-Mock-Marking-Guide.pdf", "Chemistry-2027-Mock-Paper-1.pdf"),
 					files.map(path -> path.getFileName().toString()).sorted().toList());
 		}
-		String paperOne = text.get("Paper 1.pdf");
-		String guide = text.get("Marking Guide.pdf");
+		String paperOne = text.get("Chemistry-2027-Mock-Paper-1.pdf");
+		String guide = text.get("Chemistry-2027-Mock-Marking-Guide.pdf");
 
 		// Without MCQs, written Question numbering begins at one.
 		assertTrue(paperOne.contains("QUESTION 1 (5 marks)"));
 		assertTrue(guide.contains("Short response: Paper 1"));
 		assertTrue(guide.contains("Equilibrium constant = 25"));
 		assertFalse(guide.contains("Short response: Paper 2"));
-		assertFalse(Files.exists(output.resolve("MCQ.pdf")));
-		assertFalse(Files.exists(output.resolve("Paper 2.pdf")));
+		assertFalse(Files.exists(output.resolve("Chemistry-2027-Mock-MCQ.pdf")));
+		assertFalse(Files.exists(output.resolve("Chemistry-2027-Mock-Paper-2.pdf")));
 	}
 
 	@Test
@@ -653,8 +660,8 @@ class PrintableAssessmentWriterTest {
 		Map<String, String> text = generateAndInspect(writer,
 				new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60), plan, output,
 				(_, guide) -> guide ? createGuideTestFonts() : createStudentTestFonts());
-		assertTrue(text.get("Marking Guide.pdf").contains("Equilibrium constant = 25"));
-		assertTrue(Files.exists(output.resolve("Paper 2.pdf")));
+		assertTrue(text.get("Chemistry-2027-Mock-Marking-Guide.pdf").contains("Equilibrium constant = 25"));
+		assertTrue(Files.exists(output.resolve("Chemistry-2027-Mock-Paper-2.pdf")));
 	}
 
 	@Test
@@ -812,22 +819,27 @@ class PrintableAssessmentWriterTest {
 		PrintableAssessmentPlan plan = createMultipleChoicePlan();
 		PrintableExamSettings settings = new PrintableExamSettings("Chemistry", 2027, 5, 60, 10, 75);
 		PrintableAssessmentWriter writer = createWriter(tempDir);
-		Path output = Files.createDirectory(tempDir.resolve("stale-paper-two"));
-		Path stalePaper = output.resolve("Paper 2.pdf");
-		createPdf(stalePaper, List.of("Previous examination Paper 2."));
-		byte[] original = Files.readAllBytes(stalePaper);
-		FileAlreadyExistsException failure = assertThrows(FileAlreadyExistsException.class,
-				() -> writer.generate(settings, plan, output, (_, _) -> {
-					throw new AssertionError("Existing output must be rejected before " + "document construction.");
-				}));
-		assertTrue(failure.getMessage().contains("Paper 2.pdf"));
 
-		// Existing output must remain untouched.
-		assertArrayEquals(original, Files.readAllBytes(stalePaper));
+		// Neither the previous naming convention nor the new convention
+		// may allow an omitted booklet to survive alongside new output.
+		for (String filename : List.of("Paper 2.pdf", "Chemistry-2027-Mock-Paper-2.pdf")) {
+			Path output = Files.createTempDirectory(tempDir, "stale-paper-two-");
+			Path stalePaper = output.resolve(filename);
+			createPdf(stalePaper, List.of("Previous examination Paper 2."));
+			byte[] original = Files.readAllBytes(stalePaper);
+			FileAlreadyExistsException failure = assertThrows(FileAlreadyExistsException.class,
+					() -> writer.generate(settings, plan, output, (_, _) -> {
+						throw new AssertionError("Existing output must be rejected before document construction.");
+					}));
+			assertTrue(failure.getMessage().contains(filename));
 
-		// No new examination output should have been published.
-		try (var files = Files.list(output)) {
-			assertEquals(List.of("Paper 2.pdf"), files.map(path -> path.getFileName().toString()).sorted().toList());
+			// Existing output must remain untouched.
+			assertArrayEquals(original, Files.readAllBytes(stalePaper));
+
+			// No new examination output should have been published.
+			try (var files = Files.list(output)) {
+				assertEquals(List.of(filename), files.map(path -> path.getFileName().toString()).sorted().toList());
+			}
 		}
 	}
 
@@ -900,6 +912,25 @@ class PrintableAssessmentWriterTest {
 	}
 
 	@Test
+	void usesDescriptiveFilesystemSafeExaminationFilenames() {
+		PrintableExamSettings chemistry = new PrintableExamSettings("Chemistry", 2027, 5, 60, 5, 60);
+		assertEquals("Chemistry-2027-Mock-MCQ.pdf", chemistry.outputFilename("MCQ"));
+		assertEquals("Chemistry-2027-Mock-Paper-1.pdf", chemistry.outputFilename("Paper-1"));
+		assertEquals("Chemistry-2027-Mock-Paper-2.pdf", chemistry.outputFilename("Paper-2"));
+		assertEquals("Chemistry-2027-Mock-Marking-Guide.pdf", chemistry.outputFilename("Marking-Guide"));
+		PrintableExamSettings multiword = new PrintableExamSettings("Earth and Environmental Science", 2028, 5, 60, 5,
+				60);
+		assertEquals("Earth and Environmental Science-2028-Mock-Paper-1.pdf", multiword.outputFilename("Paper-1"));
+		PrintableExamSettings specialCharacters = new PrintableExamSettings("Science/Chemistry", 2030, 5, 60, 5, 60);
+		assertEquals("Science_Chemistry-2030-Mock-Marking-Guide.pdf",
+				specialCharacters.outputFilename("Marking-Guide"));
+		PrintableExamSettings international = new PrintableExamSettings("Français", 2029, 5, 60, 5, 60);
+		assertEquals("Français-2029-Mock-Paper-2.pdf", international.outputFilename("Paper-2"));
+		assertThrows(IllegalArgumentException.class, () -> chemistry.outputFilename("../unexpected"));
+		assertThrows(IllegalArgumentException.class, () -> chemistry.outputFilename(null));
+	}
+
+	@Test
 	@EnabledOnOs(OS.WINDOWS)
 	void writesCompleteAssessmentInspectionSamples() throws Exception {
 		PrintableAssessmentPlan plan = createMixedAssessmentPlan();
@@ -909,7 +940,8 @@ class PrintableAssessmentWriterTest {
 		writer.generate(settings, plan, PrintableExamFonts.windowsFontDirectory(), generated);
 		Path inspection = Path.of("target", "pdf-feasibility", "complete-examination").toAbsolutePath();
 		Files.createDirectories(inspection);
-		for (String filename : List.of("MCQ.pdf", "Paper 1.pdf", "Paper 2.pdf", "Marking Guide.pdf")) {
+		for (String filename : List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Paper-1.pdf",
+				"Chemistry-2027-Mock-Paper-2.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf")) {
 			Path file = generated.resolve(filename);
 			assertFlattenedDocument(file, null);
 			Files.copy(file, inspection.resolve(filename), StandardCopyOption.REPLACE_EXISTING);
@@ -927,13 +959,13 @@ class PrintableAssessmentWriterTest {
 				PrintableExamFonts.windowsFontDirectory(), generated);
 		Path directory = Path.of("target", "pdf-feasibility", "mcq-examination").toAbsolutePath();
 		Files.createDirectories(directory);
-		for (String filename : List.of("MCQ.pdf", "Paper 1.pdf")) {
+		for (String filename : List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Paper-1.pdf")) {
 			Path file = generated.resolve(filename);
 			assertFlattenedDocument(file, null);
 			Files.copy(file, directory.resolve(filename), StandardCopyOption.REPLACE_EXISTING);
 		}
-		assertTrue(Files.isRegularFile(directory.resolve("MCQ.pdf")));
-		assertTrue(Files.isRegularFile(directory.resolve("Paper 1.pdf")));
+		assertTrue(Files.isRegularFile(directory.resolve("Chemistry-2027-Mock-MCQ.pdf")));
+		assertTrue(Files.isRegularFile(directory.resolve("Chemistry-2027-Mock-Paper-1.pdf")));
 		System.out.println("Multiple-choice examination: " + directory);
 	}
 

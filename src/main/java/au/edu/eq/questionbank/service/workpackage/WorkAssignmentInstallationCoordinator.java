@@ -47,8 +47,9 @@ import au.edu.eq.questionbank.service.workpackage.WorkAssignmentArchiveStager.St
  * <p>
  * Changed curriculum may replace retained caches only after every affected
  * assignment has been removed unchanged and no independent Subject data relies
- * on it. Existing disposal recovery retains their immutable baselines and replay
- * evidence; disposed assignments require a newly issued package to resume work.
+ * on it. Existing disposal recovery retains their immutable baselines and
+ * replay evidence; disposed assignments require a newly issued package to
+ * resume work.
  *
  * <p>
  * This service does not implement Dashboard controls or ordinary capture writer

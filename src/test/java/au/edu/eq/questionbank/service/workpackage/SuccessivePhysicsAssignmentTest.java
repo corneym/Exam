@@ -53,6 +53,7 @@ class SuccessivePhysicsAssignmentTest {
 		removal.removeUnchanged(secondAssignment);
 		assertTrue(sessions.active().isEmpty());
 		byte[] originalBaseline = sessions.readBaseline(fixture.assignment()).records();
+
 		// Reconstruct the released 1.3.4 schema with its retained removed sessions.
 		for (SqliteDatabase database : List.of(worker, fixture.database())) {
 			try (var connection = database.openConnection(); var statement = connection.createStatement()) {
@@ -74,8 +75,10 @@ class SuccessivePhysicsAssignmentTest {
 		UUID incoming = UUID.randomUUID();
 		Exam next = sameExam ? original : anotherExam(fixture.database(), original, 901, 2022);
 		var result = installer.install(export(fixture, next, incoming));
-		assertEquals(52, new WorkAssignmentPackageInspector().inspect(directory.resolve(incoming + ".examwork"),
-				ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion()).manifest().producerSchemaVersion());
+		assertEquals(52,
+				new WorkAssignmentPackageInspector().inspect(directory.resolve(incoming + ".examwork"),
+						ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion()).manifest()
+						.producerSchemaVersion());
 		assertFalse(result.replay());
 		assertEquals(incoming, sessions.active().orElseThrow().assignmentId());
 		assertTrue(new SqliteContributionReturnLedger(worker).findLatest(fixture.assignment()).isEmpty());
@@ -90,7 +93,8 @@ class SuccessivePhysicsAssignmentTest {
 			var baseline = new WorkAssignmentPackageInspector().inspect(directory.resolve(incoming + ".examwork"),
 					ApplicationVersion.current(), SqliteDatabase.latestSchemaVersion()).baseline();
 			var session = sessions.active().orElseThrow();
-			AssignmentBaselineVerifier.requireComplete(connection, worker, session.subjectLocalId(), session.examLocalId(), baseline);
+			AssignmentBaselineVerifier.requireComplete(connection, worker, session.subjectLocalId(),
+					session.examLocalId(), baseline);
 			connection.rollback();
 		}
 		worker.verifyIntegrity();
@@ -105,8 +109,8 @@ class SuccessivePhysicsAssignmentTest {
 		var originalSession = sessions.active().orElseThrow();
 		byte[] baseline = sessions.readBaseline(fixture.assignment()).records();
 		if (protection.equals("active")) {
-			new SqliteQuestionCaptureService(worker).save(
-					LegacyAssignmentCaptureFixture.request(LegacyAssignmentCaptureFixture.question(worker, "6")));
+			new SqliteQuestionCaptureService(worker)
+					.save(LegacyAssignmentCaptureFixture.request(LegacyAssignmentCaptureFixture.question(worker, "6")));
 		} else {
 			new ContributorAssignmentRemovalService(worker).removeUnchanged(fixture.assignment());
 			if (protection.equals("independent")) {
@@ -169,7 +173,8 @@ class SuccessivePhysicsAssignmentTest {
 				CREATE TRIGGER fail_assignment BEFORE INSERT ON questions
 				BEGIN SELECT RAISE(ABORT, 'injected installation failure'); END
 				""");
-		assertThrows(SQLException.class, () -> new WorkAssignmentInstallationCoordinator(fixture.contributor()).install(archive));
+		assertThrows(SQLException.class,
+				() -> new WorkAssignmentInstallationCoordinator(fixture.contributor()).install(archive));
 		assertArrayEquals(baseline, disposedBaseline(worker, fixture.assignment()));
 		assertTrue(sessions.findAll().isEmpty());
 		assertTrue(sessions.active().isEmpty());
@@ -184,12 +189,14 @@ class SuccessivePhysicsAssignmentTest {
 		assertEquals(incoming, sessions.active().orElseThrow().assignmentId());
 		assertArrayEquals(baseline, disposedBaseline(worker, fixture.assignment()));
 		assertThrows(SQLException.class, () -> execute(worker, "DELETE FROM disposed_assignment_baselines"));
-		assertThrows(SQLException.class, () -> execute(worker, "UPDATE disposed_assignment_baselines SET baseline_records = x'01'"));
+		assertThrows(SQLException.class,
+				() -> execute(worker, "UPDATE disposed_assignment_baselines SET baseline_records = x'01'"));
 		worker.verifyIntegrity();
 	}
 
 	private int count(SqliteDatabase database, String table) throws Exception {
-		try (var connection = database.openConnection(); var statement = connection.createStatement();
+		try (var connection = database.openConnection();
+				var statement = connection.createStatement();
 				var rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
 			assertTrue(rows.next());
 			return rows.getInt(1);
@@ -235,7 +242,8 @@ class SuccessivePhysicsAssignmentTest {
 	private Path export(LegacyAssignmentCaptureFixture fixture, Exam exam, UUID assignment) throws Exception {
 		Path archive = directory.resolve(assignment + ".examwork");
 		new WorkAssignmentExporter(fixture.database(), new ManagedDataLayout(fixture.coordinator().dataRoot()))
-				.export(new WorkAssignmentExporter.Request(exam, assignment, UUID.randomUUID(), "Physics contributor", true, archive));
+				.export(new WorkAssignmentExporter.Request(exam, assignment, UUID.randomUUID(), "Physics contributor",
+						true, archive));
 		return archive;
 	}
 }

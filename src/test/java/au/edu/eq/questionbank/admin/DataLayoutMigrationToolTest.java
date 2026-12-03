@@ -28,19 +28,6 @@ class DataLayoutMigrationToolTest {
 	Path tempDirectory;
 
 	@Test
-	void applyRefusesAnOwnedDataDirectoryBeforeOpeningTheDatabase() throws Exception {
-		ByteArrayOutputStream errors = new ByteArrayOutputStream();
-		try (var owner = ApplicationDataLock.tryAcquire(tempDirectory)) {
-			int result = DataLayoutMigrationTool.run(
-					new String[] { "--data-root", tempDirectory.toString(), "--apply" },
-					new PrintStream(new ByteArrayOutputStream()), new PrintStream(errors));
-			assertEquals(1, result);
-			assertTrue(errors.toString(StandardCharsets.UTF_8).contains("data directory is in use"));
-			assertFalse(Files.exists(tempDirectory.resolve("questionbank.db")));
-		}
-	}
-
-	@Test
 	void applyOnCurrentEmptyDataRootReportsNoMigrationRequired() throws Exception {
 		Path dataRoot = Files.createDirectories(tempDirectory.resolve("apply-current"));
 		ApplicationConfig config = ApplicationConfig.fromDataRoot(dataRoot);
@@ -55,6 +42,19 @@ class DataLayoutMigrationToolTest {
 		assertEquals(0, result);
 		assertTrue(errorBytes.toString(StandardCharsets.UTF_8).isEmpty());
 		assertTrue(outputBytes.toString(StandardCharsets.UTF_8).contains("Migration required: no"));
+	}
+
+	@Test
+	void applyRefusesAnOwnedDataDirectoryBeforeOpeningTheDatabase() throws Exception {
+		ByteArrayOutputStream errors = new ByteArrayOutputStream();
+		try (var _ = ApplicationDataLock.tryAcquire(tempDirectory)) {
+			int result = DataLayoutMigrationTool.run(
+					new String[] { "--data-root", tempDirectory.toString(), "--apply" },
+					new PrintStream(new ByteArrayOutputStream()), new PrintStream(errors));
+			assertEquals(1, result);
+			assertTrue(errors.toString(StandardCharsets.UTF_8).contains("data directory is in use"));
+			assertFalse(Files.exists(tempDirectory.resolve("questionbank.db")));
+		}
 	}
 
 	@Test

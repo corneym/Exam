@@ -125,7 +125,8 @@ class PrintableReferenceCorpusTest {
 			PdfStore pdfStore = new PdfStore(new ManagedDataLayout(preparation.stagingRoot()));
 			PrintableAssessmentWriter writer = new PrintableAssessmentWriter(pdfStore, database);
 			writer.generate(settings, plan, PrintableExamFonts.windowsFontDirectory(), output);
-			for (String filename : List.of("MCQ.pdf", "Paper 1.pdf", "Paper 2.pdf", "Marking Guide.pdf")) {
+			for (String filename : List.of("Chemistry-2027-Mock-MCQ.pdf", "Chemistry-2027-Mock-Paper-1.pdf",
+					"Chemistry-2027-Mock-Paper-2.pdf", "Chemistry-2027-Mock-Marking-Guide.pdf")) {
 				Path generated = output.resolve(filename);
 				assertTrue(Files.isRegularFile(generated), "Missing generated document: " + filename);
 				try (PDDocument document = Loader.loadPDF(generated.toFile())) {

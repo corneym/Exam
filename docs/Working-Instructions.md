@@ -458,6 +458,15 @@ Do not perform Git commits, pushes, merges, branch changes, pull-request creatio
 
 When I explicitly designate a GitHub Issue as the current work item, you may add concise progress, design, or test comments to that Issue as described under Issue tracking without asking for separate confirmation each time.
 
+- Always provide Git commands as single-line commands.
+  Never use backslash line continuations.
+- Use `--no-edit` when merging branches unless a custom
+  merge commit message is explicitly required.
+- Avoid opening interactive terminal editors such as Vim
+  during routine Git operations.
+- Prefer merging `origin/main` into the current issue
+  branch rather than rebasing an already published branch.
+
 ### Codex/reviews
 
 Treat Codex as a separate repository-review tool that I use independently.

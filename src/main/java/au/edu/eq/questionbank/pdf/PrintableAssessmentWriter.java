@@ -327,15 +327,16 @@ public final class PrintableAssessmentWriter {
 		boolean hasMcq = plan.getMultipleChoiceCount() > 0;
 		boolean hasPaperOne = hasMcq || !plan.getPaperOne().isEmpty();
 		boolean hasPaperTwo = !plan.getPaperTwo().isEmpty();
-		Path mcqPath = outputDirectory.resolve("MCQ.pdf");
-		Path paperOnePath = outputDirectory.resolve("Paper 1.pdf");
-		Path paperTwoPath = outputDirectory.resolve("Paper 2.pdf");
-		Path guidePath = outputDirectory.resolve("Marking Guide.pdf");
+		Path mcqPath = outputDirectory.resolve(settings.outputFilename("MCQ"));
+		Path paperOnePath = outputDirectory.resolve(settings.outputFilename("Paper-1"));
+		Path paperTwoPath = outputDirectory.resolve(settings.outputFilename("Paper-2"));
+		Path guidePath = outputDirectory.resolve(settings.outputFilename("Marking-Guide"));
 
-		// Protect all recognised examination outputs, including
-		// omitted booklets. A previous Paper 2 must not be mistaken
-		// for part of a newly generated Paper 1-only examination.
-		for (Path destination : List.of(mcqPath, paperOnePath, paperTwoPath, guidePath)) {
+		// Protect all recognised examination outputs, including omitted
+		// booklets and files created using the previous naming convention.
+		for (Path destination : List.of(mcqPath, paperOnePath, paperTwoPath, guidePath,
+				outputDirectory.resolve("MCQ.pdf"), outputDirectory.resolve("Paper 1.pdf"),
+				outputDirectory.resolve("Paper 2.pdf"), outputDirectory.resolve("Marking Guide.pdf"))) {
 			if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
 				throw new FileAlreadyExistsException(destination.toString(), null,
 						"Select a directory without existing examination PDFs.");
