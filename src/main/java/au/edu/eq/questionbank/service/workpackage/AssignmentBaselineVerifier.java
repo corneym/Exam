@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeSet;
 
 import au.edu.eq.questionbank.repository.identity.SqliteExamAssignmentGraphReader;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
@@ -19,6 +21,18 @@ import au.edu.eq.questionbank.service.workpackage.SubjectImportApprovalPlan.Key;
 final class AssignmentBaselineVerifier {
 
 	private AssignmentBaselineVerifier() {
+	}
+
+	static String describeMismatch(ExchangeRecord expected, ExchangeRecord actual) {
+		var expectedValues = expected.values();
+		var actualValues = actual.values();
+		var fields = new TreeSet<String>();
+		expectedValues.fieldNames().forEachRemaining(fields::add);
+		actualValues.fieldNames().forEachRemaining(fields::add);
+		fields.removeIf(field -> Objects.equals(expectedValues.get(field), actualValues.get(field)));
+		return "Existing contributor record differs from the issued baseline: " + expected.recordType() + ":"
+				+ expected.recordId() + "; differing fields: " + (fields.isEmpty() ? "none" : String.join(", ", fields))
+				+ "; local revision: " + actual.revisionId() + "; issued revision: " + expected.revisionId() + ".";
 	}
 
 	static void requireComplete(Connection connection, SqliteDatabase database, long subjectId, long examId,

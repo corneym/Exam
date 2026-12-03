@@ -12,7 +12,7 @@ import org.junit.platform.suite.api.Suite;
 		ContributorCorpusScopeResolverTest.class, ExamAssignmentPreflightTest.class, LegacyAssignmentCaptureTest.class,
 		SqliteAssignmentMutationGuardTest.class, SqliteContributorAssignmentInstallationRecordTest.class,
 		SqliteContributorAssignmentSessionRepositoryTest.class, WorkAssignmentInstallationCoordinatorTest.class,
-		WorkAssignmentManagedAssetGateTest.class })
+		WorkAssignmentManagedAssetGateTest.class, SuccessivePhysicsAssignmentTest.class })
 @ExcludeTags("ui")
 public class NonUIWorkPackageAssignmentsTests {
 }
