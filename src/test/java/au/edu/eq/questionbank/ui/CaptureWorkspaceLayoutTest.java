@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,9 +27,11 @@ import java.util.function.Supplier;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testfx.api.FxRobot;
+import org.testfx.api.FxToolkit;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
@@ -2109,11 +2112,37 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
-	void mainWorkspaceUsesExpandedInitialHeight() {
+	void mainWorkspaceUsesExpandedInitialHeight(FxRobot robot) {
 
 		// The additional application and Exam context introduced above the capture
 		// panes requires more initial vertical space than the former 840 px layout.
-		assertEquals(900.0, primaryStage.getScene().getHeight(), 1.0);
+		WaitForAsyncUtils.waitForFxEvents();
+		robot.interact(() -> assertEquals(900.0, primaryStage.getScene().getHeight(), 1.0));
+	}
+
+	@Test
+	void restartedWorkspaceDoesNotInheritResizedStageGeometry(FxRobot robot) throws Exception {
+		Stage previousStage = primaryStage;
+		robot.interact(() -> {
+
+			// Reproduce geometry left by a prior resize or screen-fitting fixture.
+			previousStage.setMinHeight(560.0);
+			previousStage.setMaxHeight(560.0);
+			previousStage.setHeight(560.0);
+			previousStage.setWidth(800.0);
+		});
+		stopApplication();
+		WaitForAsyncUtils.asyncFx(() -> {
+			start(previousStage);
+			return null;
+		}).get();
+		WaitForAsyncUtils.waitForFxEvents();
+		robot.interact(() -> {
+			assertNotSame(previousStage, primaryStage);
+			assertFalse(previousStage.isShowing());
+			assertEquals(1400.0, primaryStage.getScene().getWidth(), 1.0);
+			assertEquals(900.0, primaryStage.getScene().getHeight(), 1.0);
+		});
 	}
 
 	@Test
@@ -2955,7 +2984,25 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Override
 	@Start
 	void start(Stage stage) throws Exception {
-		super.start(stage);
+
+		// TestFX reuses its primary Stage, including explicit sizes and constraints
+		// from other methods/classes. Let production choose the Scene size on a fresh
+		// Stage rather than forcing the dimensions that this class asserts.
+		Stage workspaceStage = new Stage(stage.getStyle());
+		FxToolkit.toolkitContext().setRegisteredStage(workspaceStage);
+		super.start(workspaceStage);
+	}
+
+	@Override
+	@AfterEach
+	void stopApplication() throws Exception {
+		try {
+			super.stopApplication();
+		} finally {
+			if (primaryStage != null) {
+				WaitForAsyncUtils.asyncFx(primaryStage::close).get();
+			}
+		}
 	}
 
 	@Test
