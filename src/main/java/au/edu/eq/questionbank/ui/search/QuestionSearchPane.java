@@ -831,8 +831,27 @@ public class QuestionSearchPane extends BorderPane {
 		if (classificationDirty.get() || disposed) {
 			return;
 		}
+
+		// A pending hierarchy request must not repopulate controls
+		// belonging to the curriculum selection being cleared.
+		cancelActiveHierarchyLoad();
+		updatingControls = true;
 		updatingMetadataChoices = true;
 		try {
+
+			// Clear curriculum selections while retaining the available
+			// Units belonging to the current syllabus.
+			unitBox.getSelectionModel().clearSelection();
+			unitBox.setValue(null);
+			resetTopicBox();
+			resetClassificationBox();
+			resetDescriptorBox();
+
+			// Preserve the selected Search scope when restoring
+			// the curriculum control state.
+			setCurriculumControlsDisabled(searchScopeBox.getValue() == QuestionSearchScope.ALL_QUESTIONS);
+
+			// Reset optional source and Question attribute filters.
 			providerFilterBox.getSelectionModel().selectFirst();
 			yearFromFilterBox.getSelectionModel().selectFirst();
 			yearToFilterBox.getSelectionModel().selectFirst();
@@ -844,8 +863,16 @@ public class QuestionSearchPane extends BorderPane {
 			refreshExamAndBookletFilters();
 		} finally {
 			updatingMetadataChoices = false;
+			updatingControls = false;
 		}
-		applyMetadataFilters();
+
+		// Always refresh Search, even when only the curriculum or
+		// revision-output inclusion filter has changed.
+		// Preserve any response type imposed by the launching workflow.
+		setMetadataFilter(new QuestionSearchMetadataFilter(workingSubject, optionValue(providerFilterBox),
+				optionValue(yearFromFilterBox), optionValue(yearToFilterBox), optionValue(examFilterBox),
+				optionValue(bookletFilterBox), optionValue(responseTypeFilterBox),
+				optionValue(originalSyllabusFilterBox)));
 	}
 
 	private void clearOutputApplicability() {

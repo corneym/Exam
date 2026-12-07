@@ -1058,13 +1058,17 @@ public final class AnswerCapturePane extends VBox {
 	}
 
 	private void beginMcqExplanationCapture() {
-		ExamBooklet requestedBooklet = activeBookletSupplier.get();
+		Question selectedQuestion = unansweredQuestionField.getValue();
+		if (selectedQuestion != null && !isMultipleChoiceQuestion(selectedQuestion)) {
+			return;
+		}
+		ExamBooklet requestedBooklet = mcqExplanationBooklet();
 		if (requestedBooklet == null) {
 			return;
 		}
 
-		// The ordinary Capture entry point still belongs to the active booklet and
-		// begins without preselecting one candidate.
+		// Explanation capture must use the same booklet that determined
+		// the availability of the entry action.
 		startMcqExplanationCapture(requestedBooklet, null, true);
 	}
 
@@ -1312,6 +1316,10 @@ public final class AnswerCapturePane extends VBox {
 		captureMcqExplanationsButton.setId("capture-mcq-explanations");
 		captureMcqExplanationsButton.setMinWidth(Region.USE_PREF_SIZE);
 		captureMcqExplanationsButton.setDisable(true);
+
+		// Do not expose explanation capture before its eligibility
+		// has been established from authoritative booklet metadata.
+		setVisibleAndManaged(captureMcqExplanationsButton, false);
 		captureMcqExplanationsButton.setTooltip(new Tooltip("Capture missing MCQ explanation regions, including the "
 				+ "A-D Answer where it has not yet been captured."));
 		mcqExplanationQuestionField.setId("mcq-explanation-question");
@@ -1641,6 +1649,10 @@ public final class AnswerCapturePane extends VBox {
 			setDisable(false);
 			updateAnswerPdfControlsVisibility(unansweredQuestionField.getValue());
 			refreshSaveButtonState();
+
+			// The next Question may belong to a different booklet.
+			// Restore action availability now that saving has finished.
+			refreshMcqExplanationActionState();
 			if (failure == null) {
 				answerRegionStatusLabel.setText("Answer saved");
 			} else if (failure instanceof CancellationException) {
@@ -1891,6 +1903,16 @@ public final class AnswerCapturePane extends VBox {
 		startVirtualTask("next-answer-file", task);
 	}
 
+	private ExamBooklet mcqExplanationBooklet() {
+		Question selectedQuestion = unansweredQuestionField.getValue();
+
+		// Ordinary Answer capture can progress independently of the
+		// structural booklet selected for Question capture.
+		// Retain the active booklet fallback for booklet-wide retrofit
+		// work when no ordinary Answer Question is selected.
+		return selectedQuestion == null ? activeBookletSupplier.get() : selectedQuestion.getBooklet();
+	}
+
 	private boolean mcqExplanationCaptureUnavailable(ExamBooklet requestedBooklet) {
 
 		// Entry requires an idle Answer workflow and an authoritative AnswerFile
@@ -1909,10 +1931,14 @@ public final class AnswerCapturePane extends VBox {
 			return false;
 		}
 		if (activeBookletOwned) {
+			Question selectedQuestion = unansweredQuestionField.getValue();
 
-			// Normal Capture owns the active structural booklet throughout candidate
-			// loading.
-			return sameBooklet(requestedBooklet, activeBookletSupplier.get());
+			// Ordinary Answer capture owns the booklet of the selected
+			// Question, falling back to the structural booklet only when
+			// there is no selected Question.
+			return sameBooklet(requestedBooklet, mcqExplanationBooklet())
+					&& (selectedQuestion == null || isMultipleChoiceQuestion(selectedQuestion))
+					&& activeBookletSupportsMcqExplanations(requestedBooklet);
 		}
 
 		// Dashboard entry does not change ExamMetadataPane merely to edit Answer
@@ -2062,9 +2088,12 @@ public final class AnswerCapturePane extends VBox {
 	}
 
 	private void refreshMcqExplanationActionState() {
-		ExamBooklet activeBooklet = activeBookletSupplier.get();
+		ExamBooklet explanationBooklet = mcqExplanationBooklet();
 		Question selectedQuestion = unansweredQuestionField.getValue();
-		boolean bookletSupportsExplanations = activeBookletSupportsMcqExplanations(activeBooklet);
+
+		// Resolve explanation capability using the booklet of the
+		// selected Answer Question rather than an unrelated active booklet.
+		boolean bookletSupportsExplanations = activeBookletSupportsMcqExplanations(explanationBooklet);
 
 		// A selected Question's response type takes precedence over
 		// the mixed-format booklet and AnswerFile metadata.
