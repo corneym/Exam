@@ -3,20 +3,24 @@ package au.edu.eq.questionbank.ui;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
 import au.edu.eq.questionbank.ApplicationConfig;
@@ -25,9 +29,9 @@ import au.edu.eq.questionbank.ApplicationDataLock;
 @Tag("ui")
 class ApplicationStartupProcessTest {
 
-	@TempDir
+	@TempDir(cleanup = CleanupMode.ON_SUCCESS)
 	Path directory;
-	private final List<Process> processes = new ArrayList<>();
+	private final Map<Process, LaunchDetails> processes = new LinkedHashMap<>();
 
 	@Test
 	void corruptDatabaseIsReportedAndStartupFailureReleasesOwnership() throws Exception {
@@ -80,6 +84,25 @@ class ApplicationStartupProcessTest {
 	}
 
 	@Test
+	void failedChildExitReportsStderrAndLaunchDetails() throws Exception {
+		Process process = start(configuration("missing-main", directory.resolve("data")), "missing.StartupFixture");
+		AssertionError failure = assertThrows(AssertionError.class, () -> completedOutput(process));
+		assertTrue(failure.getMessage().contains("ClassNotFoundException: missing.StartupFixture"),
+				failure.getMessage());
+		assertTrue(failure.getMessage().contains("Command:"), failure.getMessage());
+		assertTrue(failure.getMessage().contains(directory.toString()), failure.getMessage());
+	}
+
+	@Test
+	void missingStartupSignalReportsChildStderr() throws Exception {
+		Process process = start(configuration("missing-signal", directory.resolve("data")), "missing.StartupFixture");
+		AssertionError failure = assertThrows(AssertionError.class, () -> awaitStarted(process));
+		assertTrue(failure.getMessage().contains("ClassNotFoundException: missing.StartupFixture"),
+				failure.getMessage());
+		assertTrue(failure.getMessage().contains("Exit code: 1"), failure.getMessage());
+	}
+
+	@Test
 	void forcedTerminationReleasesOwnershipForTheNextProcess() throws Exception {
 		Path config = configuration("crash", directory.resolve("data"));
 		Process first = start(config);
@@ -127,11 +150,11 @@ class ApplicationStartupProcessTest {
 
 	@AfterEach
 	void stopOwnedProcesses() throws Exception {
-		for (Process process : processes) {
+		for (Process process : processes.keySet()) {
 			try {
 				if (process.isAlive()) {
 					process.destroyForcibly();
-					assertTrue(process.waitFor(20, TimeUnit.SECONDS));
+					assertTrue(process.waitFor(20, TimeUnit.SECONDS), () -> diagnostics(process));
 				}
 			} finally {
 
@@ -155,13 +178,14 @@ class ApplicationStartupProcessTest {
 
 				// Unblock a pending stdout read before the executor is closed.
 				process.destroyForcibly();
-				throw failure;
+				process.waitFor(20, TimeUnit.SECONDS);
+				throw new AssertionError("Child did not report STARTED.\n" + diagnostics(process), failure);
 			}
 		}
 	}
 
 	private String completedOutput(Process process) throws Exception {
-		assertTrue(process.waitFor(40, TimeUnit.SECONDS), "Application did not exit");
+		assertTrue(process.waitFor(40, TimeUnit.SECONDS), () -> "Application did not exit.\n" + diagnostics(process));
 		StringBuilder output = new StringBuilder();
 
 		// Continue reading through the same reader used by awaitStarted.
@@ -173,7 +197,7 @@ class ApplicationStartupProcessTest {
 			}
 		}
 		String result = output.toString();
-		assertEquals(0, process.exitValue(), result);
+		assertEquals(0, process.exitValue(), () -> result + "\n" + diagnostics(process));
 		return result;
 	}
 
@@ -181,6 +205,19 @@ class ApplicationStartupProcessTest {
 		Path file = directory.resolve(name + ".properties");
 		ApplicationConfig.saveDataRoot(file, dataRoot);
 		return file;
+	}
+
+	private String diagnostics(Process process) {
+		LaunchDetails launch = processes.get(process);
+		String stderr;
+		try {
+			stderr = Files.readString(launch.stderr(), StandardCharsets.UTF_8);
+		} catch (IOException failure) {
+			stderr = "Could not read stderr: " + failure;
+		}
+		return "Command: " + launch.command() + "\nWorking directory: " + directory + "\nExit code: "
+				+ (process.isAlive() ? "running" : process.exitValue()) + "\nStderr file: " + launch.stderr()
+				+ "\nStderr:\n" + stderr;
 	}
 
 	private String finishNormally(Process process, String command) throws Exception {
@@ -192,6 +229,10 @@ class ApplicationStartupProcessTest {
 	}
 
 	private Process start(Path configuration) throws Exception {
+		return start(configuration, ApplicationStartupProcess.class.getName());
+	}
+
+	private Process start(Path configuration, String mainClass) throws Exception {
 		var command = new ArrayList<String>();
 		command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
 		command.add("--enable-native-access=ALL-UNNAMED");
@@ -202,16 +243,18 @@ class ApplicationStartupProcessTest {
 		}
 		command.add("-cp");
 
-		// Surefire splits this modular project's runtime between two paths. The
-		// packaged launcher uses a class path, so include both in the child process.
-		command.add(System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"))
-				+ File.pathSeparator + System.getProperty("jdk.module.path", ""));
-		command.add(ApplicationStartupProcess.class.getName());
+		// Include patched test output as well as the parent's class and module paths.
+		command.add(ApplicationStartupProcessClasspath.current());
+		command.add(mainClass);
 		ProcessBuilder builder = new ProcessBuilder(command).directory(directory.toFile());
 		builder.environment().put("LOCALAPPDATA", directory.resolve("local-app-data").toString());
-		builder.redirectError(directory.resolve("process-" + processes.size() + ".log").toFile());
+		Path stderr = directory.resolve("process-" + processes.size() + ".log");
+		builder.redirectError(stderr.toFile());
 		Process process = builder.start();
-		processes.add(process);
+		processes.put(process, new LaunchDetails(List.copyOf(command), stderr));
 		return process;
+	}
+
+	private record LaunchDetails(List<String> command, Path stderr) {
 	}
 }

@@ -7,10 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
+import org.testfx.api.FxToolkit;
 import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
@@ -75,8 +77,17 @@ class ScreenAwareWindowsTest {
 
 	@Start
 	void start(Stage stage) {
-		this.stage = stage;
-		stage.setScene(new Scene(new StackPane(new Button("Essential action")), 1400, 900));
-		stage.show();
+
+		// Screen fitting deliberately changes minimum sizes and window bounds. Own
+		// this Stage so those constraints cannot leak into another TestFX fixture.
+		this.stage = new Stage(stage.getStyle());
+		FxToolkit.toolkitContext().setRegisteredStage(this.stage);
+		this.stage.setScene(new Scene(new StackPane(new Button("Essential action")), 1400, 900));
+		this.stage.show();
+	}
+
+	@AfterEach
+	void closeStage() throws Exception {
+		WaitForAsyncUtils.asyncFx(stage::close).get();
 	}
 }
