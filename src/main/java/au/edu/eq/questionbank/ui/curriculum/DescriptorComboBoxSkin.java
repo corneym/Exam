@@ -1,11 +1,15 @@
 package au.edu.eq.questionbank.ui.curriculum;
 
 import au.edu.eq.questionbank.model.CurriculumNode;
+import javafx.beans.binding.Bindings;
 import javafx.geometry.Bounds;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.OverrunStyle;
 import javafx.scene.control.skin.ComboBoxListViewSkin;
+import javafx.scene.layout.Region;
 import javafx.stage.PopupWindow;
 import javafx.stage.Screen;
 
@@ -22,6 +26,26 @@ final class DescriptorComboBoxSkin extends ComboBoxListViewSkin<CurriculumNode> 
 		list = (ListView<CurriculumNode>) getPopupContent();
 		list.setFixedCellSize(-1);
 		box.setCellFactory(_ -> new WrappingDescriptorCell(list));
+
+		// The closed ComboBox uses a separate display cell from
+		// the cells belonging to the dropdown popup.
+		ListCell<?> displayCell = (ListCell<?>) getDisplayNode();
+		displayCell.setWrapText(true);
+		displayCell.setTextOverrun(OverrunStyle.CLIP);
+		displayCell.setMinWidth(0);
+
+		// Calculate the required height from the actual available
+		// display width, excluding the native dropdown arrow.
+		box.prefHeightProperty().bind(Bindings.createDoubleBinding(() -> {
+			double width = displayCell.getWidth() > 0 ? displayCell.getWidth() : Math.max(1, box.getPrefWidth() - 32);
+			return Math.ceil(displayCell.prefHeight(width) + box.getInsets().getTop() + box.getInsets().getBottom());
+		}, displayCell.widthProperty(), displayCell.textProperty(), displayCell.fontProperty(),
+				displayCell.insetsProperty(), box.insetsProperty()));
+
+		// Permit the control to grow and shrink vertically as its
+		// selected description or available width changes.
+		box.setMinHeight(Region.USE_PREF_SIZE);
+		box.setMaxHeight(Region.USE_PREF_SIZE);
 	}
 
 	/**

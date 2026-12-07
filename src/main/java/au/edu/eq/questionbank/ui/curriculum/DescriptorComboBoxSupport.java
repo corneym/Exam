@@ -14,9 +14,9 @@ public final class DescriptorComboBoxSupport {
 	}
 
 	/**
-	 * Keeps the selected control compact and supplies a bounded, wrapping popup.
-	 * Existing selection handlers and hierarchy filtering remain owned by the
-	 * caller.
+	 * Supplies a bounded, wrapping popup and a selected-value display that grows
+	 * vertically when its description requires additional lines. Existing selection
+	 * handlers and hierarchy filtering remain owned by the caller.
 	 *
 	 * @param box classification selector to configure
 	 */
