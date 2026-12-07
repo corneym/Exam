@@ -34,10 +34,12 @@ import au.edu.eq.questionbank.diagnostics.PerformanceCsvReader;
 import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.CurriculumNode;
 import au.edu.eq.questionbank.model.ExamBooklet;
+import au.edu.eq.questionbank.model.ExamBookletQuestionFormat;
 import au.edu.eq.questionbank.model.ImageQuestionContentPart;
 import au.edu.eq.questionbank.model.ImageSharedContextContentPart;
 import au.edu.eq.questionbank.model.PdfQuestionContentPart;
 import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.QuestionRegion;
 import au.edu.eq.questionbank.model.QuestionResponseType;
 import au.edu.eq.questionbank.model.SharedQuestionContext;
 import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
@@ -1074,7 +1076,7 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void duplicateQuestionCodeIsRejectedWithoutLosingAcceptedRegions(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		captureQuestion(robot, "Q7");
+		captureQuestion(robot, "7");
 
 		// Prepare another otherwise valid Question and accept a region before changing
 		// its code to a duplicate. This proves duplicate detection does not discard
@@ -1088,7 +1090,7 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		RadioButton writtenResponse = lookup(robot, "#question-response-type-written", RadioButton.class);
 		Label duplicateStatus = lookup(robot, "#question-code-status", Label.class);
 		Button save = lookup(robot, "#save-question", Button.class);
-		robot.clickOn(questionCodeField).write("Q8");
+		robot.interact(() -> questionCodeField.setText("8"));
 		robot.clickOn(marksField).write("1");
 		fireControl(robot, writtenResponse);
 		dragRegionOnDisplayedPage(robot);
@@ -1099,25 +1101,25 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// Changing only the Question number to an already-persisted code now produces
 		// immediate non-modal feedback. Save is disabled before any persistence
 		// attempt, so no warning dialog is expected.
-		robot.interact(() -> questionCodeField.setText("Q7"));
+		robot.interact(() -> questionCodeField.setText("7"));
 		WaitForAsyncUtils.waitForFxEvents();
 		assertTrue(duplicateStatus.isVisible());
 		assertTrue(duplicateStatus.isManaged());
-		assertEquals("Question Q7 has already been captured in this booklet.", duplicateStatus.getText());
+		assertEquals("Question 7 has already been captured in this booklet.", duplicateStatus.getText());
 		assertTrue(save.isDisabled());
 
 		// Duplicate detection must not discard the accepted region or other metadata.
-		assertEquals("Q7", questionCodeField.getText());
+		assertEquals("7", questionCodeField.getText());
 		assertEquals("1", marksField.getText());
 		assertEquals("Content parts: 1", lookup(robot, "#question-region-count", Label.class).getText());
 		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
 		long matchingQuestions = repository.findAll().stream()
-				.filter(question -> question.getQuestionCode().equals("Q7")).count();
+				.filter(question -> question.getQuestionCode().equals("7")).count();
 		assertEquals(1, matchingQuestions);
 
 		// Correcting the number removes the warning and makes the intact capture
 		// saveable again.
-		robot.interact(() -> questionCodeField.setText("Q8"));
+		robot.interact(() -> questionCodeField.setText("8"));
 		WaitForAsyncUtils.waitForFxEvents();
 		assertFalse(duplicateStatus.isVisible());
 		assertFalse(duplicateStatus.isManaged());
@@ -1175,6 +1177,42 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(classification.isDisabled());
 		assertTrue(questionWork.isDisabled());
 		assertFalse(pane.canCaptureRegions());
+	}
+
+	@Test
+	void historicalQuestionCodeRemainsEditableWithoutRenumbering(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot);
+		ExamBooklet booklet = examMetadataPane().getBooklet();
+		CurriculumNode classification = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class)
+				.getClassification();
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
+
+		// Simulate an existing Question whose identifier predates
+		// the stricter Question number entry rule.
+		Question historical = repository.save(booklet, "Q21", "", 2,
+				List.of(new QuestionRegion(booklet, 1, 0.10, 0.10, 0.50, 0.20)), classification, false, null, null,
+				QuestionResponseType.WRITTEN_RESPONSE);
+		QuestionCapturePane pane = questionCapturePane();
+		AtomicBoolean completed = new AtomicBoolean();
+		robot.interact(() -> assertTrue(pane.editQuestion(historical, () -> completed.set(true))));
+		TextField code = lookup(robot, "#question-code", TextField.class);
+		TextField marks = lookup(robot, "#question-marks", TextField.class);
+		Button update = lookup(robot, "#save-question", Button.class);
+		assertEquals("Q21", code.getText());
+		robot.interact(() -> {
+
+			// Existing identifiers can be retained, but must not be
+			// replaced with a different invalid identifier.
+			code.replaceText(0, code.getLength(), "Q22");
+			assertEquals("Q21", code.getText());
+			marks.setText("3");
+		});
+		assertFalse(update.isDisabled());
+		fireControl(robot, update);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, completed::get);
+		Question stored = repository.findById(historical.getId()).orElseThrow();
+		assertEquals("Q21", stored.getQuestionCode());
+		assertEquals(3, stored.getMarks());
 	}
 
 	@Test
@@ -1950,7 +1988,7 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		prepareExamAndClassification(robot);
 		TextField questionCode = lookup(robot, "#question-code", TextField.class);
 		TextField marks = lookup(robot, "#question-marks", TextField.class);
-		robot.clickOn(questionCode).write("Q40");
+		robot.interact(() -> questionCode.setText("40"));
 		robot.clickOn(marks).write("2");
 
 		// Start with a PDF part.
@@ -2001,8 +2039,8 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
 		fireControl(robot, "#save-question");
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> repository.findAll().stream().anyMatch(question -> "Q40".equals(question.getQuestionCode())));
-		Question reloaded = repository.findAll().stream().filter(question -> "Q40".equals(question.getQuestionCode()))
+				() -> repository.findAll().stream().anyMatch(question -> "40".equals(question.getQuestionCode())));
+		Question reloaded = repository.findAll().stream().filter(question -> "40".equals(question.getQuestionCode()))
 				.findFirst().orElseThrow();
 		assertEquals(2, reloaded.getContentParts().size());
 		assertTrue(reloaded.getContentParts().get(0) instanceof ImageQuestionContentPart);
@@ -2107,6 +2145,80 @@ class QuestionCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertEquals(originalClassification,
 				field(application, "curriculumSelectionModel", CurriculumSelectionModel.class).getClassification());
 		assertClassificationControlShows(robot, originalClassification);
+	}
+
+	@Test
+	void questionNumberRejectsInvalidInputAndPreservesResponseInference(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2024, "External Assessment", "Mixed booklet",
+				ExamBookletQuestionFormat.MIXED);
+		TextField code = lookup(robot, "#question-code", TextField.class);
+		TextField marks = lookup(robot, "#question-marks", TextField.class);
+		RadioButton writtenResponse = lookup(robot, "#question-response-type-written", RadioButton.class);
+		Button save = lookup(robot, "#save-question", Button.class);
+		robot.interact(() -> {
+			assertEquals("1", code.getPromptText());
+
+			// Reject invalid initial characters.
+			for (String invalid : List.of("`", "a", "Q", "-", ".", " ")) {
+				code.replaceText(0, 0, invalid);
+				assertEquals("", code.getText(), invalid);
+			}
+
+			// Valid digits may be entered progressively.
+			code.replaceText(0, 0, "2");
+			code.replaceText(1, 1, "1");
+			assertEquals("21", code.getText());
+
+			// A single alphabetic suffix must retain Written Response inference.
+			code.replaceText(2, 2, "a");
+			assertEquals("21a", code.getText());
+			assertTrue(writtenResponse.isSelected());
+
+			// Reject invalid complete replacements, including multi-character
+			// changes such as those produced by clipboard paste.
+			for (String invalid : List.of("`21", "Q21", "a21", "21ab", "21.1", "21-a", "2a1", "21 ")) {
+				code.replaceText(0, code.getLength(), invalid);
+				assertEquals("21a", code.getText(), invalid);
+			}
+
+			// An additional suffix or a digit after the suffix is invalid.
+			code.replaceText(3, 3, "b");
+			assertEquals("21a", code.getText());
+			code.replaceText(3, 3, "2");
+			assertEquals("21a", code.getText());
+
+			// Uppercase suffixes are also valid.
+			code.replaceText(2, 3, "B");
+			assertEquals("21B", code.getText());
+			assertTrue(writtenResponse.isSelected());
+
+			// Restore an ordinary numeric Question for the save validation check.
+			code.replaceText(0, code.getLength(), "21");
+			marks.setText("2");
+			assertTrue(writtenResponse.isSelected());
+		});
+		dragRegionOnDisplayedPage(robot);
+		fireControl(robot, "#add-question-region");
+		assertFalse(save.isDisabled());
+
+		// Clearing the number is permitted during editing, but saving
+		// an otherwise complete Question without its number is not.
+		robot.interact(code::clear);
+		assertEquals("", code.getText());
+		assertTrue(save.isDisabled());
+		robot.interact(() -> code.replaceText(0, 0, "`"));
+		assertEquals("", code.getText());
+		assertTrue(save.isDisabled());
+		robot.interact(() -> code.replaceText(0, 0, "21"));
+		assertFalse(save.isDisabled());
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
+		fireControl(robot, save);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> repository.findAll().stream().anyMatch(question -> "21".equals(question.getQuestionCode())));
+		Question stored = repository.findAll().stream().filter(question -> "21".equals(question.getQuestionCode()))
+				.findFirst().orElseThrow();
+		assertEquals(QuestionResponseType.WRITTEN_RESPONSE, stored.getResponseType());
+		assertEquals(2, stored.getMarks());
 	}
 
 	@Test

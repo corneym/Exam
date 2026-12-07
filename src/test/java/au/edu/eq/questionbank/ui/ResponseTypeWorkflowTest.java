@@ -96,7 +96,7 @@ class ResponseTypeWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertFalse(writtenResponse.isSelected());
 		assertEquals("1", marks.getText());
 		assertTrue(marks.isDisabled());
-		Question saved = captureQuestion(robot, "MC1");
+		Question saved = captureQuestion(robot, "1");
 		assertEquals(QuestionResponseType.MULTIPLE_CHOICE, saved.getResponseType());
 
 		// Saving one MCQ starts the next blank Question immediately. The booklet-level
@@ -116,7 +116,7 @@ class ResponseTypeWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 		// Override the Written-response fixture default for this MCQ workflow.
 		fireControl(robot, multipleChoice);
-		Question question = captureQuestion(robot, "MC1");
+		Question question = captureQuestion(robot, "1");
 		assertEquals(QuestionResponseType.MULTIPLE_CHOICE, question.getResponseType());
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(question));
@@ -174,7 +174,7 @@ class ResponseTypeWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// The shared setup selects Written response for older workflow tests.
 		// Clear that selection to exercise the explicit-response-type requirement.
 		robot.interact(() -> writtenResponse.getToggleGroup().selectToggle(null));
-		robot.clickOn(questionCode).write("R1");
+		robot.interact(() -> questionCode.setText("1"));
 		robot.clickOn(marks).write("1");
 		dragRegionOnDisplayedPage(robot);
 		fireControl(robot, "#add-question-region");
@@ -188,9 +188,9 @@ class ResponseTypeWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 		// The new persisted Question is the real completion condition for the workflow.
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> repository.findAll().stream().anyMatch(question -> "R1".equals(question.getQuestionCode())));
+				() -> repository.findAll().stream().anyMatch(question -> "1".equals(question.getQuestionCode())));
 		WaitForAsyncUtils.waitForFxEvents();
-		Question stored = repository.findAll().stream().filter(question -> "R1".equals(question.getQuestionCode()))
+		Question stored = repository.findAll().stream().filter(question -> "1".equals(question.getQuestionCode()))
 				.findFirst().orElseThrow();
 		assertEquals(QuestionResponseType.MULTIPLE_CHOICE, stored.getResponseType());
 
@@ -245,7 +245,7 @@ class ResponseTypeWorkflowTest extends QuestionBankApplicationUiTestBase {
 		selectFirst(robot, "#curriculum-unit");
 		selectFirst(robot, "#curriculum-topic");
 		selectFirstFinalClassification(robot);
-		Question newlyCaptured = captureQuestion(robot, "MC2");
+		Question newlyCaptured = captureQuestion(robot, "2");
 		assertEquals(QuestionResponseType.MULTIPLE_CHOICE, newlyCaptured.getResponseType());
 		Question reloadedExisting = repository.findById(existing.getId()).orElseThrow();
 
@@ -318,7 +318,7 @@ class ResponseTypeWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 		// The fixture booklet is named "Paper 1 MCQ", but the Question itself is
 		// explicitly WRITTEN_RESPONSE.
-		Question question = captureQuestion(robot, "WR1");
+		Question question = captureQuestion(robot, "1");
 		assertEquals(QuestionResponseType.WRITTEN_RESPONSE, question.getResponseType());
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(question));

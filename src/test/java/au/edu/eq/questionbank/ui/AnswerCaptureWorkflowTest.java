@@ -74,7 +74,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void acceptedAnswerRegionBlocksWorkingSubjectChange(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q4");
+		Question question = captureQuestion(robot, "4");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -120,7 +120,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void acceptedAnswerRegionPreviewUsesStableViewportWidth(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "STABLE-ANSWER");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -253,7 +253,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void canRemoveAcceptedAnswerRegions(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q3");
+		Question question = captureQuestion(robot, "3");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -274,7 +274,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void captureAnswerReopensAssignedPdfAfterManagedSessionWasClosed(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "REOPEN-ANSWER");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -297,14 +297,14 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		showCaptureWorkspaceForTest();
 		assertInitialAnswerControlsDisabled(robot);
 		prepareExamAndClassification(robot);
-		Question savedQuestion = captureQuestion(robot, "Q1");
+		Question savedQuestion = captureQuestion(robot, "1");
 		assertEquals(CurriculumLevel.DESCRIPTOR, savedQuestion.getClassification().getLevel());
 		assertFalse(savedQuestion.hasSourceQuestion());
 		Label saveStatus = lookup(robot, "#question-save-status", Label.class);
 		TextField questionCode = lookup(robot, "#question-code", TextField.class);
 		Label questionRegionCount = lookup(robot, "#question-region-count", Label.class);
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
-		assertEquals("Saved Q1 (1 mark(s), 1 content part(s))", saveStatus.getText());
+		assertEquals("Saved 1 (1 mark(s), 1 content part(s))", saveStatus.getText());
 		assertEquals("", questionCode.getText());
 		assertEquals("Content parts: 0", questionRegionCount.getText());
 		assertEquals(1, unansweredQuestions.getItems().size());
@@ -336,7 +336,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void ctrlSSavesCapturedAnswer(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -399,7 +399,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void directAnswerCaptureCompletionRunsAfterSaveTransitionFinishes(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "DASH-A");
+		Question question = captureQuestion(robot, "1");
 		AtomicBoolean callbackRan = new AtomicBoolean();
 		AtomicBoolean saveInProgressAtCompletion = new AtomicBoolean();
 		robot.interact(() -> assertTrue(answerCapturePane().captureAnswer(question, () -> {
@@ -1043,7 +1043,7 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void replacingActiveAnswerPdfReturnsRegionOnlyQuestionToAnswerQueue(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "ANSWER-REPLACE");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -1115,11 +1115,11 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void savedAnswerLeavesQueueAndSelectsNextQuestion(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question first = captureQuestion(robot, "A1");
+		Question first = captureQuestion(robot, "1");
 		selectFirst(robot, "#curriculum-unit");
 		selectFirst(robot, "#curriculum-topic");
 		selectFirstFinalClassification(robot);
-		Question second = captureQuestion(robot, "A2");
+		Question second = captureQuestion(robot, "2");
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(first));
 		Label selectedQuestion = lookup(robot, "#selected-answer-question", Label.class);

@@ -169,7 +169,7 @@ class QuestionEditingWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void questionEditLoadsAndUpdatesResponseType(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "R2");
+		Question question = captureQuestion(robot, "2");
 		assertEquals(QuestionResponseType.WRITTEN_RESPONSE, question.getResponseType());
 		QuestionCapturePane pane = field(application, "questionCapturePane", QuestionCapturePane.class);
 		robot.interact(() -> assertTrue(pane.editQuestion(question, () -> {
@@ -205,7 +205,7 @@ class QuestionEditingWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// source region belongs to page 2.
 		robot.interact(() -> pdfWorkspace().showPage(PdfWorkspacePane.DocumentMode.EXAM, 2));
 		assertEquals(2, pdfWorkspace().getCurrentPageNumber());
-		Question question = captureQuestion(robot, "PAGE2");
+		Question question = captureQuestion(robot, "2");
 		assertEquals(1, question.getRegions().size());
 		assertEquals(2, question.getRegions().getFirst().pageNumber());
 
@@ -262,7 +262,7 @@ class QuestionEditingWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void searchEditAnswerFromDashboardShowsAnswerCaptureWorkspace(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "EDIT-ANSWER");
+		Question question = captureQuestion(robot, "1");
 		SqliteDatabase database = new SqliteDatabase(databasePath);
 		SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
 
@@ -467,7 +467,7 @@ class QuestionEditingWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void searchEditQuestionShowsAndClearsStoredRegionHighlight(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "EDIT-HIGHLIGHT");
+		Question question = captureQuestion(robot, "1");
 		WaitForAsyncUtils.asyncFx(() -> {
 
 			// Search must begin from Dashboard Home without an open PDF.

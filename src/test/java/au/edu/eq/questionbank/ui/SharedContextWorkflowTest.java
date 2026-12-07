@@ -1000,12 +1000,13 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertTrue(sharedContext.isVisible());
 		assertEquals("Shared context with next question", sharedContext.getText());
 		assertFalse(sharedContext.isSelected());
-		robot.clickOn(questionCode).write("Q5");
+		robot.interact(() -> questionCode.setText("5"));
 		fireControl(robot, sharedContext);
 		assertTrue(sharedContext.isSelected());
 		assertTrue(questionCapturePane().isCapturingSharedContext());
 
-		// Q5 creates the context exactly once. The first rectangle is context rather
+		// Question 5 creates the context exactly once. The first rectangle is context
+		// rather
 		// than an ordinary Question region.
 		dragRegionOnDisplayedPage(robot);
 		assertEquals("Add Context", addRegion.getText());
@@ -1016,29 +1017,31 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 		fireControl(robot, addRegion);
 		fireControl(robot, "#save-question");
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> repository.findAll().stream().anyMatch(question -> "Q5".equals(question.getQuestionCode())));
+				() -> repository.findAll().stream().anyMatch(question -> "5".equals(question.getQuestionCode())));
 		WaitForAsyncUtils.waitForFxEvents();
-		Question questionFive = repository.findAll().stream()
-				.filter(question -> "Q5".equals(question.getQuestionCode())).findFirst().orElseThrow();
+		Question questionFive = repository.findAll().stream().filter(question -> "5".equals(question.getQuestionCode()))
+				.findFirst().orElseThrow();
 		assertFalse(questionFive.hasSourceQuestion());
 		assertTrue(questionFive.hasSharedContext());
 		assertTrue(questionFive.getSharedContext().getLabel().startsWith("CTX-"));
 		long contextId = questionFive.getSharedContext().getId();
 		assertEquals(contextId, captureService.findPendingMcqSharedContext(booklet).orElseThrow().getId());
 
-		// Q6 receives Q5's context automatically. Its unchecked checkbox means that
-		// the context stops after Q6 unless the teacher explicitly extends it.
+		// Question 6 receives Question 5's context automatically. Its unchecked
+		// checkbox means that
+		// the context stops after Question 6 unless the teacher explicitly extends it.
 		selectFirst(robot, "#curriculum-unit");
 		selectFirst(robot, "#curriculum-topic");
 		selectFirstFinalClassification(robot);
-		robot.clickOn(questionCode).write("Q6");
+		robot.interact(() -> questionCode.setText("6"));
 		assertTrue(sharedContext.isVisible());
 		assertFalse(sharedContext.isSelected());
 		assertTrue(lookup(robot, "#shared-context-status", Label.class).getText()
 				.contains("Using shared context from the previous question"));
 
-		// Extend the existing context to Q7. This must not start another context
-		// capture because Q6 already inherited the stored one.
+		// Extend the existing context to Question 7. This must not start another
+		// context
+		// capture because Question 6 already inherited the stored one.
 		fireControl(robot, sharedContext);
 		assertTrue(sharedContext.isSelected());
 		assertFalse(questionCapturePane().isCapturingSharedContext());
@@ -1047,21 +1050,22 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 		fireControl(robot, addRegion);
 		fireControl(robot, "#save-question");
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> repository.findAll().stream().anyMatch(question -> "Q6".equals(question.getQuestionCode())));
+				() -> repository.findAll().stream().anyMatch(question -> "6".equals(question.getQuestionCode())));
 		WaitForAsyncUtils.waitForFxEvents();
-		Question questionSix = repository.findAll().stream().filter(question -> "Q6".equals(question.getQuestionCode()))
+		Question questionSix = repository.findAll().stream().filter(question -> "6".equals(question.getQuestionCode()))
 				.findFirst().orElseThrow();
 		assertFalse(questionSix.hasSourceQuestion());
 		assertTrue(questionSix.hasSharedContext());
 		assertEquals(contextId, questionSix.getSharedContext().getId());
 		assertEquals(contextId, captureService.findPendingMcqSharedContext(booklet).orElseThrow().getId());
 
-		// Q7 again inherits automatically. Leaving its checkbox unchecked consumes the
-		// persisted continuation after Q7 is saved.
+		// Question 7 again inherits automatically. Leaving its checkbox unchecked
+		// consumes the
+		// persisted continuation after Question 7 is saved.
 		selectFirst(robot, "#curriculum-unit");
 		selectFirst(robot, "#curriculum-topic");
 		selectFirstFinalClassification(robot);
-		robot.clickOn(questionCode).write("Q7");
+		robot.interact(() -> questionCode.setText("7"));
 		assertFalse(sharedContext.isSelected());
 		assertTrue(lookup(robot, "#shared-context-status", Label.class).getText()
 				.contains("Using shared context from the previous question"));
@@ -1069,10 +1073,10 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 		fireControl(robot, addRegion);
 		fireControl(robot, "#save-question");
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> repository.findAll().stream().anyMatch(question -> "Q7".equals(question.getQuestionCode())));
+				() -> repository.findAll().stream().anyMatch(question -> "7".equals(question.getQuestionCode())));
 		WaitForAsyncUtils.waitForFxEvents();
 		Question questionSeven = repository.findAll().stream()
-				.filter(question -> "Q7".equals(question.getQuestionCode())).findFirst().orElseThrow();
+				.filter(question -> "7".equals(question.getQuestionCode())).findFirst().orElseThrow();
 		assertFalse(questionSeven.hasSourceQuestion());
 		assertTrue(questionSeven.hasSharedContext());
 		assertEquals(contextId, questionSeven.getSharedContext().getId());
@@ -1305,23 +1309,25 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertNotNull(classification);
 		SqliteQuestionCaptureService service = new SqliteQuestionCaptureService(new SqliteDatabase(databasePath));
 		service.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW, booklet, null,
-				"Q5", 1, List.of(new QuestionRegion(booklet, 1, 0.10, 0.30, 0.70, 0.12)), classification,
+				"5", 1, List.of(new QuestionRegion(booklet, 1, 0.10, 0.30, 0.70, 0.12)), classification,
 				QuestionResponseType.MULTIPLE_CHOICE, null, new SqliteQuestionCaptureService.PendingSharedContext(
-						"CTX-Q5", List.of(new SharedQuestionContextRegion(1, 0.10, 0.10, 0.80, 0.15))),
+						"CTX-5", List.of(new SharedQuestionContextRegion(1, 0.10, 0.10, 0.80, 0.15))),
 				true));
 		TextField questionCode = lookup(robot, "#question-code", TextField.class);
 		Label contextStatus = lookup(robot, "#shared-context-status", Label.class);
 
-		// Q7 is not Q5's immediate successor, so the pending Q5 context must remain
+		// Question 7 is not Question 5's immediate successor, so the pending context
+		// must remain
 		// invisible and unapplied.
-		robot.clickOn(questionCode).write("Q7");
+		robot.interact(() -> questionCode.setText("7"));
 		WaitForAsyncUtils.waitForFxEvents();
 		assertFalse(contextStatus.isVisible());
 
-		// The pending continuation is still waiting. Entering Q6 now exposes the
+		// The pending continuation is still waiting. Entering Question 6 now exposes
+		// the
 		// inherited context immediately.
 		robot.interact(questionCode::clear);
-		robot.clickOn(questionCode).write("Q6");
+		robot.interact(() -> questionCode.setText("6"));
 		WaitForAsyncUtils.waitForFxEvents();
 		assertTrue(contextStatus.isVisible());
 		assertTrue(contextStatus.getText().contains("Using shared context from the previous question"));

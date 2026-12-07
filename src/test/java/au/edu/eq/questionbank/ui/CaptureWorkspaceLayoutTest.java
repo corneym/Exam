@@ -103,7 +103,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void acceptedAnswerRegionUsesContentHeightImmediately(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -235,7 +235,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void answerActionsKeepFullWidthAtMinimumWorkspaceWidth(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -330,7 +330,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void answerPdfSourceRemainsReadableAtMinimumWorkspaceWidth(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		Label selectedPdf = lookup(robot, "#selected-answer-pdf", Label.class);
@@ -363,14 +363,14 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void answerQuestionStatusWrapsAtMinimumWorkspaceWidth(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		Label status = lookup(robot, "#selected-answer-question", Label.class);
 
 		// Use a deliberately long status representative of the longer Answer workflow
 		// messages that must remain readable at the supported minimum workspace width.
-		String longStatus = "Answering Q1 — 1 mark — response type unresolved; "
+		String longStatus = "Answering 1 — 1 mark — response type unresolved; "
 				+ "use Edit Metadata before capturing an answer.";
 		robot.interact(() -> status.setText(longStatus));
 		javafx.scene.control.SplitPane splitPane = field(application, "workspaceSplitPane",
@@ -954,11 +954,11 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void dashboardSelectedAnswerCaptureTargetsQuestionAndRemainsSequential(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question first = captureQuestion(robot, "A1");
+		Question first = captureQuestion(robot, "1");
 		selectFirst(robot, "#curriculum-unit");
 		selectFirst(robot, "#curriculum-topic");
 		selectFirstFinalClassification(robot);
-		Question second = captureQuestion(robot, "A2");
+		Question second = captureQuestion(robot, "2");
 		AtomicInteger dashboardReturns = new AtomicInteger();
 
 		// Reflection receives its arguments as Object values, so give the callback its
@@ -1034,7 +1034,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void deletingAnswerBookletCascadesAnswersAndManagedPdf(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "DELETE-A");
+		Question question = captureQuestion(robot, "1");
 		ExamBooklet booklet = question.getBooklet();
 
 		// Use genuinely different bytes so duplicate-content protection does not
@@ -1079,7 +1079,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void deletingQuestionBookletCascadesQuestionsAndManagedPdf(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "DELETE-Q");
+		Question question = captureQuestion(robot, "1");
 		ExamBooklet booklet = question.getBooklet();
 		SqliteDatabase database = new SqliteDatabase(databasePath);
 		SqliteExamWriter examWriter = new SqliteExamWriter(database);
@@ -1686,7 +1686,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 
 		// Create one persisted AnswerFile so this test exercises both asset types in
 		// the real Exam/Assets hierarchy.
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 		openAnswerPdfForTest(question);
 
 		// Answer persistence shares the same Exam writer because both operate on the
@@ -2332,7 +2332,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 		// written-response default only when no response type has already been chosen.
 		RadioButton multipleChoice = lookup(robot, "#question-response-type-multiple-choice", RadioButton.class);
 		fireControl(robot, multipleChoice);
-		Question question = captureQuestion(robot, "MC1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 
@@ -2637,7 +2637,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void questionSaveRefreshFailureClearsOverlayBeforeWarningDialog(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		stageQuestionForBusyTest(robot, "FAIL-119");
+		stageQuestionForBusyTest(robot, "119");
 		CountDownLatch readStarted = new CountDownLatch(1);
 		CountDownLatch releaseRead = new CountDownLatch(1);
 		AtomicInteger reads = installControlledQuestionRead(readStarted, releaseRead, true);
@@ -2683,7 +2683,7 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 		assertEquals(1, reads.get());
 		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
 		List<Question> savedQuestions = repository.findAll().stream()
-				.filter(question -> "FAIL-119".equals(question.getQuestionCode())).toList();
+				.filter(question -> "119".equals(question.getQuestionCode())).toList();
 
 		// The Question committed before the injected refresh failure.
 		assertEquals(1, savedQuestions.size());
@@ -2695,21 +2695,21 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 		robot.interact(ok::fire);
 		WaitForAsyncUtils.waitForFxEvents();
 		Label status = lookup(robot, "#question-save-status", Label.class);
-		assertTrue(status.getText().contains("Saved FAIL-119"));
+		assertTrue(status.getText().contains("Saved 119"));
 		assertTrue(status.getText().contains("list refresh failed"));
 
 		// Normal successful-save cleanup must have occurred despite
 		// the failed post-commit refresh.
 		TextField questionCode = lookup(robot, "#question-code", TextField.class);
 		assertEquals("", questionCode.getText());
-		assertEquals(1, repository.findAll().stream().filter(question -> "FAIL-119".equals(question.getQuestionCode()))
-				.count());
+		assertEquals(1,
+				repository.findAll().stream().filter(question -> "119".equals(question.getQuestionCode())).count());
 	}
 
 	@Test
 	void questionSaveUsesApplicationOverlayAndPreventsDuplicateSave(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		stageQuestionForBusyTest(robot, "BUSY-119");
+		stageQuestionForBusyTest(robot, "119");
 		CountDownLatch readStarted = new CountDownLatch(1);
 		CountDownLatch releaseRead = new CountDownLatch(1);
 		AtomicInteger reads = installControlledQuestionRead(readStarted, releaseRead, false);
@@ -2737,10 +2737,10 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 		}
 		SqliteQuestionRepository repository = new SqliteQuestionRepository(new SqliteDatabase(databasePath));
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> repository.findAll().stream().anyMatch(question -> "BUSY-119".equals(question.getQuestionCode()))
+				() -> repository.findAll().stream().anyMatch(question -> "119".equals(question.getQuestionCode()))
 						&& evaluateOnFx(robot, () -> !overlay.isBusy()));
-		long savedCount = repository.findAll().stream()
-				.filter(question -> "BUSY-119".equals(question.getQuestionCode())).count();
+		long savedCount = repository.findAll().stream().filter(question -> "119".equals(question.getQuestionCode()))
+				.count();
 		assertEquals(1L, savedCount);
 
 		// Issue #149 removed the pre-save full-corpus read.

@@ -80,6 +80,7 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TextFormatter;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
@@ -2103,8 +2104,25 @@ public final class QuestionCapturePane extends VBox {
 		// Question identity and marks form the compact metadata row used by every
 		// Question-side workflow.
 		questionCodeField.setId("question-code");
-		questionCodeField.setPromptText("Q1");
+		questionCodeField.setPromptText("1");
 		questionCodeField.setPrefWidth(QUESTION_CODE_FIELD_WIDTH);
+		questionCodeField
+				.setTooltip(new Tooltip("Enter digits followed by at most one letter, for example 21 or 21a."));
+		questionCodeField.setTextFormatter(new TextFormatter<String>(change -> {
+			String proposedCode = change.getControlNewText();
+
+			// Allow navigation, deletion and restoration of authoritative
+			// historical metadata without relaxing new Question validation.
+			if (!change.isContentChange() || loadingQuestionEdit || proposedCode.isEmpty()
+					|| isRetainedQuestionCode(proposedCode)
+					|| QuestionCaptureValidator.isValidQuestionCode(proposedCode)) {
+				return change;
+			}
+
+			// Reject invalid typed or pasted content without changing
+			// the previously accepted Question number.
+			return null;
+		}));
 		questionCodeStatusLabel.setId("question-code-status");
 		questionCodeStatusLabel.setStyle(REQUIRED_STATUS_STYLE);
 		questionCodeStatusLabel.setWrapText(true);
@@ -2501,11 +2519,12 @@ public final class QuestionCapturePane extends VBox {
 		if (importedQuestion != null && !importedQuestion.getContentParts().isEmpty()) {
 			effectiveContentCount = importedQuestion.getContentParts().size();
 		}
+		String questionCode = questionCodeField.getText();
 		String validationError = QuestionCaptureValidator.findError(new QuestionCaptureValidator.State(
-				bookletSupplier.get() != null, questionCodeField.getText().trim(), marksField.getText().trim(),
+				bookletSupplier.get() != null, questionCode, marksField.getText().trim(),
 				curriculumSelectionModel.getSubject() != null, curriculumSelectionModel.getUnit() != null,
 				curriculumSelectionModel.getTopic() != null, curriculumSelectionModel.getClassification() != null,
-				currentSelection != null, effectiveContentCount));
+				currentSelection != null, effectiveContentCount), isRetainedQuestionCode(questionCode));
 		if (validationError != null) {
 			return validationError;
 		}
@@ -2952,6 +2971,23 @@ public final class QuestionCapturePane extends VBox {
 		// rather than executing a Save operation.
 		return !sharedContextCapturePane.isCaptureMode()
 				&& (legacySplitCaptureState == null || legacySplitCaptureState.isLastPart());
+	}
+
+	private boolean isRetainedQuestionCode(String questionCode) {
+
+		// Existing persisted identifiers remain authoritative until explicitly
+		// replaced. Historical Questions must remain editable and capturable.
+		if (editingQuestion != null && Objects.equals(editingQuestion.getQuestionCode(), questionCode)) {
+			return true;
+		}
+		if (importedQuestion != null && Objects.equals(importedQuestion.getQuestionCode(), questionCode)) {
+			return true;
+		}
+
+		// Legacy split metadata has already been established by its
+		// dedicated definition and validation workflow.
+		return legacySplitCaptureState != null
+				&& Objects.equals(legacySplitCaptureState.activeDefinition().questionCode(), questionCode);
 	}
 
 	private void loadActiveLegacySplitPart() {
