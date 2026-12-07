@@ -39,9 +39,9 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
 import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
@@ -289,188 +289,6 @@ public class QuestionSearchPaneTest {
 		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> resultsList.getItems().size() == 1
 				&& resultsList.getItems().getFirst().question().getId() == historicalQuestion.getId());
 		assertEquals(historicalQuestion.getId(), resultsList.getItems().getFirst().question().getId());
-	}
-
-	@Test
-	public void contributorScopeFiltersAllQuestionsAndCurrentSyllabusBeforeInspection(FxRobot robot)
-			throws TimeoutException {
-		Question newWork = new Question(16, historicalQuestion.getBooklet(), "21b", "New contributor work", 1,
-				List.of(), historicalDescriptor, false);
-		Exam otherExam = new Exam(20, chemistry, historicalQuestion.getExam().getProvider(), 2021, "Other assignment");
-		ExamBooklet otherBooklet = new ExamBooklet(21, otherExam, "Paper 1",
-				new SourceDocument(22, "Chemistry/2021/paper1.pdf"));
-		Question otherAssignment = new Question(23, otherBooklet, "1", "Other assignment work", 1, List.of(),
-				historicalDescriptor, false);
-		QuestionRetrievalRepository repository = nodes -> nodes.contains(currentDescriptor)
-				? List.of(new QuestionApplicabilityMatch(historicalQuestion, currentDescriptor),
-						new QuestionApplicabilityMatch(newWork, currentDescriptor),
-						new QuestionApplicabilityMatch(otherAssignment, currentDescriptor))
-				: List.of();
-		QuestionRetrievalService service = new QuestionRetrievalService(repository,
-				new CurriculumSearchNodeExpansionService(curriculumRepository));
-		ContributorCorpusScope scope = new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR,
-				UUID.randomUUID(), Set.of(historicalQuestion.getExam().getId()));
-		robot.interact(() -> {
-			QuestionSearchPane existing = (QuestionSearchPane) stage.getScene().getRoot();
-			existing.dispose();
-			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, service,
-					() -> List.of(historicalQuestion, newWork, otherAssignment), previewService,
-					outputApplicabilityRepository, QuestionSearchNarrowing.unrestricted(),
-					new PerformanceRecorder(false, Path.of("target", "scope-search-performance.csv")), () -> scope);
-			stage.setScene(new Scene(replacement, 700, 600));
-		});
-		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2);
-		assertEquals(Set.of(15L, 16L),
-				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
-		ComboBox<QuestionSearchScope> scopeBox = robot.lookup("#question-search-scope").queryComboBox();
-		robot.interact(() -> scopeBox.setValue(QuestionSearchScope.ALL_QUESTIONS));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2
-				&& results.getItems().stream().allMatch(result -> result.scope() == QuestionSearchScope.ALL_QUESTIONS));
-		assertEquals(Set.of(15L, 16L),
-				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
-	}
-
-	@ParameterizedTest
-	@ValueSource(booleans = { false, true })
-	public void obsoletePreviewCannotPublishAfterContributorScopeChanges(boolean authorityUnavailable, FxRobot robot)
-			throws Exception {
-		Path pdfRoot = Files.createTempDirectory("question-search-revoked-preview-");
-		createOnePagePdf(pdfRoot.resolve("questions.pdf"));
-		ExamBooklet booklet = new ExamBooklet(61, historicalQuestion.getExam(), "Preview booklet",
-				new SourceDocument(60, "questions.pdf"));
-		Question question = new Question(62, booklet, "P1", "", 1,
-				List.of(new QuestionRegion(booklet, 1, 0.10, 0.10, 0.50, 0.20)), currentDescriptor, false);
-		DelayedQuestionExtractor extractor = new DelayedQuestionExtractor(question.getRegions().getFirst());
-		QuestionPreviewService previews = new QuestionPreviewService(new PdfStore(pdfRoot), extractor);
-		QuestionRetrievalService retrieval = new QuestionRetrievalService(nodes -> nodes.contains(currentDescriptor)
-				? List.of(new QuestionApplicabilityMatch(question, currentDescriptor))
-				: List.of(), new CurriculumSearchNodeExpansionService(curriculumRepository));
-		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(new ContributorCorpusScope(
-				chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(question.getExam().getId())));
-		robot.interact(() -> {
-			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
-			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrieval,
-					() -> List.of(question), previews, outputApplicabilityRepository,
-					QuestionSearchNarrowing.unrestricted(),
-					new PerformanceRecorder(false, Path.of("target", "revoked-preview-performance.csv")), scope::get);
-			stage.setScene(new Scene(replacement, 700, 600));
-		});
-		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
-		ImageView preview = robot.lookup("#question-search-preview").queryAs(ImageView.class);
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
-		robot.interact(() -> results.getSelectionModel().selectFirst());
-		try {
-			WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, extractor::hasDelayStarted);
-
-			// Submission/removal can complete while the already-authorised renderer is in
-			// flight.
-			scope.set(authorityUnavailable ? null
-					: new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
-							Set.of(999L)));
-		} finally {
-			extractor.releaseDelayedExtraction();
-		}
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
-				() -> preview.getImage() != null || results.getItems().isEmpty());
-		assertNull(preview.getImage());
-		assertTrue(results.getItems().isEmpty());
-		assertNull(results.getSelectionModel().getSelectedItem());
-	}
-
-	@Test
-	public void staleResultCannotBeInspectedAfterContributorScopeChanges(FxRobot robot) throws Exception {
-		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(
-				new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
-						Set.of(historicalQuestion.getExam().getId())));
-		robot.interact(() -> {
-			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
-			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
-					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
-					QuestionSearchNarrowing.unrestricted(),
-					new PerformanceRecorder(false, Path.of("target", "stale-inspection-performance.csv")), scope::get);
-			stage.setScene(new Scene(replacement, 700, 600));
-		});
-		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
-		scope.set(new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(999L)));
-		robot.interact(() -> results.getSelectionModel().selectFirst());
-		assertTrue(results.getItems().isEmpty());
-		assertNull(results.getSelectionModel().getSelectedItem());
-		assertNull(((QuestionSearchPane) stage.getScene().getRoot()).getSelectedQuestion());
-		assertNull(robot.lookup("#question-search-preview").queryAs(ImageView.class).getImage());
-	}
-
-	@Test
-	public void failedPublicationAuthorityClearsRetainedSearchResults(FxRobot robot) throws Exception {
-		AtomicReference<Boolean> rejectPublication = new AtomicReference<>(false);
-		ContributorCorpusScope scope = new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR,
-				UUID.randomUUID(), Set.of(historicalQuestion.getExam().getId()));
-		robot.interact(() -> {
-			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
-			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
-					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
-					QuestionSearchNarrowing.unrestricted(),
-					new PerformanceRecorder(false, Path.of("target", "failed-publication-performance.csv")), () -> {
-
-						// Retrieval succeeds; fresh authority fails only at the UI publication
-						// boundary.
-						if (rejectPublication.get() && Platform.isFxApplicationThread()) {
-							throw new IllegalStateException("Authority unavailable");
-						}
-						return scope;
-					});
-			stage.setScene(new Scene(replacement, 700, 600));
-		});
-		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
-		Label status = robot.lookup("#question-search-status").queryAs(Label.class);
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
-		rejectPublication.set(true);
-		robot.interact(
-				() -> ((QuestionSearchPane) stage.getScene().getRoot()).refreshAfterEdit(historicalQuestion.getId()));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
-				() -> status.getText().startsWith("Question search failed"));
-		assertTrue(results.getItems().isEmpty());
-		assertNull(results.getSelectionModel().getSelectedItem());
-	}
-
-	@Test
-	public void obsoleteSearchCannotPublishAfterContributorScopeChanges(FxRobot robot) throws TimeoutException {
-		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(
-				new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
-						Set.of(historicalQuestion.getExam().getId())));
-		robot.interact(() -> {
-			QuestionSearchPane existing = (QuestionSearchPane) stage.getScene().getRoot();
-			existing.dispose();
-			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
-					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
-					QuestionSearchNarrowing.unrestricted(),
-					new PerformanceRecorder(false, Path.of("target", "stale-scope-performance.csv")), scope::get);
-			stage.setScene(new Scene(replacement, 700, 600));
-		});
-		ComboBox<CurriculumNode> unitBox = robot.lookup("#question-search-unit").queryComboBox();
-		ComboBox<CurriculumNode> topicBox = robot.lookup("#question-search-topic").queryComboBox();
-		ComboBox<CurriculumNode> classificationBox = robot.lookup("#question-search-classification").queryComboBox();
-		ComboBox<CurriculumNode> descriptorBox = robot.lookup("#question-search-descriptor").queryComboBox();
-		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> unitBox.getItems().contains(currentUnit));
-		retrievalRepository.delayNextRequestFor(currentDescriptor);
-		robot.interact(() -> unitBox.setValue(currentUnit));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
-				() -> topicBox.getItems().contains(currentTopic));
-		robot.interact(() -> topicBox.setValue(currentTopic));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
-				() -> classificationBox.getItems().contains(currentSubtopic));
-		robot.interact(() -> classificationBox.setValue(currentSubtopic));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
-				() -> descriptorBox.getItems().contains(currentDescriptor));
-		robot.interact(() -> descriptorBox.setValue(currentDescriptor));
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, retrievalRepository::hasDelayStarted);
-		scope.set(new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(999L)));
-		retrievalRepository.releaseDelayedRequest();
-		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, retrievalRepository::hasDelayFinished);
-		WaitForAsyncUtils.waitForFxEvents();
-		assertTrue(results.getItems().isEmpty());
 	}
 
 	@Test
@@ -1000,6 +818,137 @@ public class QuestionSearchPaneTest {
 	}
 
 	@Test
+	public void clearFiltersResetsCurriculumAndMetadataSelections(FxRobot robot) throws TimeoutException {
+		Question secondQuestion = new Question(150, historicalQuestion.getBooklet(), "Q2", "", 2, List.of(),
+				historicalDescriptor, false, null, null, QuestionResponseType.WRITTEN_RESPONSE);
+		List<Question> questions = List.of(historicalQuestion, secondQuestion);
+		QuestionRetrievalRepository repository = nodes -> {
+			List<QuestionApplicabilityMatch> matches = new ArrayList<>();
+			if (nodes.contains(currentDescriptor)) {
+				matches.add(new QuestionApplicabilityMatch(historicalQuestion, currentDescriptor));
+			}
+			if (nodes.contains(noMatchDescriptor)) {
+				matches.add(new QuestionApplicabilityMatch(secondQuestion, noMatchDescriptor));
+			}
+			return matches;
+		};
+		QuestionRetrievalService service = new QuestionRetrievalService(repository,
+				new CurriculumSearchNodeExpansionService(curriculumRepository));
+		replaceSearchPane(robot, curriculumRepository, service, () -> questions);
+		ComboBox<QuestionSearchScope> scope = robot.lookup("#question-search-scope").queryComboBox();
+		ComboBox<CurriculumNode> unit = robot.lookup("#question-search-unit").queryComboBox();
+		ComboBox<CurriculumNode> topic = robot.lookup("#question-search-topic").queryComboBox();
+		ComboBox<CurriculumNode> classification = robot.lookup("#question-search-classification").queryComboBox();
+		ComboBox<CurriculumNode> descriptor = robot.lookup("#question-search-descriptor").queryComboBox();
+		ComboBox<?> response = robot.lookup("#question-search-response-type-filter").queryComboBox();
+		ComboBox<QuestionSearchInclusionFilter> inclusion = robot.lookup("#question-search-inclusion-filter")
+				.queryComboBox();
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		Button clear = robot.lookup("#question-search-clear-metadata-filters").queryButton();
+		Label status = robot.lookup("#question-search-status").queryAs(Label.class);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> results.getItems().size() == 2 && unit.getItems().contains(currentUnit));
+
+		// Narrow Search through the complete curriculum hierarchy.
+		robot.interact(() -> unit.setValue(currentUnit));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> topic.getItems().contains(currentTopic));
+		robot.interact(() -> topic.setValue(currentTopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> classification.getItems().contains(currentSubtopic));
+		robot.interact(() -> classification.setValue(currentSubtopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> descriptor.getItems().contains(currentDescriptor));
+		robot.interact(() -> descriptor.setValue(currentDescriptor));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1
+				&& results.getItems().getFirst().question().getId() == historicalQuestion.getId());
+
+		// Clear must restore the complete current-syllabus result set
+		// even when no metadata filter has been changed.
+		robot.interact(clear::fire);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2);
+		assertNull(unit.getValue());
+		assertNull(topic.getValue());
+		assertNull(classification.getValue());
+		assertNull(descriptor.getValue());
+		assertFalse(unit.isDisabled());
+		assertTrue(unit.getItems().contains(currentUnit));
+		assertTrue(topic.isDisabled());
+		assertTrue(classification.isDisabled());
+		assertTrue(descriptor.isDisabled());
+		assertEquals(QuestionSearchScope.CURRENT_SYLLABUS, scope.getValue());
+
+		// The Unit selector must remain usable after clearing.
+		robot.interact(() -> unit.setValue(currentUnit));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> topic.getItems().contains(currentTopic));
+		robot.interact(() -> topic.setValue(currentTopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+
+		// Apply additional Question attribute restrictions.
+		selectMetadataFilter(robot, response, "Written Response");
+		robot.interact(() -> inclusion.setValue(QuestionSearchInclusionFilter.EXCLUDED));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> results.getItems().isEmpty() && "No questions found.".equals(status.getText()));
+
+		// One Clear action must remove both curriculum and metadata
+		// restrictions and publish the complete replacement result set.
+		robot.interact(clear::fire);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2);
+		assertNull(unit.getValue());
+		assertNull(topic.getValue());
+		assertNull(classification.getValue());
+		assertNull(descriptor.getValue());
+		assertEquals("All response types", response.getValue().toString());
+		assertEquals(QuestionSearchInclusionFilter.ALL, inclusion.getValue());
+		assertEquals(QuestionSearchScope.CURRENT_SYLLABUS, scope.getValue());
+		assertEquals(Set.of(historicalQuestion.getId(), secondQuestion.getId()),
+				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
+	}
+
+	@Test
+	public void clearFiltersRetainsAllQuestionsScope(FxRobot robot) throws TimeoutException {
+		ComboBox<QuestionSearchScope> scope = robot.lookup("#question-search-scope").queryComboBox();
+		ComboBox<CurriculumNode> unit = robot.lookup("#question-search-unit").queryComboBox();
+		ComboBox<CurriculumNode> topic = robot.lookup("#question-search-topic").queryComboBox();
+		ComboBox<CurriculumNode> classification = robot.lookup("#question-search-classification").queryComboBox();
+		ComboBox<CurriculumNode> descriptor = robot.lookup("#question-search-descriptor").queryComboBox();
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		Button clear = robot.lookup("#question-search-clear-metadata-filters").queryButton();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> unit.getItems().contains(currentUnit));
+		robot.interact(() -> unit.setValue(currentUnit));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> topic.getItems().contains(currentTopic));
+		robot.interact(() -> topic.setValue(currentTopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		robot.interact(() -> scope.setValue(QuestionSearchScope.ALL_QUESTIONS));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1
+				&& results.getItems().getFirst().scope() == QuestionSearchScope.ALL_QUESTIONS);
+
+		// Clearing filters must not change the selected Search scope.
+		robot.interact(clear::fire);
+		assertEquals(QuestionSearchScope.ALL_QUESTIONS, scope.getValue());
+		assertNull(unit.getValue());
+		assertNull(topic.getValue());
+		assertNull(classification.getValue());
+		assertNull(descriptor.getValue());
+		assertTrue(unit.isDisabled());
+		assertTrue(topic.isDisabled());
+		assertTrue(classification.isDisabled());
+		assertTrue(descriptor.isDisabled());
+
+		// Returning to Current syllabus must not restore previously
+		// cleared curriculum selections.
+		robot.interact(() -> scope.setValue(QuestionSearchScope.CURRENT_SYLLABUS));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1
+				&& results.getItems().getFirst().scope() == QuestionSearchScope.CURRENT_SYLLABUS);
+		assertNull(unit.getValue());
+		assertNull(topic.getValue());
+		assertFalse(unit.isDisabled());
+		assertTrue(unit.getItems().contains(currentUnit));
+		assertTrue(topic.isDisabled());
+		assertTrue(classification.isDisabled());
+		assertTrue(descriptor.isDisabled());
+	}
+
+	@Test
 	public void clickingSelectedSubtopicRestoresSubtopicSearchScope(FxRobot robot) throws TimeoutException {
 		ComboBox<CurriculumNode> unitBox = robot.lookup("#question-search-unit").queryComboBox();
 		ComboBox<CurriculumNode> topicBox = robot.lookup("#question-search-topic").queryComboBox();
@@ -1075,6 +1024,46 @@ public class QuestionSearchPaneTest {
 		robot.interact(exclude::fire);
 		assertEquals(Set.of(currentDescriptor.getId()),
 				outputApplicabilityRepository.findExcludedCurrentNodeIds(completedQuestion));
+	}
+
+	@Test
+	public void contributorScopeFiltersAllQuestionsAndCurrentSyllabusBeforeInspection(FxRobot robot)
+			throws TimeoutException {
+		Question newWork = new Question(16, historicalQuestion.getBooklet(), "21b", "New contributor work", 1,
+				List.of(), historicalDescriptor, false);
+		Exam otherExam = new Exam(20, chemistry, historicalQuestion.getExam().getProvider(), 2021, "Other assignment");
+		ExamBooklet otherBooklet = new ExamBooklet(21, otherExam, "Paper 1",
+				new SourceDocument(22, "Chemistry/2021/paper1.pdf"));
+		Question otherAssignment = new Question(23, otherBooklet, "1", "Other assignment work", 1, List.of(),
+				historicalDescriptor, false);
+		QuestionRetrievalRepository repository = nodes -> nodes.contains(currentDescriptor)
+				? List.of(new QuestionApplicabilityMatch(historicalQuestion, currentDescriptor),
+						new QuestionApplicabilityMatch(newWork, currentDescriptor),
+						new QuestionApplicabilityMatch(otherAssignment, currentDescriptor))
+				: List.of();
+		QuestionRetrievalService service = new QuestionRetrievalService(repository,
+				new CurriculumSearchNodeExpansionService(curriculumRepository));
+		ContributorCorpusScope scope = new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR,
+				UUID.randomUUID(), Set.of(historicalQuestion.getExam().getId()));
+		robot.interact(() -> {
+			QuestionSearchPane existing = (QuestionSearchPane) stage.getScene().getRoot();
+			existing.dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, service,
+					() -> List.of(historicalQuestion, newWork, otherAssignment), previewService,
+					outputApplicabilityRepository, QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "scope-search-performance.csv")), () -> scope);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2);
+		assertEquals(Set.of(15L, 16L),
+				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
+		ComboBox<QuestionSearchScope> scopeBox = robot.lookup("#question-search-scope").queryComboBox();
+		robot.interact(() -> scopeBox.setValue(QuestionSearchScope.ALL_QUESTIONS));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 2
+				&& results.getItems().stream().allMatch(result -> result.scope() == QuestionSearchScope.ALL_QUESTIONS));
+		assertEquals(Set.of(15L, 16L),
+				results.getItems().stream().map(result -> result.question().getId()).collect(Collectors.toSet()));
 	}
 
 	@Test
@@ -1541,6 +1530,39 @@ public class QuestionSearchPaneTest {
 		assertTrue(includeButton.getTooltip().getText().contains("does not alter Question classification"));
 		assertNotNull(excludeButton.getTooltip());
 		assertTrue(excludeButton.getTooltip().getText().contains("does not alter Question classification"));
+	}
+
+	@Test
+	public void failedPublicationAuthorityClearsRetainedSearchResults(FxRobot robot) throws Exception {
+		AtomicReference<Boolean> rejectPublication = new AtomicReference<>(false);
+		ContributorCorpusScope scope = new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR,
+				UUID.randomUUID(), Set.of(historicalQuestion.getExam().getId()));
+		robot.interact(() -> {
+			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
+					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "failed-publication-performance.csv")), () -> {
+
+						// Retrieval succeeds; fresh authority fails only at the UI publication
+						// boundary.
+						if (rejectPublication.get() && Platform.isFxApplicationThread()) {
+							throw new IllegalStateException("Authority unavailable");
+						}
+						return scope;
+					});
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		Label status = robot.lookup("#question-search-status").queryAs(Label.class);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		rejectPublication.set(true);
+		robot.interact(
+				() -> ((QuestionSearchPane) stage.getScene().getRoot()).refreshAfterEdit(historicalQuestion.getId()));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> status.getText().startsWith("Question search failed"));
+		assertTrue(results.getItems().isEmpty());
+		assertNull(results.getSelectionModel().getSelectedItem());
 	}
 
 	@Test
@@ -2211,6 +2233,92 @@ public class QuestionSearchPaneTest {
 		// persisting the Descriptor refinement.
 		assertFalse(pane.isClassificationDirty());
 		robot.interact(dialog::dispose);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	public void obsoletePreviewCannotPublishAfterContributorScopeChanges(boolean authorityUnavailable, FxRobot robot)
+			throws Exception {
+		Path pdfRoot = Files.createTempDirectory("question-search-revoked-preview-");
+		createOnePagePdf(pdfRoot.resolve("questions.pdf"));
+		ExamBooklet booklet = new ExamBooklet(61, historicalQuestion.getExam(), "Preview booklet",
+				new SourceDocument(60, "questions.pdf"));
+		Question question = new Question(62, booklet, "P1", "", 1,
+				List.of(new QuestionRegion(booklet, 1, 0.10, 0.10, 0.50, 0.20)), currentDescriptor, false);
+		DelayedQuestionExtractor extractor = new DelayedQuestionExtractor(question.getRegions().getFirst());
+		QuestionPreviewService previews = new QuestionPreviewService(new PdfStore(pdfRoot), extractor);
+		QuestionRetrievalService retrieval = new QuestionRetrievalService(nodes -> nodes.contains(currentDescriptor)
+				? List.of(new QuestionApplicabilityMatch(question, currentDescriptor))
+				: List.of(), new CurriculumSearchNodeExpansionService(curriculumRepository));
+		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(new ContributorCorpusScope(
+				chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(question.getExam().getId())));
+		robot.interact(() -> {
+			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrieval,
+					() -> List.of(question), previews, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "revoked-preview-performance.csv")), scope::get);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		ImageView preview = robot.lookup("#question-search-preview").queryAs(ImageView.class);
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		robot.interact(() -> results.getSelectionModel().selectFirst());
+		try {
+			WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, extractor::hasDelayStarted);
+
+			// Submission/removal can complete while the already-authorised renderer is in
+			// flight.
+			scope.set(authorityUnavailable ? null
+					: new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
+							Set.of(999L)));
+		} finally {
+			extractor.releaseDelayedExtraction();
+		}
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> preview.getImage() != null || results.getItems().isEmpty());
+		assertNull(preview.getImage());
+		assertTrue(results.getItems().isEmpty());
+		assertNull(results.getSelectionModel().getSelectedItem());
+	}
+
+	@Test
+	public void obsoleteSearchCannotPublishAfterContributorScopeChanges(FxRobot robot) throws TimeoutException {
+		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(
+				new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
+						Set.of(historicalQuestion.getExam().getId())));
+		robot.interact(() -> {
+			QuestionSearchPane existing = (QuestionSearchPane) stage.getScene().getRoot();
+			existing.dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
+					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "stale-scope-performance.csv")), scope::get);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ComboBox<CurriculumNode> unitBox = robot.lookup("#question-search-unit").queryComboBox();
+		ComboBox<CurriculumNode> topicBox = robot.lookup("#question-search-topic").queryComboBox();
+		ComboBox<CurriculumNode> classificationBox = robot.lookup("#question-search-classification").queryComboBox();
+		ComboBox<CurriculumNode> descriptorBox = robot.lookup("#question-search-descriptor").queryComboBox();
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> unitBox.getItems().contains(currentUnit));
+		retrievalRepository.delayNextRequestFor(currentDescriptor);
+		robot.interact(() -> unitBox.setValue(currentUnit));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> topicBox.getItems().contains(currentTopic));
+		robot.interact(() -> topicBox.setValue(currentTopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> classificationBox.getItems().contains(currentSubtopic));
+		robot.interact(() -> classificationBox.setValue(currentSubtopic));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS,
+				() -> descriptorBox.getItems().contains(currentDescriptor));
+		robot.interact(() -> descriptorBox.setValue(currentDescriptor));
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, retrievalRepository::hasDelayStarted);
+		scope.set(new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(999L)));
+		retrievalRepository.releaseDelayedRequest();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, retrievalRepository::hasDelayFinished);
+		WaitForAsyncUtils.waitForFxEvents();
+		assertTrue(results.getItems().isEmpty());
 	}
 
 	@Test
@@ -3580,6 +3688,29 @@ public class QuestionSearchPaneTest {
 		assertTrue(resultsList.getItems().isEmpty());
 		assertEquals("No questions found.", statusLabel.getText());
 		assertEquals(noMatchDescriptor, classificationBox.getValue());
+	}
+
+	@Test
+	public void staleResultCannotBeInspectedAfterContributorScopeChanges(FxRobot robot) throws Exception {
+		AtomicReference<ContributorCorpusScope> scope = new AtomicReference<>(
+				new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(),
+						Set.of(historicalQuestion.getExam().getId())));
+		robot.interact(() -> {
+			((QuestionSearchPane) stage.getScene().getRoot()).dispose();
+			QuestionSearchPane replacement = new QuestionSearchPane(chemistry, curriculumRepository, retrievalService,
+					() -> List.of(historicalQuestion), previewService, outputApplicabilityRepository,
+					QuestionSearchNarrowing.unrestricted(),
+					new PerformanceRecorder(false, Path.of("target", "stale-inspection-performance.csv")), scope::get);
+			stage.setScene(new Scene(replacement, 700, 600));
+		});
+		ListView<QuestionSearchResult> results = robot.lookup("#question-search-results").queryListView();
+		WaitForAsyncUtils.waitFor(Constants.TIMEOUT, TimeUnit.SECONDS, () -> results.getItems().size() == 1);
+		scope.set(new ContributorCorpusScope(chemistry.getId(), Context.CONTRIBUTOR, UUID.randomUUID(), Set.of(999L)));
+		robot.interact(() -> results.getSelectionModel().selectFirst());
+		assertTrue(results.getItems().isEmpty());
+		assertNull(results.getSelectionModel().getSelectedItem());
+		assertNull(((QuestionSearchPane) stage.getScene().getRoot()).getSelectedQuestion());
+		assertNull(robot.lookup("#question-search-preview").queryAs(ImageView.class).getImage());
 	}
 
 	@Start

@@ -607,6 +607,106 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
+	void mcqExplanationActionFollowsSelectedBookletAcrossAnswerQueue(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2024, "External Assessment", "MCQ B",
+				ExamBookletQuestionFormat.MULTIPLE_CHOICE);
+		SqliteDatabase database = new SqliteDatabase(databasePath);
+		SqliteExamWriter examWriter = new SqliteExamWriter(database);
+		SqliteExamImporter examImporter = new SqliteExamImporter(database, examWriter);
+		SqliteAnswerWriter answerWriter = new SqliteAnswerWriter(database, examWriter);
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
+		ExamBooklet bookletB = examMetadataPane().getBooklet();
+		Subject subject = bookletB.getExam().getSubject();
+		ExamBooklet bookletA = examImporter.importExam(subject, "QCAA", 2024, "External Assessment", "MCQ A",
+				"Chemistry/2024/mcq-a.pdf", ExamBookletQuestionFormat.MULTIPLE_CHOICE);
+		CurriculumNode classification = field(application, "curriculumSelectionModel", CurriculumSelectionModel.class)
+				.getClassification();
+		List<QuestionRegion> regionsA = List.of(new QuestionRegion(bookletA, 1, 0.10, 0.10, 0.50, 0.20));
+		List<QuestionRegion> regionsB = List.of(new QuestionRegion(bookletB, 1, 0.10, 0.10, 0.50, 0.20));
+		Question questionA = repository.save(bookletA, "1", "", 1, regionsA, classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		Question questionB = repository.save(bookletB, "1", "", 1, regionsB, classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		Path pathA = pdfDataRoot.resolve("mcq-a-answers.pdf");
+		Path pathB = pdfDataRoot.resolve("mcq-b-answers.pdf");
+		Files.copy(examPdf, pathA);
+		createReplacementAnswerPdf(pathB);
+		String relativePathA = pdfDataRoot.relativize(pathA).toString().replace('\\', '/');
+		String relativePathB = pdfDataRoot.relativize(pathB).toString().replace('\\', '/');
+		AnswerFile answersA = answerWriter.findOrCreateAnswerFile(bookletA, "Answers A", relativePathA);
+		AnswerFile answersB = answerWriter.findOrCreateAnswerFile(bookletB, "Answers B", relativePathB);
+		AnswerFile flaggedAnswersB = answerWriter.setContainsAnswerExplanations(answersB, true);
+		robot.interact(() -> refreshAnswerQuestionsForTest(repository.findAll()));
+		WaitForAsyncUtils.waitForFxEvents();
+		ComboBox<Question> questions = unansweredQuestions(robot);
+		Button explanations = lookup(robot, "#capture-mcq-explanations", Button.class);
+		Button save = lookup(robot, "#save-answer", Button.class);
+		RadioButton answerA = lookup(robot, "#answer-choice-a", RadioButton.class);
+		Label selectedPdf = lookup(robot, "#selected-answer-pdf", Label.class);
+		Question selectedA = questions.getItems().stream().filter(question -> question.getId() == questionA.getId())
+				.findFirst().orElseThrow();
+		robot.interact(() -> questions.getSelectionModel().select(selectedA));
+		WaitForAsyncUtils.waitForFxEvents();
+
+		// Reproduce the reported defect: the active structural booklet
+		// contains explanations, but the selected Answer booklet does not.
+		assertEquals(bookletB.getId(), examMetadataPane().getBooklet().getId());
+		assertEquals("Answers A", selectedPdf.getText());
+		assertFalse(explanations.isVisible());
+		assertFalse(explanations.isManaged());
+		assertTrue(explanations.isDisabled());
+
+		// Ordinary A-D capture remains available without explanation regions.
+		robot.interact(answerA::fire);
+		assertTrue(answerA.isSelected());
+		assertFalse(save.isDisabled());
+		robot.interact(save::fire);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> !answerCapturePane().isSaveInProgress()
+				&& questions.getValue() != null && questions.getValue().getId() == questionB.getId());
+		WaitForAsyncUtils.waitForFxEvents();
+		Question savedA = repository.findById(questionA.getId()).orElseThrow();
+		assertEquals("A", savedA.getAnswer().getAnswerText());
+		assertTrue(savedA.getAnswer().getRegions().isEmpty());
+
+		// Sequential Answer capture has advanced to an explanation-capable
+		// booklet. The action must be visible and enabled after saving.
+		assertEquals("Answers B", selectedPdf.getText());
+		assertTrue(explanations.isVisible());
+		assertTrue(explanations.isManaged());
+		assertFalse(explanations.isDisabled());
+
+		// Reverse the metadata to verify the opposite booklet mismatch.
+		answerWriter.setContainsAnswerExplanations(flaggedAnswersB, false);
+		answerWriter.setContainsAnswerExplanations(answersA, true);
+		Question secondA = repository.save(bookletA, "2", "", 1, regionsA, classification, false, null, null,
+				QuestionResponseType.MULTIPLE_CHOICE);
+		robot.interact(() -> refreshAnswerQuestionsForTest(repository.findAll()));
+		WaitForAsyncUtils.waitForFxEvents();
+		assertFalse(explanations.isVisible());
+		assertFalse(explanations.isManaged());
+		Question selectedSecondA = questions.getItems().stream().filter(question -> question.getId() == secondA.getId())
+				.findFirst().orElseThrow();
+		robot.interact(() -> questions.getSelectionModel().select(selectedSecondA));
+		WaitForAsyncUtils.waitForFxEvents();
+
+		// The selected booklet now contains explanations while the active
+		// structural booklet does not.
+		assertEquals(bookletB.getId(), examMetadataPane().getBooklet().getId());
+		assertTrue(explanations.isVisible());
+		assertTrue(explanations.isManaged());
+		assertFalse(explanations.isDisabled());
+
+		// The action must also launch capture for the selected booklet,
+		// including the previously answered MCQ missing its explanation.
+		robot.interact(explanations::fire);
+		ComboBox<?> candidates = lookup(robot, "#mcq-explanation-question", ComboBox.class);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> candidates.getParent().isVisible() && candidates.getItems().size() == 2);
+		assertEquals(List.of(questionA.getId(), secondA.getId()),
+				candidates.getItems().stream().map(Question.class::cast).map(Question::getId).toList());
+	}
+
+	@Test
 	void mcqExplanationEntryRequiresFlaggedActiveBookletAnswerFile(FxRobot robot) throws Exception {
 		BookletAnswerFixture fixture = createBookletAnswerFixture(robot);
 		SqliteDatabase database = new SqliteDatabase(databasePath);
@@ -624,6 +724,8 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// Merely having an MCQ booklet and an AnswerFile must not offer explanation
 		// capture when that source has not been marked as containing explanations.
 		assertTrue(captureExplanations.isDisabled());
+		assertFalse(captureExplanations.isVisible());
+		assertFalse(captureExplanations.isManaged());
 		AnswerFile explanationFile = answerWriter.setContainsAnswerExplanations(fixture.answersA(), true);
 		assertTrue(explanationFile.hasAnswerExplanations());
 
@@ -632,6 +734,16 @@ class AnswerCaptureWorkflowTest extends QuestionBankApplicationUiTestBase {
 		robot.interact(() -> refreshAnswerQuestionsForTest(repository.findAll()));
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> !captureExplanations.isDisabled());
 		assertFalse(captureExplanations.isDisabled());
+		assertTrue(captureExplanations.isVisible());
+		assertTrue(captureExplanations.isManaged());
+
+		// Removing the flag must remove both the action and its layout participation.
+		answerWriter.setContainsAnswerExplanations(explanationFile, false);
+		robot.interact(() -> refreshAnswerQuestionsForTest(repository.findAll()));
+		WaitForAsyncUtils.waitForFxEvents();
+		assertTrue(captureExplanations.isDisabled());
+		assertFalse(captureExplanations.isVisible());
+		assertFalse(captureExplanations.isManaged());
 	}
 
 	@Test
