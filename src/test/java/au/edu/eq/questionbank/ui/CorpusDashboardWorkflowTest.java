@@ -854,7 +854,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void dashboardAnswerCaptureBusyOverlayClearsAfterRepositoryFailure(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2025, "External Assessment", "Paper 1");
-		Question question = captureQuestion(robot, "DASH-FAIL1");
+		Question question = captureQuestion(robot, "1");
 		openAnswerPdfForTest(question);
 		WaitForAsyncUtils.asyncFx(() -> {
 			pdfWorkspace().closeManagedPdfSessions();
@@ -964,7 +964,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// Use an MCQ with captured Question content and a valid Answer.
 		// Classification will therefore be its only outstanding problem.
 		fireControl(robot, "#question-response-type-multiple-choice");
-		Question saved = captureQuestion(robot, "DASH-D1");
+		Question saved = captureQuestion(robot, "1");
 		SqliteDatabase database = new SqliteDatabase(databasePath);
 		SqliteCurriculumRepository curriculumRepository = new SqliteCurriculumRepository(database);
 		SqliteCurriculumWriter curriculumWriter = new SqliteCurriculumWriter(database);
@@ -1116,7 +1116,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 	void dashboardInspectQuestionsOpensSearchAtExamAndBookletScope(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2025, "External Assessment", "Paper 1",
 				ExamBookletQuestionFormat.MIXED);
-		Question question = captureQuestion(robot, "DASH-I1");
+		Question question = captureQuestion(robot, "1");
 		ExamBooklet booklet = question.getBooklet();
 		WaitForAsyncUtils.asyncFx(() -> {
 
@@ -1176,7 +1176,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 		// Create one persisted Written Response Question whose only remaining corpus
 		// problem is its missing Answer.
-		Question question = captureQuestion(robot, "DASH-A1");
+		Question question = captureQuestion(robot, "1");
 
 		// Establish the authoritative AnswerFile mapping before entering the Dashboard.
 		// Closing the managed session afterwards ensures Dashboard capture must reopen

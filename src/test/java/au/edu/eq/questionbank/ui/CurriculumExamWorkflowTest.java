@@ -233,7 +233,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		assertNotNull(historicalClassification);
 		assertEquals("3.1.1", historicalClassification.getCode());
 		assertEquals(historicalSelection, historicalClassification.getSyllabusVersion());
-		Question question = captureQuestion(robot, "H1");
+		Question question = captureQuestion(robot, "1");
 		Question restored = new SqliteQuestionRepository(new SqliteDatabase(databasePath)).findById(question.getId())
 				.orElseThrow();
 		assertEquals(historicalClassification.getId(), restored.getClassification().getId());
@@ -294,7 +294,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void capturesQuestionWithSubtopicClassification(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot, "Physics");
-		Question savedQuestion = captureQuestion(robot, "P1");
+		Question savedQuestion = captureQuestion(robot, "1");
 		assertEquals("Physics", savedQuestion.getExam().getSubject().getName());
 		assertEquals(CurriculumLevel.SUBTOPIC, savedQuestion.getClassification().getLevel());
 		assertEquals(savedQuestion.getExam().getSubject(),
@@ -805,7 +805,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void dashboardAnswerCaptureCanReturnWithoutSaving(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "DASH-ANSWER");
+		Question question = captureQuestion(robot, "1");
 		AtomicBoolean returned = new AtomicBoolean();
 		WaitForAsyncUtils.asyncFx(() -> {
 			invoke(application, "startDashboardAnswerCapture", new Class<?>[] { Question.class, Runnable.class },
@@ -831,7 +831,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void dashboardAnswerCaptureHidesClassificationUntilReturn(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "DASH-CLASSIFICATION");
+		Question question = captureQuestion(robot, "1");
 		Node classification = robot.lookup("#classification-context").query();
 		assertTrue(classification.isVisible());
 		assertTrue(classification.isManaged());
@@ -1375,7 +1375,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 		// Existing Questions must retain their own persisted response type when the
 		// migrated booklet later acquires explicit format metadata.
-		Question existingQuestion = captureQuestion(robot, "OLD1");
+		Question existingQuestion = captureQuestion(robot, "1");
 		assertEquals(QuestionResponseType.WRITTEN_RESPONSE, existingQuestion.getResponseType());
 		SqliteDatabase database = new SqliteDatabase(databasePath);
 
@@ -1685,7 +1685,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		prepareExamAndClassification(robot);
 		ExamBooklet originalBooklet = examMetadataPane().getBooklet();
 		assertNotNull(originalBooklet);
-		Question originalQuestion = captureQuestion(robot, "REPLACE1");
+		Question originalQuestion = captureQuestion(robot, "1");
 		assertFalse(originalQuestion.getRegions().isEmpty());
 		long questionId = originalQuestion.getId();
 		long bookletId = originalBooklet.getId();
@@ -1731,7 +1731,7 @@ class CurriculumExamWorkflowTest extends QuestionBankApplicationUiTestBase {
 		// The old PDF coordinates are invalidated without deleting Question identity or
 		// ordinary metadata.
 		assertEquals(questionId, reloaded.getId());
-		assertEquals("REPLACE1", reloaded.getQuestionCode());
+		assertEquals("1", reloaded.getQuestionCode());
 		assertEquals(originalQuestion.getMarks(), reloaded.getMarks());
 		assertEquals(originalQuestion.getClassification().getId(), reloaded.getClassification().getId());
 		assertEquals(originalQuestion.getResponseType(), reloaded.getResponseType());

@@ -31,7 +31,7 @@ class CaptureSelectionWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void answerRegionControlsResetAcrossSelectionAndPdfModeChanges(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q2");
+		Question question = captureQuestion(robot, "2");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -60,7 +60,7 @@ class CaptureSelectionWorkflowTest extends QuestionBankApplicationUiTestBase {
 
 		// First create a persisted unanswered Question so Answer capture has a
 		// legitimate target.
-		Question question = captureQuestion(robot, "Q1");
+		Question question = captureQuestion(robot, "1");
 
 		// Draw another Exam-PDF rectangle without accepting it. Question capture now
 		// owns the application's single pending selection.
@@ -92,7 +92,7 @@ class CaptureSelectionWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void changingFullWidthSelectionClearsPendingAnswerSelection(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "FW1");
+		Question question = captureQuestion(robot, "1");
 		ComboBox<Question> questions = unansweredQuestions(robot);
 		robot.interact(() -> questions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);
@@ -156,7 +156,7 @@ class CaptureSelectionWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void clickingPdfAfterPendingAnswerSelectionClearsVisualAndLogicalSelection(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q5");
+		Question question = captureQuestion(robot, "5");
 
 		// Put Answer capture in control of the PDF workspace and create one valid
 		// unaccepted Answer region.
@@ -252,7 +252,7 @@ class CaptureSelectionWorkflowTest extends QuestionBankApplicationUiTestBase {
 	@Test
 	void movingToNextAnswerPageIsBlockedForUnacceptedSelection(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
-		Question question = captureQuestion(robot, "Q3");
+		Question question = captureQuestion(robot, "3");
 		ComboBox<Question> unansweredQuestions = unansweredQuestions(robot);
 		robot.interact(() -> unansweredQuestions.getSelectionModel().select(question));
 		openAnswerPdfForTest(question);

@@ -9,17 +9,34 @@ final class QuestionCaptureValidator {
 	}
 
 	/**
-	 * Returns the first workflow error, or {@code null} when the state is valid.
+	 * Returns the first workflow error for ordinary new Question capture, or
+	 * {@code null} when the state is valid.
 	 *
 	 * @param state the current capture state
 	 * @return a user-facing validation message, or {@code null}
 	 */
 	static String findError(State state) {
+		return findError(state, false);
+	}
+
+	/**
+	 * Returns the first workflow error, allowing an unchanged authoritative
+	 * historical Question code when explicitly requested.
+	 *
+	 * @param state                the current capture state
+	 * @param retainedQuestionCode whether the code belongs to existing
+	 *                             authoritative metadata
+	 * @return a user-facing validation message, or {@code null}
+	 */
+	static String findError(State state, boolean retainedQuestionCode) {
 		if (!state.examSet()) {
 			return "Set the exam details first.";
 		}
 		if (state.questionCode().isBlank()) {
 			return "Enter a question code.";
+		}
+		if (!retainedQuestionCode && !isValidQuestionCode(state.questionCode())) {
+			return "Question numbers must contain digits followed by at most one letter.";
 		}
 		if (!state.subjectSelected()) {
 			return "Select a subject.";
@@ -49,6 +66,17 @@ final class QuestionCaptureValidator {
 			return "Marks must be a positive whole number.";
 		}
 		return null;
+	}
+
+	/**
+	 * Determines whether a Question number contains one or more decimal digits
+	 * followed by at most one ASCII alphabetic character.
+	 *
+	 * @param questionCode proposed Question number
+	 * @return whether the complete number satisfies the permitted format
+	 */
+	static boolean isValidQuestionCode(String questionCode) {
+		return questionCode != null && questionCode.matches("[0-9]+[A-Za-z]?");
 	}
 
 	static Integer parsePositiveMarks(String marks) {
