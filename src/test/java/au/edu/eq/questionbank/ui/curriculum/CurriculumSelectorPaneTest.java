@@ -35,15 +35,19 @@ import au.edu.eq.questionbank.repository.curriculum.SqliteCurriculumWriter;
 import au.edu.eq.questionbank.repository.sqlite.SqliteDatabase;
 import au.edu.eq.questionbank.service.curriculum.DescriptorLookupService.DescriptorMatch;
 import au.edu.eq.questionbank.ui.model.CurriculumSelectionModel;
+import javafx.geometry.Bounds;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TextField;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.VBox;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 
 @Tag("ui")
@@ -68,44 +72,6 @@ public class CurriculumSelectorPaneTest {
 	private Unit unit3;
 
 	@Test
-	void selectingUnchangedCodeDoesNotReadLockedDatabase(FxRobot robot, @TempDir Path directory) throws Exception {
-		SqliteDatabase database = new SqliteDatabase(directory.resolve("curriculum.db"));
-		database.initialiseSchema();
-		SqliteCurriculumWriter writer = new SqliteCurriculumWriter(database);
-		Subject subject = writer.insertSubject("Physics");
-		SyllabusVersion version = writer.insertSyllabusVersion(subject, "2026", true);
-		writer.insertUnit(version, "1", "Mechanics", 1);
-		AtomicReference<TextField> code = new AtomicReference<>();
-		robot.interact(() -> {
-			CurriculumSelectionModel selection = new CurriculumSelectionModel(new SqliteCurriculumRepository(database));
-			CurriculumSelectorPane selector = new CurriculumSelectorPane(selection);
-			selector.selectSubject(subject);
-			pane.getScene().setRoot(selector);
-			code.set((TextField) selector.lookup("#curriculum-code"));
-			code.get().setText("1");
-			assertEquals("1", code.get().getText());
-			code.get().positionCaret(0);
-		});
-		WaitForAsyncUtils.waitForFxEvents();
-		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
-			statement.execute("BEGIN EXCLUSIVE");
-			try {
-
-				// Focus and selection must remain usable while a writer holds the database.
-				robot.interact(() -> {
-					code.get().selectAll();
-					assertEquals("1", code.get().getSelectedText());
-					code.get().positionCaret(1);
-					assertEquals(1, code.get().getCaretPosition());
-					assertEquals("1", code.get().getText());
-				});
-			} finally {
-				statement.execute("ROLLBACK");
-			}
-		}
-	}
-
-	@Test
 	public void changingSyllabusClearsCodeAndClassificationButRetainsSubject(FxRobot robot) {
 		TextField codeField = robot.lookup("#curriculum-code").queryAs(TextField.class);
 		@SuppressWarnings("unchecked")
@@ -126,6 +92,68 @@ public class CurriculumSelectorPaneTest {
 		assertTrue(topics.isDisabled());
 		assertNull(model.getClassification());
 		assertFalse(pane.classificationSelectedProperty().get());
+	}
+
+	@Test
+	public void classificationPopupsRemainWithinScreenBounds(FxRobot robot) {
+		robot.interact(() -> pane.selectClassificationPath(descriptor3111));
+		Stage stage = (Stage) pane.getScene().getWindow();
+		Rectangle2D screenBounds = Screen.getPrimary().getVisualBounds();
+		List<String> selectors = List.of("#curriculum-unit", "#curriculum-topic", "#curriculum-subtopic",
+				"#curriculum-descriptor");
+
+		// Exercise both horizontal screen boundaries using a narrower
+		// window representative of the capture workspace.
+		robot.interact(() -> {
+			stage.setWidth(480);
+			stage.setY(screenBounds.getMinY() + 40);
+		});
+		WaitForAsyncUtils.waitForFxEvents();
+		for (double x : new double[] { screenBounds.getMinX(), screenBounds.getMaxX() - stage.getWidth() }) {
+			robot.interact(() -> stage.setX(x));
+			WaitForAsyncUtils.waitForFxEvents();
+			for (String selector : selectors) {
+				ComboBox<?> box = robot.lookup(selector).queryComboBox();
+				robot.interact(() -> {
+					assertFalse(box.isDisabled(), selector);
+					assertTrue(box.getSkin() instanceof DescriptorComboBoxSkin, selector);
+					box.show();
+				});
+				WaitForAsyncUtils.waitForFxEvents();
+				robot.interact(() -> {
+					DescriptorComboBoxSkin skin = (DescriptorComboBoxSkin) box.getSkin();
+					ListView<?> list = (ListView<?>) skin.getPopupContent();
+					try {
+						Bounds popupBounds = list.localToScreen(list.getBoundsInLocal());
+						assertTrue(box.isShowing(), selector);
+						assertTrue(popupBounds != null, selector);
+
+						// The complete horizontal content area must remain
+						// within the visible screen.
+						assertTrue(popupBounds.getMinX() >= screenBounds.getMinX() - 2,
+								selector + " extends beyond the left screen boundary");
+						assertTrue(popupBounds.getMaxX() <= screenBounds.getMaxX() + 2,
+								selector + " extends beyond the right screen boundary");
+						assertTrue(list.getWidth() <= 600, selector);
+						ListCell<?> cell = list.lookupAll(".list-cell").stream().filter(ListCell.class::isInstance)
+								.map(ListCell.class::cast)
+								.filter(candidate -> candidate.getItem() != null && candidate.isVisible()).findFirst()
+								.orElseThrow();
+						assertTrue(cell.isWrapText(), selector);
+						assertEquals(cell.getItem().toString(), cell.getText());
+
+						// Opening the popup must not resize the parent window.
+						assertEquals(480, stage.getWidth(), 1);
+					} finally {
+						box.hide();
+					}
+				});
+				WaitForAsyncUtils.waitForFxEvents();
+			}
+		}
+
+		// Inspecting dropdown choices must not alter classification.
+		assertEquals(descriptor3111, model.getClassification());
 	}
 
 	@Test
@@ -902,5 +930,43 @@ public class CurriculumSelectorPaneTest {
 		assertEquals(unit3, model.getUnit());
 		assertEquals(topic31, model.getTopic());
 		assertNull(model.getClassification());
+	}
+
+	@Test
+	void selectingUnchangedCodeDoesNotReadLockedDatabase(FxRobot robot, @TempDir Path directory) throws Exception {
+		SqliteDatabase database = new SqliteDatabase(directory.resolve("curriculum.db"));
+		database.initialiseSchema();
+		SqliteCurriculumWriter writer = new SqliteCurriculumWriter(database);
+		Subject subject = writer.insertSubject("Physics");
+		SyllabusVersion version = writer.insertSyllabusVersion(subject, "2026", true);
+		writer.insertUnit(version, "1", "Mechanics", 1);
+		AtomicReference<TextField> code = new AtomicReference<>();
+		robot.interact(() -> {
+			CurriculumSelectionModel selection = new CurriculumSelectionModel(new SqliteCurriculumRepository(database));
+			CurriculumSelectorPane selector = new CurriculumSelectorPane(selection);
+			selector.selectSubject(subject);
+			pane.getScene().setRoot(selector);
+			code.set((TextField) selector.lookup("#curriculum-code"));
+			code.get().setText("1");
+			assertEquals("1", code.get().getText());
+			code.get().positionCaret(0);
+		});
+		WaitForAsyncUtils.waitForFxEvents();
+		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
+			statement.execute("BEGIN EXCLUSIVE");
+			try {
+
+				// Focus and selection must remain usable while a writer holds the database.
+				robot.interact(() -> {
+					code.get().selectAll();
+					assertEquals("1", code.get().getSelectedText());
+					code.get().positionCaret(1);
+					assertEquals(1, code.get().getCaretPosition());
+					assertEquals("1", code.get().getText());
+				});
+			} finally {
+				statement.execute("ROLLBACK");
+			}
+		}
 	}
 }

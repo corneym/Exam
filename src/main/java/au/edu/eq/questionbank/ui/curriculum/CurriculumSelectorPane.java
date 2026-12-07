@@ -693,6 +693,12 @@ public class CurriculumSelectorPane extends VBox {
 		configureHierarchyBox(topicBox, "curriculum-topic", "Select topic");
 		configureHierarchyBox(subtopicBox, "curriculum-subtopic", "Select subtopic");
 		configureHierarchyBox(descriptorBox, "curriculum-descriptor", "Select descriptor");
+
+		// Every curriculum node selector may contain a long description.
+		// Use the same bounded, wrapping popup throughout the hierarchy.
+		DescriptorComboBoxSupport.configure(unitBox);
+		DescriptorComboBoxSupport.configure(topicBox);
+		DescriptorComboBoxSupport.configure(subtopicBox);
 		DescriptorComboBoxSupport.configure(descriptorBox);
 
 		// Keep Subject creation as a compact one-character action on the existing
