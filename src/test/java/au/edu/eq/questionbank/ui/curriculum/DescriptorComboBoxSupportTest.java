@@ -90,7 +90,11 @@ class DescriptorComboBoxSupportTest {
 			box.getSelectionModel().selectFirst();
 		});
 		WaitForAsyncUtils.waitForFxEvents();
-		ListCell<?> displayCell = (ListCell<?>) ((DescriptorComboBoxSkin) box.getSkin()).getDisplayNode();
+
+		// Obtaining the display node can update the skin's scene graph,
+		// so the lookup must occur on the JavaFX Application Thread.
+		ListCell<?> displayCell = WaitForAsyncUtils
+				.asyncFx(() -> (ListCell<?>) ((DescriptorComboBoxSkin) box.getSkin()).getDisplayNode()).get();
 		robot.interact(() -> {
 			assertTrue(displayCell.isWrapText());
 			assertEquals(OverrunStyle.CLIP, displayCell.getTextOverrun());
