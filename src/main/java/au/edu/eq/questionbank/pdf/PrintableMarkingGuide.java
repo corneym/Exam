@@ -52,14 +52,21 @@ public final class PrintableMarkingGuide {
 		float x = left;
 		for (int column = 0; column < widths.length; column++) {
 			float width = widths[column];
+			String label = labels.get(column);
+
+			// Reduce the header font only when the available
+			// column width cannot accommodate its standard size.
+			float inset = Math.min(5, width / 4);
+			float labelWidth = fonts.bold().getStringWidth(label) / 1000;
+			float fontSize = labelWidth > 0 ? Math.min(10, (width - 2 * inset) / labelWidth) : 10;
 			stream.setNonStrokingColor(0.50f);
 			stream.addRect(x, height - top - HEADER_HEIGHT, width, HEADER_HEIGHT);
 			stream.fill();
 			stream.setNonStrokingColor(1.0f);
 			stream.beginText();
-			stream.setFont(fonts.bold(), 10);
-			stream.newLineAtOffset(x + 5, height - top - 15);
-			stream.showText(labels.get(column));
+			stream.setFont(fonts.bold(), fontSize);
+			stream.newLineAtOffset(x + inset, height - top - 15);
+			stream.showText(label);
 			stream.endText();
 			x += width;
 		}
@@ -161,8 +168,14 @@ public final class PrintableMarkingGuide {
 			// Draw a new authoritative Question identifier column,
 			// independently of the original capture convention.
 			drawVerticalLine(stream, page, left, top, top + height);
-			writeCentredText(stream, page, fonts.regular(), 10, GUIDE_MARGIN + questionColumnWidth / 2,
-					top + Math.min(13, height - 2), printedLabel(numbered));
+			String label = printedLabel(numbered);
+			float labelWidth = fonts.regular().getStringWidth(label) / 1000;
+
+			// Keep the replacement identifier within the reduced
+			// column without enlarging its standard font.
+			float fontSize = labelWidth > 0 ? Math.min(10, questionColumnWidth * 0.8f / labelWidth) : 10;
+			writeCentredText(stream, page, fonts.regular(), fontSize, GUIDE_MARGIN + questionColumnWidth / 2,
+					top + Math.min(13, height - 2), label);
 		}
 	}
 
@@ -214,6 +227,7 @@ public final class PrintableMarkingGuide {
 		float tableWidth = pageWidth - 2 * GUIDE_MARGIN;
 		float questionColumnWidth = tableWidth * QUESTION_COLUMN_FRACTION;
 		float bottomLimit = pageHeight - GUIDE_MARGIN;
+		float maximumHeight = bottomLimit - 82 - HEADER_HEIGHT - 24;
 		for (var numbered : questions) {
 			Question question = numbered.question();
 			Exam exam = question.getExam();
@@ -246,19 +260,30 @@ public final class PrintableMarkingGuide {
 						}
 					}
 					float bodyWidth = qcaa ? tableWidth - questionColumnWidth : tableWidth;
-					float scale = qcaa ? bodyWidth / region.getWidth() : Math.min(1.0f, bodyWidth / region.getWidth());
-					float maximumHeight = bottomLimit - 82 - HEADER_HEIGHT - 24;
-					if (!qcaa) {
-						scale = Math.min(scale, maximumHeight / region.getHeight());
-					}
+					float widthScale = bodyWidth / region.getWidth();
+					float heightScale = maximumHeight / region.getHeight();
+					float scale = qcaa ? widthScale : Math.min(1.0f, widthScale);
+
+					// Determine whether a QCAA Answer requires a
+					// narrower table to fit on a fresh landscape page.
+					boolean reducedQcaaTable = qcaa && scale > heightScale;
+
+					// Preserve the aspect ratio while satisfying
+					// both horizontal and vertical page constraints.
+					scale = Math.min(scale, heightScale);
 					float height = region.getHeight() * scale;
-					float width = qcaa ? tableWidth : region.getWidth() * scale;
-					if (height > maximumHeight) {
-						throw new IOException("QCAA Answer region cannot fit " + "at the required table width.");
-					}
+
+					// Reduce all QCAA table columns by the same
+					// proportion as the captured Answer body.
+					float width = qcaa ? tableWidth * (scale / widthScale) : region.getWidth() * scale;
+					float renderedQuestionColumnWidth = qcaa ? width * QUESTION_COLUMN_FRACTION : 0;
 					float headingHeight = qcaa ? (tableOpen ? 0 : HEADER_HEIGHT) : 22;
 					float requiredHeight = headingHeight + height + 24;
-					if (page == null || top + requiredHeight > bottomLimit) {
+
+					// A reduced-width QCAA table occupies its own
+					// page so differently scaled columns never share
+					// an existing standard-width table.
+					if (reducedQcaaTable || page == null || top + requiredHeight > bottomLimit) {
 						page = appendLandscapePage(document, fonts, sectionTitle);
 						top = 82;
 						tableOpen = false;
@@ -266,7 +291,7 @@ public final class PrintableMarkingGuide {
 					try (PDPageContentStream stream = new PDPageContentStream(document, page,
 							PDPageContentStream.AppendMode.APPEND, true, true)) {
 						if (qcaa && !tableOpen) {
-							drawWrittenHeader(stream, page, fonts, top, tableWidth);
+							drawWrittenHeader(stream, page, fonts, top, width);
 							top += HEADER_HEIGHT;
 							tableOpen = true;
 						} else if (!qcaa) {
@@ -277,7 +302,7 @@ public final class PrintableMarkingGuide {
 							tableOpen = false;
 						}
 						appendAnswerRegion(document, page, stream, source, fonts, answerRegion.pageNumber(), region,
-								numbered, qcaa, questionColumnWidth, top, scale);
+								numbered, qcaa, renderedQuestionColumnWidth, top, scale);
 						drawOutline(stream, page, GUIDE_MARGIN, top, width, height);
 						top += height;
 						if (firstRegion || originalLayoutRetained) {
@@ -290,6 +315,13 @@ public final class PrintableMarkingGuide {
 									attribution);
 						}
 						top += 16 + GAP;
+					}
+
+					// Finish the dedicated reduced-width page.
+					// Subsequent Answers resume standard table layout.
+					if (reducedQcaaTable) {
+						page = null;
+						tableOpen = false;
 					}
 				} catch (IOException failure) {
 
