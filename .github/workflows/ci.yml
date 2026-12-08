@@ -10,6 +10,11 @@ on:
         default: ''
 
   workflow_dispatch:
+    inputs:
+      verify_lifecycle:
+        description: 'Also run 20 consecutive affected lifecycle partitions and cross-platform checks'
+        type: boolean
+        default: false
 
   push:
     # Development branches are gated by PR CI; dispatch explicitly before a PR.
@@ -31,6 +36,65 @@ concurrency:
   cancel-in-progress: ${{ !inputs.source_ref }}
 
 jobs:
+  lifecycle-verification:
+    name: Lifecycle - ${{ matrix.name }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_lifecycle }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux assignment x20
+            os: ubuntu-latest
+            partition: WorkflowAssignmentTests.java
+            executions: 20
+          - name: Windows state-context x20
+            os: windows-2025
+            partition: WorkflowStateEditingTests.java
+            executions: 20
+          - name: Linux state-context cross-check
+            os: ubuntu-latest
+            partition: WorkflowStateEditingTests.java
+            executions: 1
+          - name: Windows assignment cross-check
+            os: windows-2025
+            partition: WorkflowAssignmentTests.java
+            executions: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '27'
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-lifecycle-v1-${{ hashFiles('pom.xml', '.mvn/**', 'scripts/test-ui-lifecycle.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-lifecycle-v1-
+      - name: Install virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Run consecutive lifecycle verification
+        shell: pwsh
+        env:
+          PARTITION: ${{ matrix.partition }}
+          EXECUTIONS: ${{ matrix.executions }}
+        run: ./scripts/test-ui-lifecycle.ps1 -Suite $env:PARTITION -Executions $env:EXECUTIONS
+      - name: Retain every execution including failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lifecycle-${{ runner.os }}-${{ matrix.partition }}
+          path: |
+            target/lifecycle-verification/
+            target/surefire-reports/
+            target/headless-monocle/provenance.json
+          retention-days: 30
+
   prepare-non-ui:
     name: Prepare Maven - non-UI
     runs-on: ubuntu-latest
