@@ -71,7 +71,8 @@ import javafx.stage.Window;
 @ExtendWith(ApplicationFixtureExtension.class)
 abstract class QuestionBankApplicationUiTestBase implements PreparedUiFixture {
 
-	// Test fixtures and collaborators; each test instance owns its data and workers.
+	// Test fixtures and collaborators; each test instance owns its data and
+	// workers.
 	QuestionBankApplication application;
 	ApplicationConfig applicationConfig;
 	Path databasePath;
