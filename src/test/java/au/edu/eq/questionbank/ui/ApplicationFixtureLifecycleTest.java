@@ -2,6 +2,7 @@ package au.edu.eq.questionbank.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -36,6 +37,10 @@ class ApplicationFixtureLifecycleTest implements PreparedUiFixture {
 	@Override
 	public void prepareFixture(UiLifecycleTrace trace) {
 		assertFalse(Platform.isFxApplicationThread());
+		assertTrue(events.isEmpty(), "Every selected test must receive a fresh fixture");
+		for (List<String> previous : EXECUTIONS) {
+			assertNotSame(previous, events, "Selected tests must not share their fixture state");
+		}
 		lifecycle = trace;
 		events.add("prepare");
 		EXECUTIONS.add(events);
@@ -102,7 +107,9 @@ class ApplicationFixtureLifecycleTest implements PreparedUiFixture {
 
 	@AfterAll
 	static void verifyCompleteOrderAndPerTestInstances() {
-		assertEquals(2, EXECUTIONS.size());
+
+		// JUnit may select either method alone; verify every selected execution.
+		assertFalse(EXECUTIONS.isEmpty());
 		for (List<String> execution : EXECUTIONS) {
 			assertEquals(List.of("prepare", "start", "beforeEach", "test", "afterEach", "stop"), execution);
 		}

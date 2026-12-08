@@ -37,8 +37,11 @@ import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.LegacyImportPreferences;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.TestPdf;
+import au.edu.eq.questionbank.diagnostics.PerformanceDiagnosticsPreferences;
+import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.AnswerFile;
 import au.edu.eq.questionbank.model.CurriculumLevel;
@@ -149,8 +152,7 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		new WorkAssignmentIssuanceService(master, new ManagedDataLayout(coordinator.dataRoot())).issue(request);
 		lifecycle.phase("fixture assignment installation");
 		new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive);
-		propertiesFile = root.resolve("questionbank.properties");
-		ApplicationConfig.saveDataRoot(propertiesFile, contributor.dataRoot());
+		prepareApplicationProperties(contributor);
 	}
 
 	private void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
@@ -1197,15 +1199,21 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		});
 
 		// Restart against the same contributor installation.
+		// Saved options must survive preparation, while diagnostics stay disabled.
+		LegacyImportPreferences.save(propertiesFile, true);
+		PerformanceDiagnosticsPreferences.save(propertiesFile, true);
+		prepareApplicationProperties(contributor);
 		robot.interact(() -> {
 			try {
 				application.stop();
 				application = new QuestionBankApplication();
-				startDesktopApplication(application);
+				startDesktopApplication(contributor);
 			} catch (Exception failure) {
 				throw new IllegalStateException(failure);
 			}
 		});
+		assertTrue(LegacyImportPreferences.load(propertiesFile));
+		assertTrue(PerformanceDiagnosticsPreferences.load(propertiesFile));
 		awaitAssignedDashboard(robot);
 		Label restoredSubject = robot.lookup("#working-subject-value").queryAs(Label.class);
 		assertEquals("Biology", restoredSubject.getText());
@@ -1546,7 +1554,7 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		primaryStage = stage;
 		application = new QuestionBankApplication();
 		lifecycle.phase("application startup on FX");
-		startDesktopApplication(application);
+		startDesktopApplication(contributor);
 	}
 
 	@AfterEach
@@ -2066,13 +2074,21 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		acknowledgeDialog(robot, "Work Package Removed", "The unchanged assignment was removed");
 	}
 
-	private void restartForContributionImportTest(FxRobot robot, ApplicationConfig config, Subject subject) {
+	private void prepareApplicationProperties(ApplicationConfig config) throws Exception {
+		assertFalse(Platform.isFxApplicationThread(), "Prepare disposable preferences before FX startup");
+		propertiesFile = config.dataRoot().resolve("questionbank.properties");
+		ApplicationConfig.saveDataRoot(propertiesFile, config.dataRoot());
+		assertEquals(config, ApplicationConfig.load(propertiesFile));
+	}
+
+	private void restartForContributionImportTest(FxRobot robot, ApplicationConfig config, Subject subject)
+			throws Exception {
+		prepareApplicationProperties(config);
 		robot.interact(() -> {
 			try {
 				application.stop();
 				application = new QuestionBankApplication();
-				invoke("startApplication", new Class<?>[] { Stage.class, ApplicationConfig.class }, primaryStage,
-						config);
+				startDesktopApplication(config);
 				if (subject != null) {
 					field("curriculumSelectorPane", CurriculumSelectorPane.class).selectSubject(subject);
 				}
@@ -2096,15 +2112,17 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		}
 	}
 
-	private void startDesktopApplication(QuestionBankApplication instance) throws Exception {
+	private void startDesktopApplication(ApplicationConfig config) throws Exception {
+		assertEquals(config.dataRoot(), propertiesFile.getParent());
+		assertEquals(config, ApplicationConfig.load(propertiesFile));
 		Method startup = QuestionBankApplication.class.getDeclaredMethod("startApplication", Stage.class,
 				ApplicationConfig.class);
 		startup.setAccessible(true);
-		QuestionBankApplicationUiTestBase.setField(instance, "applicationPropertiesFile", propertiesFile);
+		setField("applicationPropertiesFile", propertiesFile);
 		String previousDiagnosticsOverride = System.getProperty("eqb.performance.enabled");
 		try {
 			System.setProperty("eqb.performance.enabled", "false");
-			startup.invoke(instance, primaryStage, contributor);
+			startup.invoke(application, primaryStage, config);
 		} finally {
 			if (previousDiagnosticsOverride == null) {
 				System.clearProperty("eqb.performance.enabled");
@@ -2112,6 +2130,11 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 				System.setProperty("eqb.performance.enabled", previousDiagnosticsOverride);
 			}
 		}
+		assertEquals(previousDiagnosticsOverride, System.getProperty("eqb.performance.enabled"));
+		assertEquals(propertiesFile, field("applicationPropertiesFile", Path.class));
+		assertEquals(config, field("applicationConfig", ApplicationConfig.class));
+		assertEquals(LegacyImportPreferences.load(propertiesFile), field("legacyImportEnabled", Boolean.class));
+		assertFalse(field("performanceRecorder", PerformanceRecorder.class).isEnabled());
 	}
 
 	private void startInstallation(FxRobot robot, Task<WorkAssignmentInstallationCoordinator.Result> task) {
