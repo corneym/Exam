@@ -49,7 +49,7 @@ committed to Git.
 
 Use:
 
-- Java 25
+- Java 27
 - Maven
 - JUnit 6
 - Apache PDFBox

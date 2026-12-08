@@ -123,7 +123,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '27'
           cache: maven
       - name: Enforce formatting
         run: bash ./mvnw --batch-mode spotless:check
@@ -178,11 +178,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
-      - name: Set up Java 25
+      - name: Set up Java 27
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '27'
           cache: maven
       - name: Execute isolated Windows Monocle UI suite
         shell: pwsh
@@ -210,11 +210,11 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
 
-      - name: Set up Java 25 with jmods
+      - name: Set up Java 27 with jmods
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '27'
           java-package: 'jdk+jmods'
           cache: maven
 

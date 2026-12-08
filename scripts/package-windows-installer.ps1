@@ -88,8 +88,8 @@ if ($null -eq $jpackage) {
 $jpackageVersion =
     (& $jpackage --version).Trim()
 
-if (-not $jpackageVersion.StartsWith("25")) {
-    throw "Java 25 jpackage is required; found version $jpackageVersion"
+if ($jpackageVersion -notmatch '^27(?:\.|$)') {
+    throw "Java 27 jpackage is required; found version $jpackageVersion"
 }
 
 Set-Location $repositoryRoot

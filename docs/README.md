@@ -30,7 +30,7 @@ Feature requests, defects, implementation decisions and acceptance evidence are 
 
 ## Current architecture at a glance
 
-- **Runtime:** Java 25, JavaFX desktop UI, Maven-based build, SQLite persistence, PDFBox and Apache POI.
+- **Runtime:** Java 27, JavaFX desktop UI, Maven-based build, SQLite persistence, PDFBox and Apache POI.
 - **Windows distribution:** `jpackage` application image and per-user WiX-backed MSI, containing a private Java runtime.
 - **Application home:** Corpus Dashboard with authoritative Working Subject; Exam/Assets, capture, search, curriculum and revision-output workflows.
 - **Local data:** Configurable authoritative SQLite/data root separate from program files. Managed source assets use a subject-first layout. The repository-root `data/` directory is not an authoritative runtime data store and is excluded from source tracking.
