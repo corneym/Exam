@@ -31,9 +31,76 @@ concurrency:
   cancel-in-progress: ${{ !inputs.source_ref }}
 
 jobs:
+  prepare-non-ui:
+    name: Prepare Maven - non-UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - name: Set up Java 27
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '27'
+
+      - name: Cache Maven workload
+        id: maven-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-non-ui-batches-prepared-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-non-ui-batches-prepared-v1-
+            ${{ runner.os }}-${{ runner.arch }}-maven-non-ui-batches-
+
+      - name: Prepare Maven dependencies
+        if: steps.maven-cache.outputs.cache-hit != 'true'
+        run: bash ./mvnw --batch-mode "-Dtest=CiWorkflowConfigurationTest#developmentPushesDoNotDuplicatePullRequestGates" clean verify
+
+  prepare-ui:
+    name: Prepare Maven - UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - name: Set up Java 27
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '27'
+
+      - name: Cache Maven workload
+        id: maven-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-ui-tests-prepared-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-ui-tests-prepared-v1-
+            ${{ runner.os }}-${{ runner.arch }}-maven-ui-tests-
+
+      - name: Prepare Maven dependencies
+        if: steps.maven-cache.outputs.cache-hit != 'true'
+        run: bash ./mvnw --batch-mode "-Dtest=CiWorkflowConfigurationTest#developmentPushesDoNotDuplicatePullRequestGates" test
 
   non-ui-batches:
     name: Non-UI - ${{ matrix.name }}
+    needs: prepare-non-ui
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -76,6 +143,14 @@ jobs:
             suite: NonUIImportOutputTests.java
 
     steps:
+      - name: Verify Maven preparation
+        env:
+          PREPARATION_RESULT: ${{ needs.prepare-non-ui.result }}
+        run: |
+          if [ "$PREPARATION_RESULT" != "success" ]; then
+            echo "Maven preparation failed: $PREPARATION_RESULT"
+            exit 1
+          fi
       - name: Check out repository
         uses: actions/checkout@v7
         with:
@@ -89,18 +164,17 @@ jobs:
 
       # UI test and non-UI clean/verify resolve different lifecycle plugins.
       # Share within each matrix, not with UI, CodeQL or release static checks.
-      - name: Cache Maven workload
-        uses: actions/cache@v5
+      - name: Restore prepared Maven workload
+        id: maven-cache
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.m2/repository
             ~/.m2/wrapper/dists
-          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-prepared-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
 
       - name: Run non-UI test batch
-        run: bash ./mvnw --batch-mode "-Dtest.suite=**/${{ matrix.suite }}" clean verify
+        run: bash ./mvnw --batch-mode ${{ steps.maven-cache.outputs.cache-hit == 'true' && '--offline' || '' }} "-Dtest.suite=**/${{ matrix.suite }}" clean verify
 
       - name: Upload test reports on failure
         if: failure()
@@ -132,6 +206,8 @@ jobs:
 
   ui-tests:
     name: UI - ${{ matrix.name }}
+    needs: prepare-ui
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -172,6 +248,14 @@ jobs:
             suite: WorkflowLifecycleTests.java
 
     steps:
+      - name: Verify Maven preparation
+        env:
+          PREPARATION_RESULT: ${{ needs.prepare-ui.result }}
+        run: |
+          if [ "$PREPARATION_RESULT" != "success" ]; then
+            echo "Maven preparation failed: $PREPARATION_RESULT"
+            exit 1
+          fi
       - name: Check out repository
         uses: actions/checkout@v7
         with:
@@ -183,21 +267,20 @@ jobs:
           distribution: temurin
           java-version: '27'
 
-      - name: Cache Maven workload
-        uses: actions/cache@v5
+      - name: Restore prepared Maven workload
+        id: maven-cache
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.m2/repository
             ~/.m2/wrapper/dists
-          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-prepared-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
 
       - name: Install virtual display
         run: sudo apt-get update && sudo apt-get install -y xvfb
 
       - name: Run UI tests
-        run: xvfb-run --auto-servernum bash ./mvnw --batch-mode "-Dtest.suite=**/${{ matrix.suite }}" test
+        run: xvfb-run --auto-servernum bash ./mvnw --batch-mode ${{ steps.maven-cache.outputs.cache-hit == 'true' && '--offline' || '' }} "-Dtest.suite=**/${{ matrix.suite }}" test
 
       - name: Upload test reports on failure
         if: failure()

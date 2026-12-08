@@ -37,6 +37,22 @@ class CiWorkflowConfigurationTest {
 		return end.find() ? remainder.substring(0, end.start()) : remainder;
 	}
 
+	private static List<String> step(String job, String name) {
+		List<String> stepLines = section(job, "steps", 4).lines().map(String::stripTrailing)
+				.filter(line -> !line.isBlank() && !line.stripLeading().startsWith("#")).toList();
+		String header = "      - name: " + name;
+		int start = stepLines.indexOf(header);
+		assertTrue(start >= 0, "Missing workflow step: " + name);
+		assertEquals(start, stepLines.lastIndexOf(header), "Duplicate workflow step: " + name);
+
+		// Stop at the next step while retaining the indentation of nested values.
+		int end = start + 1;
+		while (end < stepLines.size() && !stepLines.get(end).startsWith("      - ")) {
+			end++;
+		}
+		return stepLines.subList(start, end);
+	}
+
 	private static String workflow(String name) throws Exception {
 		return Files.readString(Path.of(".github", "workflows", name));
 	}
@@ -48,14 +64,32 @@ class CiWorkflowConfigurationTest {
 		String ui = section(ci, "ui-tests", 2);
 		assertMatrix(nonUi, "Non-UI - ${{ matrix.name }}", 16);
 		assertMatrix(ui, "UI - ${{ matrix.name }}", 15);
-		assertTrue(nonUi.contains("bash ./mvnw --batch-mode \"-Dtest.suite=**/${{ matrix.suite }}\" clean verify"));
-		assertTrue(ui.contains(
-				"xvfb-run --auto-servernum bash ./mvnw --batch-mode \"-Dtest.suite=**/${{ matrix.suite }}\" test"));
-		for (String job : List.of(nonUi, ui)) {
+		String offline = "${{ steps.maven-cache.outputs.cache-hit == 'true' && '--offline' || '' }}";
+		assertEquals(
+				List.of("      - name: Run non-UI test batch",
+						"        run: bash ./mvnw --batch-mode " + offline
+								+ " \"-Dtest.suite=**/${{ matrix.suite }}\" clean verify"),
+				step(nonUi, "Run non-UI test batch"));
+		assertEquals(
+				List.of("      - name: Run UI tests", "        run: xvfb-run --auto-servernum bash ./mvnw --batch-mode "
+						+ offline + " \"-Dtest.suite=**/${{ matrix.suite }}\" test"),
+				step(ui, "Run UI tests"));
+		for (String workload : List.of("non-ui-batches", "ui-tests")) {
+			String job = section(ci, workload, 2);
+			String preparation = workload.equals("non-ui-batches") ? "prepare-non-ui" : "prepare-ui";
 			assertTrue(job.contains("runs-on: ubuntu-latest"));
 			assertTrue(job.contains("ref: ${{ inputs.source_ref || github.sha }}"));
-			assertFalse(Pattern.compile("(?m)^    if:").matcher(job).find(),
-					"Required matrices must not be conditionally skipped");
+			assertTrue(lines(job).contains("needs: " + preparation));
+			assertEquals(List.of("if: ${{ always() }}"),
+					job.lines().filter(line -> line.startsWith("    if:")).map(String::strip).toList());
+
+			// A failed prerequisite must produce a failed required check.
+			assertEquals(List.of("      - name: Verify Maven preparation", "        env:",
+					"          PREPARATION_RESULT: ${{ needs." + preparation + ".result }}", "        run: |",
+					"          if [ \"$PREPARATION_RESULT\" != \"success\" ]; then",
+					"            echo \"Maven preparation failed: $PREPARATION_RESULT\"", "            exit 1",
+					"          fi"), step(job, "Verify Maven preparation"));
+			assertEquals("- name: Verify Maven preparation", lines(section(job, "steps", 4)).getFirst());
 		}
 		String aggregate = section(ci, "non-ui-tests", 2);
 		assertTrue(aggregate.contains("name: Non-UI tests"));
@@ -70,34 +104,51 @@ class CiWorkflowConfigurationTest {
 	@Test
 	void cachesSeparateLifecycleWorkloadsAndTrackBuildInputs() throws Exception {
 		String ci = workflow("ci.yml");
-		for (String name : List.of("non-ui-batches", "ui-tests")) {
-			String job = section(ci, name, 2);
-			String steps = section(job, "steps", 4);
-			List<String> stepLines = steps.lines().map(String::stripTrailing)
-					.filter(line -> !line.isBlank() && !line.stripLeading().startsWith("#")).toList();
-			List<String> normalised = stepLines.stream().map(String::strip).toList();
-			String header = "- name: Cache Maven workload";
-			int start = normalised.indexOf(header);
-			assertTrue(start >= 0, "Missing Maven cache step in " + name + ". Available steps: "
-					+ normalised.stream().filter(line -> line.startsWith("- ")).toList());
-			assertEquals(start, normalised.lastIndexOf(header), "Duplicate Maven cache step in " + name);
+		String hash = "${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}";
+		String base = "${{ runner.os }}-${{ runner.arch }}-maven-";
+		for (String workload : List.of("non-ui-batches", "ui-tests")) {
+			boolean nonUi = workload.equals("non-ui-batches");
+			String preparation = nonUi ? "prepare-non-ui" : "prepare-ui";
+			String goal = nonUi ? "clean verify" : "test";
+			String producer = section(ci, preparation, 2);
+			String consumer = section(ci, workload, 2);
+			String prefix = base + workload + "-";
+			assertTrue(producer.contains("runs-on: ubuntu-latest"));
+			assertTrue(producer.contains("ref: ${{ inputs.source_ref || github.sha }}"));
 
-			// Locate the complete step before validating its configuration
-			// and YAML indentation.
-			int end = start + 1;
-			while (end < normalised.size() && !normalised.get(end).startsWith("- ")) {
-				end++;
-			}
-			assertEquals(List.of("      - name: Cache Maven workload", "        uses: actions/cache@v5",
-					"        with:", "          path: |", "            ~/.m2/repository",
-					"            ~/.m2/wrapper/dists",
-					"          key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}",
-					"          restore-keys: |",
-					"            ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-"),
-					stepLines.subList(start, end), "Unexpected Maven cache configuration in " + name);
-			assertFalse(job.contains("cache: maven"), "Do not race setup-java's shared cache with the workload cache");
-			assertTrue(job.indexOf("uses: actions/checkout@") < job.indexOf("uses: actions/cache@"));
+			// Only the preparation job may populate the workload cache.
+			assertEquals(
+					List.of("      - name: Cache Maven workload", "        id: maven-cache",
+							"        uses: actions/cache@v5", "        with:", "          path: |",
+							"            ~/.m2/repository", "            ~/.m2/wrapper/dists",
+							"          key: " + prefix + "prepared-v1-" + hash, "          restore-keys: |",
+							"            " + prefix + "prepared-v1-", "            " + prefix),
+					step(producer, "Cache Maven workload"));
+			assertEquals(List.of("      - name: Prepare Maven dependencies",
+					"        if: steps.maven-cache.outputs.cache-hit != 'true'",
+					"        run: bash ./mvnw --batch-mode "
+							+ "\"-Dtest=CiWorkflowConfigurationTest#developmentPushesDoNotDuplicatePullRequestGates\" "
+							+ goal),
+					step(producer, "Prepare Maven dependencies"));
+
+			// Matrix jobs restore only the exact prepared cache.
+			assertEquals(
+					List.of("      - name: Restore prepared Maven workload", "        id: maven-cache",
+							"        uses: actions/cache/restore@v5", "        with:", "          path: |",
+							"            ~/.m2/repository", "            ~/.m2/wrapper/dists",
+							"          key: " + base + "${{ github.job }}-prepared-v1-" + hash),
+					step(consumer, "Restore prepared Maven workload"));
+			assertFalse(consumer.contains("uses: actions/cache@"));
+			assertFalse(consumer.contains("uses: actions/cache/save@"));
+			assertFalse(consumer.contains("restore-keys:"));
+			assertTrue(producer.indexOf("uses: actions/checkout@") < producer.indexOf("uses: actions/cache@"));
+			assertTrue(producer.indexOf("uses: actions/cache@") < producer.indexOf("name: Prepare Maven dependencies"));
+			assertTrue(consumer.indexOf("uses: actions/checkout@") < consumer.indexOf("uses: actions/cache/restore@"));
 		}
+		assertFalse(ci.contains("cache: maven"));
+		assertFalse(ci.contains("uses: actions/cache/save@"));
+		assertEquals(2L, Pattern.compile("(?m)^        uses: actions/cache@v5$").matcher(ci).results().count());
+		assertEquals(2L, Pattern.compile("(?m)^        uses: actions/cache/restore@v5$").matcher(ci).results().count());
 	}
 
 	@Test
