@@ -64,6 +64,8 @@ Before packaging, the workflow requires:
 - Fifteen separate Windows headless JavaFX UI partitions using Monocle, matching the Linux UI partitions and Maven headless profile.
 - Spotless and strict Javadoc generation (`failOnWarnings=true`).
 
+Windows headless jobs build the pinned test-only Monocle correction for Issue #399, retain full renderer output and dependency provenance, and fail on renderer stack traces even when Maven reports success. The local headless entry point requires PowerShell 7.2+. Packaging rejects test-backend classes in application inputs and reused application images before creating an MSI. See [Windows headless testing](headless-testing.md) for generation, isolation and removal details.
+
 The Windows packaging job runs release-version regression tests, installs pinned WiX 7.0.0 and its Util extension, builds a fresh Java 27 application image with jmods and packages that image into an MSI. It checks the matching POM/tag/installer filename and versioned JAR, the existence of the launcher, the expected unsigned status of the MSI and launcher, and the unchanged launcher SHA-256 across packaging.
 
 The workflow uploads a candidate named `release-candidate-vMAJOR.MINOR.PATCH` for 30 days containing one MSI, `SHA256SUMS.txt` and `RELEASE-PROVENANCE.txt`. The provenance records source commit, version, tag, workflow, MSI and launcher hashes and signing state. The publication job downloads this exact candidate and verifies its checksum again.
