@@ -562,6 +562,143 @@ class PrintableAssessmentWriterTest {
 	}
 
 	@Test
+	void generatesMarkingGuideWithOversizedQcaaAnswer() throws Exception {
+		Path answerPath = tempDir.resolve("oversized-answers.pdf");
+		float pageWidth = PDRectangle.A4.getHeight();
+		float pageHeight = PDRectangle.A4.getWidth();
+		try (PDDocument source = new PDDocument()) {
+			PrintableExamFonts fonts = createGuideTestFonts();
+			for (int index = 0; index < 2; index++) {
+				PDPage page = new PDPage(new PDRectangle(pageWidth, pageHeight));
+				source.addPage(page);
+				try (PDPageContentStream stream = new PDPageContentStream(source, page)) {
+					PrintableExamPage.writeText(stream, page, fonts.bold(), 11, 85, 70, "Q");
+					PrintableExamPage.writeText(stream, page, fonts.bold(), 11, 115, 70, "Sample response");
+					PrintableExamPage.writeText(stream, page, fonts.bold(), 11, 380, 70, "The response:");
+					if (index == 0) {
+						PrintableExamPage.writeText(stream, page, fonts.regular(), 11, 120, 100, "Ordinary response");
+					} else {
+						PrintableExamPage.writeText(stream, page, fonts.regular(), 11, 130, 100,
+								"Tall response begins");
+						PrintableExamPage.writeText(stream, page, fonts.regular(), 11, 130, 510, "Tall response ends");
+
+						// Visible markers near opposite corners of
+						// the captured region detect clipping.
+						stream.setNonStrokingColor(Color.BLUE);
+						stream.addRect(111, pageHeight - 91, 10, 10);
+						stream.fill();
+						stream.setNonStrokingColor(Color.GREEN);
+						stream.addRect(749, pageHeight - 529, 10, 10);
+						stream.fill();
+					}
+				}
+			}
+			source.save(answerPath.toFile());
+		}
+		byte[] original = Files.readAllBytes(answerPath);
+		ExamBooklet booklet = createBooklet();
+		CurriculumNode classification = createClassification(booklet.getExam().getSubject());
+		AnswerFile answerFile = new AnswerFile(1, booklet.getExam(), "Marking guide",
+				new SourceDocument(2, "oversized-answers.pdf"));
+		List<Question> questions = new ArrayList<>();
+		for (int number = 1; number <= 3; number++) {
+			Question question = new Question(number, booklet, Integer.toString(number + 16), "", 2,
+					List.of(new QuestionRegion(booklet, 1, 0.05, 0.05, 0.9, 0.25)), classification, false, null, null,
+					QuestionResponseType.WRITTEN_RESPONSE);
+			boolean oversized = number == 2;
+
+			// At the standard table width, the tall region exceeds
+			// the vertical space available on a fresh guide page.
+			AnswerRegion region = new AnswerRegion(answerFile, oversized ? 2 : 1, 110 / pageWidth, 80 / pageHeight,
+					650 / pageWidth, (oversized ? 450 : 70) / pageHeight);
+			question.setAnswer(new Answer(number, null, List.of(region)));
+			questions.add(question);
+		}
+		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(List.of(), questions, List.of());
+		PrintableAssessmentWriter writer = createWriter(tempDir);
+		Path output = tempDir.resolve("oversized-marking-guide.pdf");
+		try (PDDocument document = new PDDocument()) {
+			writer.appendMarkingGuide(document, createGuideTestFonts(), "Chemistry", 2027, plan);
+			document.save(output.toFile());
+		}
+		try (PDDocument document = Loader.loadPDF(output.toFile())) {
+
+			// Cover, ordinary Answer, oversized Answer,
+			// and subsequent ordinary Answer.
+			assertEquals(4, document.getNumberOfPages());
+			for (int index = 1; index < document.getNumberOfPages(); index++) {
+				PDRectangle mediaBox = document.getPage(index).getMediaBox();
+				assertEquals(pageWidth, mediaBox.getWidth(), 0.01f);
+				assertEquals(pageHeight, mediaBox.getHeight(), 0.01f);
+			}
+			String first = extractPageText(document, 2);
+			String oversized = extractPageText(document, 3);
+			String last = extractPageText(document, 4);
+			assertTrue(first.contains("Ordinary response"));
+			assertTrue(oversized.contains("Tall response begins"));
+			assertTrue(oversized.contains("Tall response ends"));
+			assertTrue(oversized.contains("Sample response"));
+			assertTrue(oversized.contains("Source: QCAA 2026"));
+			assertTrue(last.contains("Ordinary response"));
+			assertTrue(first.lines().map(String::trim).anyMatch("1"::equals));
+			assertTrue(oversized.lines().map(String::trim).anyMatch("2"::equals));
+			assertTrue(last.lines().map(String::trim).anyMatch("3"::equals));
+			PDFRenderer renderer = new PDFRenderer(document);
+			BufferedImage rendered = renderer.renderImageWithDPI(2, 72);
+			try {
+				int bluePixels = 0;
+				int greenPixels = 0;
+				int firstMarkerY = rendered.getHeight();
+				int lastMarkerY = -1;
+				for (int y = 0; y < rendered.getHeight(); y++) {
+					for (int x = 0; x < rendered.getWidth(); x++) {
+						int rgb = rendered.getRGB(x, y);
+						int red = (rgb >> 16) & 0xff;
+						int green = (rgb >> 8) & 0xff;
+						int blue = rgb & 0xff;
+						if (blue > 200 && red < 50 && green < 50) {
+							bluePixels++;
+							firstMarkerY = Math.min(firstMarkerY, y);
+						}
+						if (green > 200 && red < 50 && blue < 50) {
+							greenPixels++;
+							lastMarkerY = Math.max(lastMarkerY, y);
+						}
+					}
+				}
+
+				// Both ends of the captured Answer must remain
+				// visible and within the printable page.
+				assertTrue(bluePixels > 40);
+				assertTrue(greenPixels > 40);
+				assertTrue(firstMarkerY >= 54);
+				assertTrue(lastMarkerY < rendered.getHeight() - 54);
+				assertTrue(lastMarkerY - firstMarkerY > 350);
+			} finally {
+				rendered.flush();
+			}
+			BufferedImage firstPage = renderer.renderImageWithDPI(1, 72);
+			BufferedImage reducedPage = renderer.renderImageWithDPI(2, 72);
+			BufferedImage lastPage = renderer.renderImageWithDPI(3, 72);
+			try {
+
+				// The normal table header extends to this position,
+				// whereas the reduced-width header does not.
+				assertFalse(firstPage.getRGB(770, 90) == Color.WHITE.getRGB());
+				assertEquals(Color.WHITE.getRGB(), reducedPage.getRGB(770, 90));
+				assertEquals(firstPage.getRGB(770, 90), lastPage.getRGB(770, 90));
+			} finally {
+				firstPage.flush();
+				reducedPage.flush();
+				lastPage.flush();
+			}
+		}
+
+		// Marking-guide generation must not modify the source PDF.
+		assertArrayEquals(original, Files.readAllBytes(answerPath));
+	}
+
+	@Test
 	void generatesMcqOnlyExaminationWithoutWrittenResponsePages() throws IOException {
 		PrintableAssessmentPlan full = createWrittenAssessmentPlan();
 		PrintableAssessmentPlan plan = new PrintableAssessmentPlan(
