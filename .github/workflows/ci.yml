@@ -96,6 +96,8 @@ jobs:
             ~/.m2/repository
             ~/.m2/wrapper/dists
           key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-
 
       - name: Run non-UI test batch
         run: bash ./mvnw --batch-mode "-Dtest.suite=**/${{ matrix.suite }}" clean verify
@@ -188,6 +190,8 @@ jobs:
             ~/.m2/repository
             ~/.m2/wrapper/dists
           key: ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-${{ github.job }}-
 
       - name: Install virtual display
         run: sudo apt-get update && sudo apt-get install -y xvfb
