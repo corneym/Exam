@@ -296,10 +296,8 @@ try {
 
             # Release validation stops at the first UI regression because no later
             # release gate can make a failing test suite acceptable.
-            & $mavenWrapper `
-                -Pheadless-ui-tests `
-                "-Dsurefire.skipAfterFailureCount=1" `
-                test
+            # Run in PowerShell 7, also when this release script is launched from 5.1.
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test-headless-ui.ps1') -StopAfterFirstFailure
         }
 
     Invoke-ReleaseCommand `

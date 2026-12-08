@@ -158,6 +158,9 @@ Copy-Item `
     -Path $applicationJar `
     -Destination $inputDirectory
 
+. (Join-Path $PSScriptRoot 'assert-production-dependencies.ps1')
+Assert-NoHeadlessTestArtifacts -Directory $inputDirectory
+
 New-Item `
     -ItemType Directory `
     -Path $packageDirectory |

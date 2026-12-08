@@ -11,6 +11,7 @@ This directory contains engineering and workflow documentation for [Exam Questio
 | [`Working-Instructions.md`](Working-Instructions.md) | Mandatory working rules for repository-guided development and verification. |
 | [`code-signing-policy.md`](code-signing-policy.md) | Code signing policy, signing roles, privacy, verifiable build requirements and current unsigned-release status. |
 | [`release-build.md`](release-build.md) | Windows build, MSI packaging, three-component versioning, archival and manual release checks. Some version-specific instructions are historical; consult the scripts for current behaviour. |
+| [`headless-testing.md`](headless-testing.md) | Windows headless test entry point, pinned Monocle correction, renderer verification and upstream removal strategy. |
 | [`data-layout-migration.md`](data-layout-migration.md) | Safeguarded migration of earlier data-root layouts to subject-first managed storage. |
 | [`offline-exchange.md`](offline-exchange.md) | Current coordinator, contributor and HoD package workflows, authority, backup and accepted limitations. |
 | [`performance-benchmarking.md`](performance-benchmarking.md) | Performance benchmarking approach and commands. |
@@ -49,10 +50,12 @@ The project uses the Maven Wrapper. From Git Bash on Windows:
 
 ```bash
 ./mvnw.cmd test
-./mvnw.cmd -Pheadless-ui-tests test
+pwsh -NoProfile -File ./scripts/test-headless-ui.ps1
 ./mvnw.cmd spotless:check
 ./mvnw.cmd javadoc:javadoc
 ```
+
+The Windows headless wrapper requires PowerShell 7.2+ and `JAVA_HOME` selecting Java 27. It invokes the existing `-Pheadless-ui-tests` Maven profile with the pinned test-only Monocle correction and checks complete renderer output. For a focused run, use `pwsh -NoProfile -File ./scripts/test-headless-ui.ps1 -Test DescriptorComboBoxSupportTest`. Direct Maven headless invocations remain useful for diagnostics but bypass the correction and output gate; they are not the accepted Windows verification entry point. See [Windows headless testing](headless-testing.md).
 
 The GitHub Actions pipeline runs sixteen non-UI partitions, fifteen JavaFX/UI partitions and the non-UI aggregate check. Discovery-only guards verify complete, unique coverage and consistency across Maven, CI and release selections. Windows UI Verification runs the release UI partition selection without packaging an installer. Pull requests targeting `main` or `revision/**` run CI; pushes run it only on `main`, avoiding duplicate development-branch runs. Use workflow dispatch for pre-PR verification. Each test matrix permits up to eight concurrent jobs, with separate non-UI and UI Maven caches. Superseded runs are cancelled within the same event/ref; manually dispatched and pinned release runs remain independent. The production release workflow and its Windows verification gates are described in [Release build](release-build.md). The installer signing process is **not yet implemented**.
 

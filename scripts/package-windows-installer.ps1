@@ -129,6 +129,9 @@ if (-not (Test-Path -LiteralPath $expectedJar -PathType Leaf)) {
     throw "Application image does not contain the expected versioned JAR: $expectedJar"
 }
 
+. (Join-Path $PSScriptRoot 'assert-production-dependencies.ps1')
+Assert-NoHeadlessTestArtifacts -Directory $appImageDirectory
+
 # A future signing step will modify this launcher before MSI packaging. Once
 # passed to jpackage, the launcher must remain byte-for-byte unchanged.
 $launcherHashBefore =
