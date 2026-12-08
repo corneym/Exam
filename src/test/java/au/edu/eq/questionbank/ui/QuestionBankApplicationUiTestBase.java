@@ -19,7 +19,6 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
-import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.util.WaitForAsyncUtils;
 
 import au.edu.eq.questionbank.ApplicationConfig;
@@ -68,8 +67,15 @@ import javafx.stage.Window;
  * receives a fresh database, managed PDF root and application instance through
  * TestFX.
  */
-@ExtendWith(ApplicationExtension.class)
-abstract class QuestionBankApplicationUiTestBase {
+@ExtendWith(ApplicationFixtureExtension.class)
+abstract class QuestionBankApplicationUiTestBase implements PreparedUiFixture {
+
+	UiLifecycleTrace lifecycle;
+
+	@Override
+	public void prepareFixture(UiLifecycleTrace trace) {
+		lifecycle = trace;
+	}
 
 	// Test fixtures and collaborators.
 	QuestionBankApplication application;
@@ -619,6 +625,7 @@ abstract class QuestionBankApplicationUiTestBase {
 	}
 
 	void start(Stage stage, boolean seedCurriculum) throws Exception {
+		lifecycle.phase("fixture directories and database on FX");
 		Path testRoot = Files.createTempDirectory("question-bank-ui-");
 		pdfDataRoot = Files.createDirectories(testRoot.resolve("exams"));
 		Path curriculumDataRoot = Files.createDirectories(testRoot.resolve("curriculum"));
@@ -634,6 +641,7 @@ abstract class QuestionBankApplicationUiTestBase {
 			examPdf = null;
 		}
 		applicationConfig = new ApplicationConfig(pdfDataRoot, curriculumDataRoot, databasePath);
+		lifecycle.phase("application startup on FX");
 		primaryStage = stage;
 		application = new QuestionBankApplication();
 		Path propertiesFile = testRoot.resolve("questionbank.properties");
@@ -657,13 +665,16 @@ abstract class QuestionBankApplicationUiTestBase {
 			}
 		}
 		if (seedCurriculum) {
+			lifecycle.phase("initial PDF on FX");
 			openExamPdfForTest();
 		}
 	}
 
 	@AfterEach
 	void stopApplication() throws Exception {
+		lifecycle.phase("application stop queued");
 		WaitForAsyncUtils.asyncFx(() -> {
+			lifecycle.phase("application stop on FX");
 			application.stop();
 			return null;
 		}).get();

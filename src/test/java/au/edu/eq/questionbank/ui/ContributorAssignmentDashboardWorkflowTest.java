@@ -33,7 +33,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
-import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
@@ -109,8 +108,15 @@ import javafx.stage.Window;
 
 @Tag("ui")
 @Tag("workflow-ui")
-@ExtendWith(ApplicationExtension.class)
-class ContributorAssignmentDashboardWorkflowTest {
+@ExtendWith(ApplicationFixtureExtension.class)
+class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
+
+	private UiLifecycleTrace lifecycle;
+
+	@Override
+	public void prepareFixture(UiLifecycleTrace trace) {
+		lifecycle = trace;
+	}
 
 	private QuestionBankApplication application;
 	private UUID assignmentId;
@@ -1507,6 +1513,7 @@ class ContributorAssignmentDashboardWorkflowTest {
 
 	@Start
 	void start(Stage stage) throws Exception {
+		lifecycle.phase("fixture directories and schemas on FX");
 		primaryStage = stage;
 		Path root = Files.createTempDirectory("contributor-dashboard-workflow-");
 		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
@@ -1518,6 +1525,7 @@ class ContributorAssignmentDashboardWorkflowTest {
 		master.initialiseSchema();
 		worker.initialiseSchema();
 		prepareMaster(master, coordinator.dataRoot());
+		lifecycle.phase("assignment issuance and installation on FX");
 		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
 		assignmentId = UUID.randomUUID();
 		assignmentArchive = root.resolve("biology-assignment.examwork");
@@ -1526,13 +1534,16 @@ class ContributorAssignmentDashboardWorkflowTest {
 		new WorkAssignmentIssuanceService(master, new ManagedDataLayout(coordinator.dataRoot())).issue(request);
 		new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive);
 		application = new QuestionBankApplication();
+		lifecycle.phase("application startup on FX");
 		startDesktopApplication(application);
 	}
 
 	@AfterEach
 	void stopApplication() throws Exception {
+		lifecycle.phase("application stop queued");
 		if (application != null) {
 			WaitForAsyncUtils.asyncFx(() -> {
+				lifecycle.phase("application stop on FX");
 				application.stop();
 				return null;
 			}).get();
