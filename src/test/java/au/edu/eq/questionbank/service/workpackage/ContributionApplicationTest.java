@@ -18,6 +18,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -26,11 +27,25 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import au.edu.eq.questionbank.ManagedDataLayout;
+import au.edu.eq.questionbank.model.AnswerRegion;
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.ExamProvider;
+import au.edu.eq.questionbank.model.QuestionRegion;
+import au.edu.eq.questionbank.model.QuestionResponseType;
+import au.edu.eq.questionbank.model.SharedContextStatus;
+import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
 import au.edu.eq.questionbank.model.Subject;
+import au.edu.eq.questionbank.repository.assessment.SqliteAnswerWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteExamWriter;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionCaptureService;
+import au.edu.eq.questionbank.repository.assessment.SqliteQuestionRepository;
+import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository.EntityType;
 
@@ -828,6 +843,106 @@ class ContributionApplicationTest extends ContributionArchiveFixture {
 		fixture.master().verifyIntegrity();
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void masterApplicationPreservesMultipartSourceQuestionStatus(boolean withSharedContext) throws Exception {
+		Fixture fixture = fixture();
+		var worker = fixture.contributor();
+		var master = fixture.master();
+		var existing = new SqliteQuestionRepository(worker).findAll().stream()
+				.filter(question -> "1".equals(question.getQuestionCode())).findFirst().orElseThrow();
+		var booklet = existing.getBooklet();
+		var capture = new SqliteQuestionCaptureService(worker);
+		var expectedStatus = withSharedContext ? SharedContextStatus.PRESENT : SharedContextStatus.NONE;
+		var pendingContext = withSharedContext
+				? new SqliteQuestionCaptureService.PendingSharedContext("Shared multipart context",
+						List.of(new SharedQuestionContextRegion(1, 0.1, 0.1, 0.7, 0.1)))
+				: null;
+
+		// Capture both parts through the normal contributor workflow.
+		var partA = capture.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW,
+				booklet, null, "2a", 2, List.of(new QuestionRegion(booklet, 1, 0.1, 0.3, 0.7, 0.2)),
+				existing.getClassification(), QuestionResponseType.WRITTEN_RESPONSE, null, pendingContext, false));
+		var partB = capture.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW,
+				booklet, null, "2b", 3, List.of(new QuestionRegion(booklet, 1, 0.1, 0.6, 0.7, 0.2)),
+				existing.getClassification(), QuestionResponseType.WRITTEN_RESPONSE, null, null, false));
+		assertTrue(partA.hasSourceQuestion());
+		assertTrue(partB.hasSourceQuestion());
+		assertEquals(partA.getSourceQuestion().getId(), partB.getSourceQuestion().getId());
+		assertEquals(expectedStatus, partA.getSourceQuestion().getSharedContextStatus());
+		assertEquals(expectedStatus, partB.getSourceQuestion().getSharedContextStatus());
+		assertEquals(withSharedContext, partA.hasSharedContext());
+		assertEquals(withSharedContext, partB.hasSharedContext());
+		if (withSharedContext) {
+			assertEquals(partA.getSharedContext().getId(), partB.getSharedContext().getId());
+		}
+
+		// Include an Answer to verify dependency resolution beyond
+		// the Source Question and its constituent Questions.
+		var answers = new SqliteAnswerWriter(worker, new SqliteExamWriter(worker));
+		var answerFile = answers.findAnswerFile(booklet);
+		answers.insertAnswer(partA, "Multipart contributor answer",
+				List.of(new AnswerRegion(answerFile, 1, 0.1, 0.2, 0.7, 0.3)));
+		var workerSnapshots = new SqlitePortableContentRepository(worker);
+		var expectedSource = workerSnapshots.snapshot(EntityType.SOURCE_QUESTION, partA.getSourceQuestion().getId())
+				.record();
+		assertEquals(expectedStatus.name(), expectedSource.values().path("shared_context_status").asText());
+		Path archive = directory.resolve("multipart-" + expectedStatus.name() + ".examwork");
+		new ContributionExporter(worker, new ManagedDataLayout(fixture.contributorRoot()))
+				.export(fixture.assignmentId(), archive);
+		var intake = new MasterContributionIntake(master);
+		UUID packageId = intake.receive(archive).received().packageId();
+		var proposals = intake.proposedChanges(packageId);
+		var sourceProposal = proposals.stream().filter(record -> "SOURCE_QUESTION".equals(record.recordType()))
+				.findFirst().orElseThrow();
+		assertEquals(expectedSource.recordId(), sourceProposal.recordId());
+		assertEquals(expectedSource.values(), sourceProposal.values());
+		assertEquals(withSharedContext ? 5 : 4, proposals.size());
+		var review = new MasterContributionDecisionLedger(master).recordMerge(packageId);
+		var coordinator = new MasterContributionApplicationCoordinator(master);
+		var layout = new ManagedDataLayout(directory.resolve("coordinator"));
+
+		// This is the operation that previously failed because
+		// the Source Question was persisted with UNKNOWN.
+		var result = coordinator.execute(review.reviewId(), archive, layout);
+		assertFalse(result.duplicate());
+		assertEquals(proposals.size(), result.outcomes().size());
+		assertTrue(result.outcomes().stream()
+				.allMatch(outcome -> outcome.outcome() == MasterContributionApplicationCoordinator.Outcome.APPLIED));
+		var questions = new SqliteQuestionRepository(master).findAll();
+		var appliedA = questions.stream().filter(question -> "2a".equals(question.getQuestionCode())).findFirst()
+				.orElseThrow();
+		var appliedB = questions.stream().filter(question -> "2b".equals(question.getQuestionCode())).findFirst()
+				.orElseThrow();
+		assertTrue(appliedA.hasSourceQuestion());
+		assertTrue(appliedB.hasSourceQuestion());
+		assertEquals(appliedA.getSourceQuestion().getId(), appliedB.getSourceQuestion().getId());
+		assertEquals(expectedStatus, appliedA.getSourceQuestion().getSharedContextStatus());
+		assertEquals(expectedStatus, appliedB.getSourceQuestion().getSharedContextStatus());
+		var actualSource = new SqlitePortableContentRepository(master)
+				.snapshot(EntityType.SOURCE_QUESTION, appliedA.getSourceQuestion().getId()).record();
+		assertEquals(expectedSource.values(), actualSource.values());
+		assertEquals(withSharedContext, appliedA.hasSharedContext());
+		assertEquals(withSharedContext, appliedB.hasSharedContext());
+		if (withSharedContext) {
+			assertEquals(appliedA.getSharedContext().getId(), appliedB.getSharedContext().getId());
+		}
+		assertNotNull(appliedA.getAnswer());
+		assertEquals("Multipart contributor answer", appliedA.getAnswer().getAnswerText());
+		assertEquals(1, appliedA.getAnswer().getRegions().size());
+		assertEquals(WorkAssignmentLedger.State.COMPLETE,
+				new WorkAssignmentLedger(master).find(fixture.assignmentId()).orElseThrow().state());
+
+		// Replaying the completed application must not duplicate
+		// the Source Question, its constituent Questions or Answer.
+		var replay = coordinator.execute(review.reviewId());
+		assertTrue(replay.duplicate());
+		assertEquals(result.outcomes(), replay.outcomes());
+		assertEquals(questions.size(), new SqliteQuestionRepository(master).findAll().size());
+		master.verifySchema();
+		master.verifyIntegrity();
+	}
+
 	@Test
 	void masterApplicationPreventsCoordinatorEditBetweenReviewAndApply() throws Exception {
 		Fixture fixture = fixture();
@@ -1219,6 +1334,185 @@ class ContributionApplicationTest extends ContributionArchiveFixture {
 		assertEquals("Biology question", masterQuestionText(fixture.master()));
 		assertTrue(new MasterContributionApplicationCoordinator(fixture.master()).find(review.reviewId()).isEmpty());
 		fixture.master().verifyIntegrity();
+	}
+
+	@Test
+	void masterApplicationValidatesSourceQuestionAndRetriesAfterRollback() throws Exception {
+		Fixture fixture = fixture();
+		var worker = fixture.contributor();
+		var master = fixture.master();
+		var existing = new SqliteQuestionRepository(worker).findAll().stream()
+				.filter(question -> "1".equals(question.getQuestionCode())).findFirst().orElseThrow();
+		var booklet = existing.getBooklet();
+		var captured = new SqliteQuestionCaptureService(worker)
+				.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW, booklet,
+						null, "2a", 2, List.of(new QuestionRegion(booklet, 1, 0.1, 0.2, 0.7, 0.3)),
+						existing.getClassification(), QuestionResponseType.WRITTEN_RESPONSE, null, null, false));
+		assertEquals(SharedContextStatus.NONE, captured.getSourceQuestion().getSharedContextStatus());
+		Path archive = directory.resolve("multipart-retry.examwork");
+		new ContributionExporter(worker, new ManagedDataLayout(fixture.contributorRoot()))
+				.export(fixture.assignmentId(), archive);
+		var intake = new MasterContributionIntake(master);
+		UUID packageId = intake.receive(archive).received().packageId();
+		var proposal = intake.proposedChanges(packageId).stream()
+				.filter(record -> "SOURCE_QUESTION".equals(record.recordType())).findFirst().orElseThrow();
+		var review = new MasterContributionDecisionLedger(master).recordMerge(packageId);
+		var decision = review.decisions().stream()
+				.filter(candidate -> candidate.key().recordId().equals(proposal.recordId())).findFirst().orElseThrow();
+		var writer = new MasterContributionGraphWriter(master);
+		long examId = new SqliteQuestionRepository(master).findAll().getFirst().getExam().getId();
+		try (Connection connection = master.openConnection()) {
+			connection.setAutoCommit(false);
+			try {
+
+				// Reproduce the application transaction prerequisite
+				// normally established by the application coordinator.
+				try (PreparedStatement statement = connection.prepareStatement("""
+						INSERT INTO contribution_application_batches (
+						    review_id,
+						    package_id,
+						    completed_at
+						) VALUES (?, ?, ?)
+						""")) {
+					statement.setString(1, review.reviewId().toString());
+					statement.setString(2, packageId.toString());
+					statement.setString(3, Instant.now().toString());
+					assertEquals(1, statement.executeUpdate());
+				}
+
+				// Exercise invalid values without modifying the genuine
+				// contribution archive or recorded review evidence.
+				for (String invalid : List.of("missing", "null", "number", "blank", "invalid")) {
+					ObjectNode values = (ObjectNode) proposal.values();
+					switch (invalid) {
+					case "missing" -> values.remove("shared_context_status");
+					case "null" -> values.putNull("shared_context_status");
+					case "number" -> values.put("shared_context_status", 1);
+					case "blank" -> values.put("shared_context_status", "");
+					case "invalid" -> values.put("shared_context_status", "INVALID");
+					}
+					var malformed = new ExchangeRecord(proposal.recordVersion(), proposal.recordType(),
+							proposal.recordId(), proposal.revisionId(), proposal.baselineRevisionId(), values);
+					SQLException failure = assertThrows(SQLException.class,
+							() -> writer.apply(connection, review.reviewId(), examId, decision, malformed, Map.of()));
+					assertTrue(failure.getMessage().contains("shared_context_status"), failure.getMessage());
+				}
+
+				// Explicit null must not compare equal to an absent field.
+				ObjectNode values = (ObjectNode) proposal.values();
+				values.putNull("unexpected_field");
+				var mismatched = new ExchangeRecord(proposal.recordVersion(), proposal.recordType(),
+						proposal.recordId(), proposal.revisionId(), proposal.baselineRevisionId(), values);
+				SQLException failure = assertThrows(SQLException.class,
+						() -> writer.apply(connection, review.reviewId(), examId, decision, mismatched, Map.of()));
+				String message = failure.getMessage();
+				assertTrue(message.contains("Applied graph differs from approved portable content"), message);
+				assertTrue(message.contains("Record type: SOURCE_QUESTION"), message);
+				assertTrue(message.contains(proposal.recordId().toString()), message);
+				assertTrue(message.contains("Differing fields: unexpected_field"), message);
+			} finally {
+
+				// Roll back both the test application batch and any
+				// graph mutations before testing the real coordinator.
+				connection.rollback();
+			}
+		}
+		assertEquals(0, count(master, "SELECT COUNT(*) FROM source_questions"));
+		assertEquals(0, count(master, "SELECT COUNT(*) FROM contribution_application_batches"));
+
+		// Force failure after the Source Question has been inserted,
+		// when its dependent Question is about to be persisted.
+		execute(master, """
+				CREATE TRIGGER trg_test_reject_multipart_question
+				BEFORE INSERT ON questions
+				WHEN NEW.question_code = '2a'
+				    AND EXISTS (
+				        SELECT 1
+				        FROM source_questions
+				        WHERE id = NEW.source_question_id
+				    )
+				BEGIN
+				    SELECT RAISE(
+				        ABORT,
+				        'Injected multipart Question insert failure'
+				    );
+				END;
+				""");
+		var coordinator = new MasterContributionApplicationCoordinator(master);
+		var layout = new ManagedDataLayout(directory.resolve("coordinator"));
+		byte[] originalArchive = Files.readAllBytes(archive);
+		try {
+			SQLException failure = assertThrows(SQLException.class,
+					() -> coordinator.execute(review.reviewId(), archive, layout));
+			assertTrue(failure.getMessage().contains("Injected multipart Question insert failure"),
+					failure.getMessage());
+			assertTrue(coordinator.find(review.reviewId()).isEmpty());
+			assertEquals(0, count(master, "SELECT COUNT(*) FROM source_questions"));
+			assertEquals(0, count(master, """
+					SELECT COUNT(*)
+					FROM questions
+					WHERE question_code = '2a'
+					"""));
+			assertEquals(0, count(master, """
+					SELECT COUNT(*)
+					FROM contribution_application_batches
+					"""));
+			assertEquals(0, count(master, """
+					SELECT COUNT(*)
+					FROM contribution_application_results
+					"""));
+			assertEquals(0, count(master, """
+					SELECT COUNT(*)
+					FROM master_contribution_graph_permits
+					"""));
+			assertEquals(0, count(master, """
+					SELECT COUNT(*)
+					FROM master_contribution_write_permits
+					"""));
+			assertEquals(0, count(master, """
+					SELECT COUNT(*)
+					FROM master_contribution_region_permits
+					"""));
+			assertEquals(WorkAssignmentLedger.State.ACTIVE,
+					new WorkAssignmentLedger(master).find(fixture.assignmentId()).orElseThrow().state());
+			assertEquals(1, count(master, """
+					SELECT COUNT(*)
+					FROM exam_work_assignment_exam_locks
+					"""));
+			assertArrayEquals(originalArchive, Files.readAllBytes(archive));
+		} finally {
+			execute(master, "DROP TRIGGER trg_test_reject_multipart_question");
+		}
+
+		// Retry the original contribution after removing only
+		// the deliberately injected test failure.
+		assertTrue(intake.receive(archive).duplicate());
+		var result = coordinator.execute(review.reviewId(), archive, layout);
+		assertFalse(result.duplicate());
+		assertTrue(result.outcomes().stream()
+				.allMatch(outcome -> outcome.outcome() == MasterContributionApplicationCoordinator.Outcome.APPLIED));
+		assertEquals(1, count(master, "SELECT COUNT(*) FROM source_questions"));
+		assertEquals(1, count(master, """
+				SELECT COUNT(*)
+				FROM source_questions
+				WHERE shared_context_status = 'NONE'
+				"""));
+		assertEquals(1, count(master, """
+				SELECT COUNT(*)
+				FROM questions
+				WHERE question_code = '2a'
+				"""));
+		assertEquals(WorkAssignmentLedger.State.COMPLETE,
+				new WorkAssignmentLedger(master).find(fixture.assignmentId()).orElseThrow().state());
+		assertEquals(0, count(master, """
+				SELECT COUNT(*)
+				FROM exam_work_assignment_exam_locks
+				"""));
+		assertTrue(coordinator.execute(review.reviewId()).duplicate());
+		assertEquals(1, count(master, "SELECT COUNT(*) FROM source_questions"));
+		assertArrayEquals(originalArchive, Files.readAllBytes(archive));
+		master.verifySchema();
+		master.verifyIntegrity();
 	}
 
 	@Test

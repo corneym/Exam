@@ -6,16 +6,19 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import au.edu.eq.questionbank.model.SharedContextStatus;
 import au.edu.eq.questionbank.model.SharedQuestionContextRegion;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableContentRepository;
 import au.edu.eq.questionbank.repository.identity.SqlitePortableIdentityRepository;
@@ -72,6 +75,10 @@ final class MasterContributionGraphWriter {
 		}
 		JsonNode values = proposed.values();
 		long bookletId = requireBooklet(connection, examId, values.get("booklet_id"));
+
+		// Validate the approved Source Question status before acquiring
+		// permission to mutate the authoritative graph.
+		String sharedContextStatus = type == EntityType.SOURCE_QUESTION ? requiredSharedContextStatus(values) : null;
 		long localId = -1;
 		ExchangeRecord before = null;
 		var identities = new SqlitePortableIdentityRepository(database);
@@ -102,13 +109,19 @@ final class MasterContributionGraphWriter {
 		try {
 			if (create) {
 				if (type == EntityType.SOURCE_QUESTION) {
+
+					// Persist the approved status explicitly. The SQLite
+					// default UNKNOWN is not a substitute for returned content.
 					try (PreparedStatement statement = connection.prepareStatement("""
 							INSERT INTO source_questions (
-							    booklet_id, source_question_code
-							) VALUES (?, ?)
+							    booklet_id,
+							    source_question_code,
+							    shared_context_status
+							) VALUES (?, ?, ?)
 							""")) {
 						statement.setLong(1, bookletId);
 						statement.setString(2, requiredText(values, "source_question_code"));
+						statement.setString(3, sharedContextStatus);
 						requireOne(statement.executeUpdate());
 					}
 				} else {
@@ -127,11 +140,13 @@ final class MasterContributionGraphWriter {
 			} else if (type == EntityType.SOURCE_QUESTION) {
 				try (PreparedStatement statement = connection.prepareStatement("""
 						UPDATE source_questions
-						SET source_question_code = ?
+						SET source_question_code = ?,
+						    shared_context_status = ?
 						WHERE id = ?
 						""")) {
 					statement.setString(1, requiredText(values, "source_question_code"));
-					statement.setLong(2, localId);
+					statement.setString(2, sharedContextStatus);
+					statement.setLong(3, localId);
 					requireOne(statement.executeUpdate());
 				}
 			} else {
@@ -152,8 +167,17 @@ final class MasterContributionGraphWriter {
 			releasePermit(connection);
 		}
 		ExchangeRecord actual = content.snapshot(connection, type, localId).record();
-		if (!actual.values().equals(values)) {
-			throw new SQLException("Applied graph differs from approved portable content");
+
+		// Retain strict equality as the authoritative verification gate.
+		// The diagnostic comparison only identifies the mismatch locations.
+		JsonNode actualValues = actual.values();
+		if (!actualValues.equals(values)) {
+			List<String> differences = new ArrayList<>();
+			collectDifferingPaths(values, actualValues, "", differences);
+			throw new SQLException(
+					"Applied graph differs from approved portable content" + System.lineSeparator() + "Record type: "
+							+ type.name() + System.lineSeparator() + "Portable record ID: " + proposed.recordId()
+							+ System.lineSeparator() + "Differing fields: " + String.join(", ", differences));
 		}
 		if (before != null && actual.revisionId().equals(before.revisionId())) {
 			throw new SQLException("Reviewed graph mutation did not advance its revision");
@@ -194,6 +218,37 @@ final class MasterContributionGraphWriter {
 			statement.setLong(1, ownerId);
 			requireOne(statement.executeUpdate());
 		}
+	}
+
+	private void collectDifferingPaths(JsonNode expected, JsonNode actual, String path, List<String> differences) {
+		if (Objects.equals(expected, actual)) {
+			return;
+		}
+		if (expected != null && actual != null && expected.isObject() && actual.isObject()) {
+
+			// Use the union of field names so missing fields on either
+			// side are detected and reported in deterministic order.
+			Set<String> fields = new TreeSet<>();
+			expected.fieldNames().forEachRemaining(fields::add);
+			actual.fieldNames().forEachRemaining(fields::add);
+			for (String field : fields) {
+				String childPath = path.isEmpty() ? field : path + "." + field;
+				collectDifferingPaths(expected.get(field), actual.get(field), childPath, differences);
+			}
+			return;
+		}
+		if (expected != null && actual != null && expected.isArray() && actual.isArray()) {
+
+			// Array order is authoritative for captured content.
+			int length = Math.max(expected.size(), actual.size());
+			for (int index = 0; index < length; index++) {
+				collectDifferingPaths(expected.get(index), actual.get(index), path + "[" + index + "]", differences);
+			}
+			return;
+		}
+
+		// Report locations only, without exposing captured content.
+		differences.add(path.isEmpty() ? "$" : path);
 	}
 
 	private long lastInsertedId(Connection connection) throws SQLException {
@@ -340,6 +395,15 @@ final class MasterContributionGraphWriter {
 			throw new SQLException("Invalid numeric graph field: " + field);
 		}
 		return value.doubleValue();
+	}
+
+	private String requiredSharedContextStatus(JsonNode values) throws SQLException {
+		String value = requiredText(values, "shared_context_status");
+		try {
+			return SharedContextStatus.valueOf(value).name();
+		} catch (IllegalArgumentException invalid) {
+			throw new SQLException("Invalid Source Question shared_context_status", invalid);
+		}
 	}
 
 	private String requiredText(JsonNode values, String field) throws SQLException {
