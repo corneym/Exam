@@ -70,7 +70,7 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 
 			// Hold the background load before deliberately inducing a
 			// failure in the actual JavaFX authority-publication path.
-			LoadGate gate = new LoadGate();
+			LoadGate gate = new LoadGate(workers);
 			AnswerCapturePane answerPane = field(application, "answerCapturePane", AnswerCapturePane.class);
 			try {
 				installRepository(gatedRepository(original, gate));
@@ -102,8 +102,8 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 	void cancellationAndNavigationReleaseProgressWithoutRestoringAuthority(FxRobot robot) throws Exception {
 		DashboardFixture fixture = prepareDashboard(robot);
 		QuestionRepository original = repository();
-		LoadGate cancelled = new LoadGate();
-		LoadGate abandoned = new LoadGate();
+		LoadGate cancelled = new LoadGate(workers);
+		LoadGate abandoned = new LoadGate(workers);
 		try {
 			installRepository(gatedRepository(original, cancelled, abandoned));
 			CompletableFuture<Throwable> cancellation = beginRefresh();
@@ -151,9 +151,9 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 	void overlappingRefreshesPreserveCurrentOwnershipSelectionAndOtherBusyState(FxRobot robot) throws Exception {
 		DashboardFixture fixture = prepareDashboard(robot);
 		QuestionRepository original = repository();
-		LoadGate first = new LoadGate();
-		LoadGate second = new LoadGate();
-		LoadGate third = new LoadGate();
+		LoadGate first = new LoadGate(workers);
+		LoadGate second = new LoadGate(workers);
+		LoadGate third = new LoadGate(workers);
 		ApplicationBusyOverlay overlay = field(application, "applicationBusyOverlay", ApplicationBusyOverlay.class);
 		long overlayRequest = 0L;
 		try {
@@ -219,7 +219,7 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 	void shutdownInvalidatesPendingRefreshAndSuppressesLateCompletion(FxRobot robot) throws Exception {
 		DashboardFixture fixture = prepareDashboard(robot);
 		QuestionRepository original = repository();
-		LoadGate gate = new LoadGate();
+		LoadGate gate = new LoadGate(workers);
 		try {
 			installRepository(gatedRepository(original, gate));
 			CompletableFuture<Throwable> completion = beginRefresh();
@@ -256,8 +256,8 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 	void subjectChangeSupersedesPendingDashboardRefresh(FxRobot robot) throws Exception {
 		DashboardFixture fixture = prepareDashboard(robot);
 		QuestionRepository original = repository();
-		LoadGate chemistry = new LoadGate();
-		LoadGate physics = new LoadGate();
+		LoadGate chemistry = new LoadGate(workers);
+		LoadGate physics = new LoadGate(workers);
 		try {
 			installRepository(gatedRepository(original, chemistry, physics));
 			CompletableFuture<Throwable> obsolete = beginRefresh();
@@ -423,10 +423,10 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 			long examId, long bookletId) {
 	}
 
-	private record LoadGate(CountDownLatch entered, CountDownLatch released) {
+	private record LoadGate(UiTestWorkers workers, CountDownLatch entered, CountDownLatch released) {
 
-		LoadGate() {
-			this(new CountDownLatch(1), new CountDownLatch(1));
+		LoadGate(UiTestWorkers workers) {
+			this(workers, new CountDownLatch(1), new CountDownLatch(1));
 		}
 
 		void awaitEntered() throws InterruptedException {
@@ -434,6 +434,7 @@ class CorpusDashboardRefreshProgressWorkflowTest extends QuestionBankApplication
 		}
 
 		void block() throws InterruptedException {
+			workers.track(released);
 			entered.countDown();
 			if (!released.await(30, TimeUnit.SECONDS)) {
 				throw new AssertionError("Dashboard background worker was not released");

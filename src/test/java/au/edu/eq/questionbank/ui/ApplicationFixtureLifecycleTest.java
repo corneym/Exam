@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +25,7 @@ import javafx.application.Platform;
 import javafx.stage.Stage;
 
 @Tag("ui")
+@Tag("workflow-ui")
 @ExtendWith(ApplicationFixtureExtension.class)
 class ApplicationFixtureLifecycleTest implements PreparedUiFixture {
 

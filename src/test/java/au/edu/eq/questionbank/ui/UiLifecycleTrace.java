@@ -78,8 +78,19 @@ final class UiLifecycleTrace implements AutoCloseable {
 		return report;
 	}
 
+	void failure(String reason, Throwable failure) {
+		try {
+			snapshot(reason + " " + failure.getClass().getSimpleName());
+		} catch (RuntimeException | Error diagnosticFailure) {
+
+			// Diagnostic I/O must never replace the original setup/test/cleanup error.
+			failure.addSuppressed(diagnosticFailure);
+		}
+	}
+
 	synchronized void snapshot(String reason) {
 		write("snapshot reason=" + reason + " phase=" + phase + " elapsedMs=" + elapsed(phaseStarted));
+
 		// Raw stacks stay in the report. Printing sampled renderer frames to stdout
 		// would falsely resemble renderer exceptions to the Windows output gate.
 		StringBuilder dump = new StringBuilder();
@@ -100,8 +111,8 @@ final class UiLifecycleTrace implements AutoCloseable {
 
 	private void write(String message) {
 		try {
-			Files.writeString(report, "t=" + elapsed(started) + "ms thread=" + Thread.currentThread().getName()
-					+ " " + message + System.lineSeparator(), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+			Files.writeString(report, "t=" + elapsed(started) + "ms thread=" + Thread.currentThread().getName() + " "
+					+ message + System.lineSeparator(), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
 		} catch (IOException exception) {
 			throw new UncheckedIOException("Cannot retain lifecycle evidence: " + report, exception);
 		}

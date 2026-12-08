@@ -76,6 +76,11 @@ class EmptySubjectSnapshotDashboardWorkflowTest extends QuestionBankApplicationU
 	@Override
 	@Start
 	void start(Stage stage) throws Exception {
-		super.start(stage, false);
+		super.start(stage);
+	}
+
+	@Override
+	boolean seedCurriculum() {
+		return false;
 	}
 }

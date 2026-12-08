@@ -19,6 +19,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
+import org.testfx.api.FxToolkit;
 import org.testfx.util.WaitForAsyncUtils;
 
 import au.edu.eq.questionbank.ApplicationConfig;
@@ -70,20 +71,41 @@ import javafx.stage.Window;
 @ExtendWith(ApplicationFixtureExtension.class)
 abstract class QuestionBankApplicationUiTestBase implements PreparedUiFixture {
 
-	UiLifecycleTrace lifecycle;
-
-	@Override
-	public void prepareFixture(UiLifecycleTrace trace) {
-		lifecycle = trace;
-	}
-
-	// Test fixtures and collaborators.
+	// Test fixtures and collaborators; each test instance owns its data and workers.
 	QuestionBankApplication application;
 	ApplicationConfig applicationConfig;
 	Path databasePath;
 	Path examPdf;
+	UiLifecycleTrace lifecycle;
 	Path pdfDataRoot;
 	Stage primaryStage;
+	private Path propertiesFile;
+	final UiTestWorkers workers = new UiTestWorkers();
+
+	@Override
+	public void prepareFixture(UiLifecycleTrace trace) throws Exception {
+		if (Platform.isFxApplicationThread()) {
+			throw new IllegalStateException("Prepare the disposable fixture before entering JavaFX startup");
+		}
+		lifecycle = trace;
+		lifecycle.phase("fixture directories");
+		Path testRoot = Files.createTempDirectory("question-bank-ui-");
+		pdfDataRoot = Files.createDirectories(testRoot.resolve("exams"));
+		Path curriculumDataRoot = Files.createDirectories(testRoot.resolve("curriculum"));
+		databasePath = testRoot.resolve("questionbank.db");
+		lifecycle.phase("fixture schema and curriculum");
+		if (seedCurriculum()) {
+			createCurriculumDatabase(databasePath);
+			lifecycle.phase("fixture PDF generation");
+			examPdf = createTwoPagePdf(pdfDataRoot.resolve("exam.pdf"));
+		} else {
+			new SqliteDatabase(databasePath).initialiseSchema();
+			examPdf = null;
+		}
+		applicationConfig = new ApplicationConfig(pdfDataRoot, curriculumDataRoot, databasePath);
+		propertiesFile = testRoot.resolve("questionbank.properties");
+		ApplicationConfig.saveDataRoot(propertiesFile, testRoot);
+	}
 
 	static void closeDialog(FxRobot robot, String dialogTitle) {
 		waitForDialogShowing(robot, dialogTitle);
@@ -621,31 +643,9 @@ abstract class QuestionBankApplicationUiTestBase implements PreparedUiFixture {
 	// TestFX 4.0.18 discovers only declared @Start methods. Each concrete class
 	// supplies a thin forwarding method so the actual setup remains shared here.
 	void start(Stage stage) throws Exception {
-		start(stage, true);
-	}
-
-	void start(Stage stage, boolean seedCurriculum) throws Exception {
-		lifecycle.phase("fixture directories and database on FX");
-		Path testRoot = Files.createTempDirectory("question-bank-ui-");
-		pdfDataRoot = Files.createDirectories(testRoot.resolve("exams"));
-		Path curriculumDataRoot = Files.createDirectories(testRoot.resolve("curriculum"));
-		databasePath = testRoot.resolve("questionbank.db");
-		if (seedCurriculum) {
-			createCurriculumDatabase(databasePath);
-			examPdf = createTwoPagePdf(pdfDataRoot.resolve("exam.pdf"));
-		} else {
-
-			// Initialise the current schema without creating any Subject,
-			// curriculum, examination or capture records.
-			new SqliteDatabase(databasePath).initialiseSchema();
-			examPdf = null;
-		}
-		applicationConfig = new ApplicationConfig(pdfDataRoot, curriculumDataRoot, databasePath);
 		lifecycle.phase("application startup on FX");
 		primaryStage = stage;
 		application = new QuestionBankApplication();
-		Path propertiesFile = testRoot.resolve("questionbank.properties");
-		ApplicationConfig.saveDataRoot(propertiesFile, testRoot);
 		setField(application, "applicationPropertiesFile", propertiesFile);
 
 		// Prevent ordinary TestFX sessions from recording performance data
@@ -664,20 +664,43 @@ abstract class QuestionBankApplicationUiTestBase implements PreparedUiFixture {
 				System.setProperty("eqb.performance.enabled", previousDiagnosticsOverride);
 			}
 		}
-		if (seedCurriculum) {
+		if (seedCurriculum()) {
 			lifecycle.phase("initial PDF on FX");
 			openExamPdfForTest();
 		}
 	}
 
+	boolean seedCurriculum() {
+		return true;
+	}
+
 	@AfterEach
 	void stopApplication() throws Exception {
-		lifecycle.phase("application stop queued");
+		try {
+			if (lifecycle != null) {
+				lifecycle.phase("release and join test workers");
+			}
+			workers.releaseAndJoin();
+		} finally {
+			stopApplication(application, lifecycle);
+		}
+	}
+
+	static void stopApplication(QuestionBankApplication application, UiLifecycleTrace trace) throws Exception {
+		if (application == null) {
+			return;
+		}
+		trace.phase("close remaining windows");
+
+		// Unwind modal event loops before disposing application-owned resources.
+		// TestFX subsequently performs its normal stage/input cleanup as well.
+		FxToolkit.cleanupStages();
+		trace.phase("application stop queued");
 		WaitForAsyncUtils.asyncFx(() -> {
-			lifecycle.phase("application stop on FX");
+			trace.phase("application stop on FX");
 			application.stop();
 			return null;
-		}).get();
+		}).get(FxToolkit.toolkitContext().getSetupTimeoutInMillis(), TimeUnit.MILLISECONDS);
 	}
 
 	ComboBox<Question> unansweredQuestions(FxRobot robot) {

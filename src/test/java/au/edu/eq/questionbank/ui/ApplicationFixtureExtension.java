@@ -13,8 +13,8 @@ final class ApplicationFixtureExtension extends ApplicationExtension
 
 	@Override
 	public void beforeEach(ExtensionContext context) throws Exception {
-		trace = new UiLifecycleTrace(context.getRequiredTestClass().getSimpleName() + "."
-				+ context.getRequiredTestMethod().getName());
+		trace = new UiLifecycleTrace(
+				context.getRequiredTestClass().getSimpleName() + "." + context.getRequiredTestMethod().getName());
 		try {
 			trace.phase("fixture preparation");
 			((PreparedUiFixture) context.getRequiredTestInstance()).prepareFixture(trace);
@@ -22,7 +22,7 @@ final class ApplicationFixtureExtension extends ApplicationExtension
 			super.beforeEach(context);
 			trace.phase("JUnit BeforeEach");
 		} catch (Exception | Error failure) {
-			trace.snapshot("setup failure " + failure.getClass().getSimpleName());
+			trace.failure("setup failure", failure);
 			throw failure;
 		}
 	}
@@ -34,21 +34,25 @@ final class ApplicationFixtureExtension extends ApplicationExtension
 
 	@Override
 	public void afterTestExecution(ExtensionContext context) {
-		context.getExecutionException().ifPresent(failure -> trace.snapshot("test failure " + failure.getClass().getSimpleName()));
+		context.getExecutionException().ifPresent(failure -> trace.failure("test failure", failure));
 		trace.phase("JUnit AfterEach");
 	}
 
 	@Override
 	public void afterEach(ExtensionContext context) throws Exception {
-		try {
-			trace.phase("TestFX cleanup");
-			super.afterEach(context);
-			context.getExecutionException().ifPresent(failure -> trace.snapshot("lifecycle failure " + failure.getClass().getSimpleName()));
-		} catch (Exception | Error failure) {
-			trace.snapshot("cleanup failure " + failure.getClass().getSimpleName());
-			throw failure;
-		} finally {
-			trace.close();
+		try (UiLifecycleTrace current = trace) {
+			try {
+				if (current != null) {
+					context.getExecutionException().ifPresent(failure -> current.failure("lifecycle failure", failure));
+					current.phase("TestFX cleanup");
+				}
+				super.afterEach(context);
+			} catch (Exception | Error failure) {
+				if (current != null) {
+					current.failure("cleanup failure", failure);
+				}
+				throw failure;
+			}
 		}
 	}
 }

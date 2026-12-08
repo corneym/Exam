@@ -1,8 +1,11 @@
 package au.edu.eq.questionbank.ui;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -39,5 +42,17 @@ class UiLifecycleTraceTest {
 			assertTrue(report.contains("snapshot reason=controlled failure phase=startup"));
 			assertTrue(report.contains("UiLifecycleTraceTest.failureSnapshotRetainsPhaseAndStacks"));
 		}
+	}
+
+	@Test
+	void diagnosticIoFailureDoesNotReplaceOriginalFailure() throws Exception {
+		UiLifecycleTrace trace = new UiLifecycleTrace(directory, "unwritable", Duration.ofDays(1));
+		Files.delete(trace.report());
+		Files.createDirectory(trace.report());
+		IllegalStateException original = new IllegalStateException("original startup failure");
+		trace.failure("setup", original);
+		assertEquals(1, original.getSuppressed().length);
+		assertTrue(original.getSuppressed()[0] instanceof UncheckedIOException);
+		assertThrows(UncheckedIOException.class, trace::close);
 	}
 }

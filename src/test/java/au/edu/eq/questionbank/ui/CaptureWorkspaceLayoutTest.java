@@ -3000,7 +3000,8 @@ class CaptureWorkspaceLayoutTest extends QuestionBankApplicationUiTestBase {
 			super.stopApplication();
 		} finally {
 			if (primaryStage != null) {
-				WaitForAsyncUtils.asyncFx(primaryStage::close).get();
+				WaitForAsyncUtils.asyncFx(primaryStage::close).get(FxToolkit.toolkitContext().getSetupTimeoutInMillis(),
+						TimeUnit.MILLISECONDS);
 			}
 		}
 	}

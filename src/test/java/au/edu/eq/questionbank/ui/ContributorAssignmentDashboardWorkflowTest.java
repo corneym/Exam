@@ -111,20 +111,50 @@ import javafx.stage.Window;
 @ExtendWith(ApplicationFixtureExtension.class)
 class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 
-	private UiLifecycleTrace lifecycle;
-
-	@Override
-	public void prepareFixture(UiLifecycleTrace trace) {
-		lifecycle = trace;
-	}
-
 	private QuestionBankApplication application;
+	private Path assignmentArchive;
 	private UUID assignmentId;
 	private ApplicationConfig contributor;
+	private UiLifecycleTrace lifecycle;
 	private Stage primaryStage;
-	private Path assignmentArchive;
+	private Path propertiesFile;
+	private final UiTestWorkers workers = new UiTestWorkers();
 
-	private static void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
+	@Override
+	public void prepareFixture(UiLifecycleTrace trace) throws Exception {
+		if (Platform.isFxApplicationThread()) {
+			throw new IllegalStateException("Prepare the disposable fixture before entering JavaFX startup");
+		}
+		lifecycle = trace;
+		lifecycle.phase("fixture directories");
+		Path root = Files.createTempDirectory("contributor-dashboard-workflow-");
+		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
+		contributor = ApplicationConfig.fromDataRoot(root.resolve("contributor"));
+		Files.createDirectories(coordinator.dataRoot());
+		Files.createDirectories(contributor.dataRoot());
+		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
+		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
+		lifecycle.phase("fixture coordinator schema");
+		master.initialiseSchema();
+		lifecycle.phase("fixture contributor schema");
+		worker.initialiseSchema();
+		lifecycle.phase("fixture master PDF and records");
+		prepareMaster(master, coordinator.dataRoot());
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		assignmentId = UUID.randomUUID();
+		assignmentArchive = root.resolve("biology-assignment.examwork");
+		var request = new WorkAssignmentExporter.Request(exam, assignmentId, UUID.randomUUID(), "Test Contributor",
+				false, assignmentArchive);
+		lifecycle.phase("fixture assignment issuance");
+		new WorkAssignmentIssuanceService(master, new ManagedDataLayout(coordinator.dataRoot())).issue(request);
+		lifecycle.phase("fixture assignment installation");
+		new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive);
+		propertiesFile = root.resolve("questionbank.properties");
+		ApplicationConfig.saveDataRoot(propertiesFile, contributor.dataRoot());
+	}
+
+	private void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
+		workers.track(release);
 		entered.countDown();
 		try {
 			if (!release.await(30, TimeUnit.SECONDS)) {
@@ -1513,26 +1543,7 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 
 	@Start
 	void start(Stage stage) throws Exception {
-		lifecycle.phase("fixture directories and schemas on FX");
 		primaryStage = stage;
-		Path root = Files.createTempDirectory("contributor-dashboard-workflow-");
-		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
-		contributor = ApplicationConfig.fromDataRoot(root.resolve("contributor"));
-		Files.createDirectories(coordinator.dataRoot());
-		Files.createDirectories(contributor.dataRoot());
-		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
-		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
-		master.initialiseSchema();
-		worker.initialiseSchema();
-		prepareMaster(master, coordinator.dataRoot());
-		lifecycle.phase("assignment issuance and installation on FX");
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		assignmentId = UUID.randomUUID();
-		assignmentArchive = root.resolve("biology-assignment.examwork");
-		var request = new WorkAssignmentExporter.Request(exam, assignmentId, UUID.randomUUID(), "Test Contributor",
-				false, assignmentArchive);
-		new WorkAssignmentIssuanceService(master, new ManagedDataLayout(coordinator.dataRoot())).issue(request);
-		new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive);
 		application = new QuestionBankApplication();
 		lifecycle.phase("application startup on FX");
 		startDesktopApplication(application);
@@ -1540,13 +1551,14 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 
 	@AfterEach
 	void stopApplication() throws Exception {
-		lifecycle.phase("application stop queued");
-		if (application != null) {
-			WaitForAsyncUtils.asyncFx(() -> {
-				lifecycle.phase("application stop on FX");
-				application.stop();
-				return null;
-			}).get();
+		try {
+			lifecycle.phase("release and join test workers");
+
+			// A released latch is not proof that its worker has finished or queued
+			// its completion callback. Join off FX before application disposal.
+			workers.releaseAndJoin();
+		} finally {
+			QuestionBankApplicationUiTestBase.stopApplication(application, lifecycle);
 		}
 	}
 
@@ -2088,7 +2100,18 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		Method startup = QuestionBankApplication.class.getDeclaredMethod("startApplication", Stage.class,
 				ApplicationConfig.class);
 		startup.setAccessible(true);
-		startup.invoke(instance, primaryStage, contributor);
+		QuestionBankApplicationUiTestBase.setField(instance, "applicationPropertiesFile", propertiesFile);
+		String previousDiagnosticsOverride = System.getProperty("eqb.performance.enabled");
+		try {
+			System.setProperty("eqb.performance.enabled", "false");
+			startup.invoke(instance, primaryStage, contributor);
+		} finally {
+			if (previousDiagnosticsOverride == null) {
+				System.clearProperty("eqb.performance.enabled");
+			} else {
+				System.setProperty("eqb.performance.enabled", previousDiagnosticsOverride);
+			}
+		}
 	}
 
 	private void startInstallation(FxRobot robot, Task<WorkAssignmentInstallationCoordinator.Result> task) {
