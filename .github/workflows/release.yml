@@ -124,7 +124,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '27'
-          cache: maven
+      - name: Cache Maven workload
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-release-static-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', 'config/eclipse-java-formatter.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-release-static-v1-
       - name: Enforce formatting
         run: bash ./mvnw --batch-mode spotless:check
       - name: Generate strict Javadoc
@@ -183,7 +191,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '27'
-          cache: maven
+
+      - name: Cache Maven workload
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-windows-monocle-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', '.github/workflows/windows-ui-diagnostic.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-windows-monocle-v1-
       - name: Execute isolated Windows Monocle UI suite
         shell: pwsh
         env:
@@ -216,7 +233,16 @@ jobs:
           distribution: temurin
           java-version: '27'
           java-package: 'jdk+jmods'
-          cache: maven
+
+      - name: Cache Maven workload
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-windows-msi-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', '.github/workflows/windows-msi-check.yml', 'scripts/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-windows-msi-v1-
 
       - name: Run release-version regression tests
         shell: pwsh

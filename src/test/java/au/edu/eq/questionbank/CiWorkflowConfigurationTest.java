@@ -21,6 +21,18 @@ class CiWorkflowConfigurationTest {
 		assertEquals(size, Pattern.compile("(?m)^\\s+suite: ").matcher(strategy).results().count());
 	}
 
+	private static void assertWorkloadCache(String job, String workload, String hash) {
+		String prefix = "${{ runner.os }}-${{ runner.arch }}-maven-" + workload + "-";
+		assertEquals(
+				List.of("      - name: Cache Maven workload", "        uses: actions/cache@v5", "        with:",
+						"          path: |", "            ~/.m2/repository", "            ~/.m2/wrapper/dists",
+						"          key: " + prefix + hash, "          restore-keys: |", "            " + prefix),
+				step(job, "Cache Maven workload"));
+		assertFalse(job.contains("cache: maven"));
+		assertTrue(job.indexOf("uses: actions/checkout@") < job.indexOf("uses: actions/setup-java@"));
+		assertTrue(job.indexOf("uses: actions/setup-java@") < job.indexOf("uses: actions/cache@"));
+	}
+
 	private static List<String> lines(String text) {
 		return text.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#")).toList();
 	}
@@ -182,6 +194,39 @@ class CiWorkflowConfigurationTest {
 				"group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.source_ref && github.run_id || '' }}",
 				"cancel-in-progress: ${{ !inputs.source_ref }}"), lines(section(workflow("ci.yml"), "concurrency", 0)));
 		assertTrue(section(workflow("release.yml"), "concurrency", 0).contains("cancel-in-progress: false"));
+	}
+
+	@Test
+	void remainingWorkflowsUseSeparateCompatibleMavenCaches() throws Exception {
+		String codeql = section(workflow("codeql.yml"), "analyze", 2);
+		String release = workflow("release.yml");
+		String staticChecks = section(release, "static-checks", 2);
+		String releaseUi = section(release, "windows-ui", 2);
+		String releaseMsi = section(release, "build-msi", 2);
+		String diagnosticUi = section(workflow("windows-ui-diagnostic.yml"), "windows-ui", 2);
+		String diagnosticMsi = section(workflow("windows-msi-check.yml"), "build-unsigned-msi", 2);
+		String codeqlHash = "${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/codeql.yml') }}";
+		String staticHash = "${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', "
+				+ "'config/eclipse-java-formatter.xml') }}";
+		String windowsUiHash = "${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', "
+				+ "'.github/workflows/windows-ui-diagnostic.yml') }}";
+		String windowsMsiHash = "${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', "
+				+ "'.github/workflows/windows-msi-check.yml', 'scripts/**') }}";
+		assertWorkloadCache(codeql, "codeql-compile-v1", codeqlHash);
+		assertWorkloadCache(staticChecks, "release-static-v1", staticHash);
+
+		// Release and diagnostic jobs share a cache only when they use the same
+		// workload.
+		for (String job : List.of(releaseUi, diagnosticUi)) {
+			assertWorkloadCache(job, "windows-monocle-v1", windowsUiHash);
+			assertTrue(job.indexOf("uses: actions/cache@") < job.indexOf("-Pheadless-ui-tests"));
+		}
+		for (String job : List.of(releaseMsi, diagnosticMsi)) {
+			assertWorkloadCache(job, "windows-msi-v1", windowsMsiHash);
+			assertTrue(job.indexOf("uses: actions/cache@") < job.indexOf("package-windows-app-image.ps1"));
+		}
+		assertTrue(codeql.indexOf("uses: actions/cache@") < codeql.indexOf("uses: github/codeql-action/init@"));
+		assertTrue(staticChecks.indexOf("uses: actions/cache@") < staticChecks.indexOf("spotless:check"));
 	}
 
 	@Test

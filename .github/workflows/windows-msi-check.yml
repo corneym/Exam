@@ -24,7 +24,15 @@ jobs:
           distribution: temurin
           java-version: '27'
           java-package: 'jdk+jmods'
-          cache: maven
+      - name: Cache Maven workload
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-windows-msi-v1-${{ hashFiles('pom.xml', '.mvn/**', '.github/workflows/release.yml', '.github/workflows/windows-msi-check.yml', 'scripts/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-windows-msi-v1-
 
       - name: Install pinned WiX Toolset 7
         shell: pwsh
