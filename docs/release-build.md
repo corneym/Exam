@@ -15,7 +15,7 @@ The MSI includes the application and a private Java runtime, not the user's data
 | `.github/workflows/ci.yml` | Partitioned Linux non-UI and JavaFX regression testing; callable from the release workflow |
 | `.github/workflows/codeql.yml` | Java security and quality scan |
 | `.github/workflows/windows-msi-check.yml` | Separate manually triggered Windows packaging check, not production publication |
-| `scripts/package-windows-app-image.ps1` | Java 25 application image |
+| `scripts/package-windows-app-image.ps1` | Java 27 application image |
 | `scripts/package-windows-installer.ps1` | Windows MSI from the application image |
 | `scripts/release-version.ps1` and `scripts/test-release-version.ps1` | Version validation, comparison and regression checks |
 | `scripts/build-release.ps1` | Alternative local release build and local archive management; not the normal production publication path |
@@ -64,7 +64,7 @@ Before packaging, the workflow requires:
 - Fifteen separate Windows headless JavaFX UI partitions using Monocle, matching the Linux UI partitions and Maven headless profile.
 - Spotless and strict Javadoc generation (`failOnWarnings=true`).
 
-The Windows packaging job runs release-version regression tests, installs pinned WiX 7.0.0 and its Util extension, builds a fresh Java 25 application image with jmods and packages that image into an MSI. It checks the matching POM/tag/installer filename and versioned JAR, the existence of the launcher, the expected unsigned status of the MSI and launcher, and the unchanged launcher SHA-256 across packaging.
+The Windows packaging job runs release-version regression tests, installs pinned WiX 7.0.0 and its Util extension, builds a fresh Java 27 application image with jmods and packages that image into an MSI. It checks the matching POM/tag/installer filename and versioned JAR, the existence of the launcher, the expected unsigned status of the MSI and launcher, and the unchanged launcher SHA-256 across packaging.
 
 The workflow uploads a candidate named `release-candidate-vMAJOR.MINOR.PATCH` for 30 days containing one MSI, `SHA256SUMS.txt` and `RELEASE-PROVENANCE.txt`. The provenance records source commit, version, tag, workflow, MSI and launcher hashes and signing state. The publication job downloads this exact candidate and verifies its checksum again.
 

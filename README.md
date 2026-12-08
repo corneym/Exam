@@ -2,7 +2,7 @@
 
 **Exam Question Bank** is a Windows desktop application for collecting, organising and reusing examination questions and associated marking material. It was developed for secondary-school science teaching, initially with Chemistry, while keeping the data model and workflows subject-neutral.
 
-The application is written in Java 25 with JavaFX. It maintains a local SQLite question bank and packages its own Java runtime in a Windows MSI installer.
+The application is written in Java 27 with JavaFX. It maintains a local SQLite question bank and packages its own Java runtime in a Windows MSI installer.
 
 ## Download and installation
 
@@ -61,7 +61,7 @@ The data root can be configured within the application. Back up your data before
 
 Prerequisites for development:
 
-- Windows for MSI packaging; JDK 25 for compilation and development.
+- Windows for MSI packaging; JDK 27 for compilation and development.
 - Git and the included Maven Wrapper.
 - WiX Toolset for Windows MSI creation.
 
