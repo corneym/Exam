@@ -1704,11 +1704,10 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 			return null;
 		}).get();
 		Node applicationRoot = primaryStage.getScene().getRoot();
-		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
-				() -> nodePresentOnFx(robot, applicationRoot, "#corpus-dashboard-manage-exam-assets"));
-		Button manageExamAssets = lookupOnFx(robot, applicationRoot, "#corpus-dashboard-manage-exam-assets",
-				Button.class);
-		robot.interact(manageExamAssets::fire);
+
+		// Dashboard publication is asynchronous. Activate the current control
+		// only after the authority refresh has enabled navigation.
+		fireReadyControl(robot, "#corpus-dashboard-manage-exam-assets");
 		WaitForAsyncUtils.waitFor(TIMEOUT, TimeUnit.SECONDS,
 				() -> nodePresentOnFx(robot, applicationRoot, "#exam-assets-workspace"));
 		CheckBox legacyImport = lookupOnFx(robot, applicationRoot, "#exam-assets-legacy-import", CheckBox.class);
