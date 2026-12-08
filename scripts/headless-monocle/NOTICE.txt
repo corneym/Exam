@@ -1,0 +1,17 @@
+Exam Question Bank issue #399: local Windows headless TEST dependency only.
+Based on org.testfx:openjfx-monocle:21.0.2 from Maven Central.
+Upstream project: https://github.com/TestFX/Monocle
+Licence: GNU GPL version 2 with the Classpath exception; see LICENSE.
+Original source copyright notices are retained without alteration.
+LICENSE copied from TestFX/Monocle jdk-21, Git blob
+b40a0f457d75c638172ceb89da9b91d17c7b7fe3.
+
+Modified 2026-12-08 for Exam Question Bank issue #399:
+Framebuffer.composePixels uses a duplicate of the incoming buffer, preserving
+ByteBuffer byte order, so compositing cannot change the caller's position/limit.
+This is a local correction, not an upstream Monocle release. The Classpath
+exception is retained for this modification. No warranty is provided.
+
+The generated jar includes the complete upstream Java sources (with the corrected
+Framebuffer.java) under META-INF/monocle-source/, together with this notice and
+the licence. The build script and pinned input hashes are retained in the project.
