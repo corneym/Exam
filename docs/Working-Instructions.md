@@ -184,7 +184,7 @@ The following rules supplement all preceding Java code-change instructions. They
 
 7. Explicitly identify the outer class or nested class that owns each test method. Verify package visibility of helper classes before referencing them in code.
 
-8. Finish every batch with a `### Verification` heading and complete, copyable Maven test commands.
+8. Finish every batch with a `### Verification` heading and complete, copyable test commands. Use Maven for non-UI tests and the approved Windows headless test wrapper for UI tests, as specified under Implementation workflow.
 
 9. If a correction is required, reproduce the affected code and all outstanding verification commands rather than relying on an earlier response being visible.
 
@@ -387,8 +387,55 @@ When producing code, add Javadoc where required for public API and add algorithm
 
 After each code slice, tell me exactly which test command to run. If it is a UI test, use the headless command.
 
-UI test commands: Always provide Maven commands using the project's -Pheadless-ui-tests profile. The user runs Maven from Git Bash in Eclipse on Windows. Do not provide xvfb-run commands or ordinary desktop UI test commands. Use the existing Maven configuration rather than inventing test execution flags.
-Do not test beyond what the slice requires. Avoid unnecessarily running very large test classes that take minutes.
+### Mandatory Windows headless UI verification
+
+Following Issue #399, all Windows headless UI verification must use the project's approved test wrapper.
+
+The wrapper builds and loads the corrected Monocle dependency, executes the existing Maven headless profile, preserves complete process output and fails verification if background rendering exceptions are detected.
+
+The user executes commands from Git Bash in Eclipse on Windows, with Java 27 configured through JAVA_HOME and PowerShell 7.2 or later installed.
+
+For an individual UI test class:
+
+```bash
+pwsh -NoProfile -File ./scripts/test-headless-ui.ps1 -Test DescriptorComboBoxSupportTest
+```
+
+For an individual UI test method:
+
+```bash
+pwsh -NoProfile -File ./scripts/test-headless-ui.ps1 -Test "DescriptorComboBoxSupportTest#selectedDescriptionWrapsAndResizesWithAvailableWidth"
+```
+
+For a complete UI test partition:
+
+```bash
+pwsh -NoProfile -File ./scripts/test-headless-ui.ps1 -Suite FastUITests.java
+```
+
+For the complete headless UI test suite:
+
+```bash
+pwsh -NoProfile -File ./scripts/test-headless-ui.ps1
+```
+
+Mandatory requirements:
+
+- Always provide wrapper commands for Windows UI test verification.
+- Substitute the actual test class, method or suite relevant to the implementation batch.
+- Prefer focused tests over complete partitions wherever practical.
+- Never routinely require the complete local UI test suite. Use the existing parallel GitHub Actions workflows for comprehensive verification.
+- Do not provide direct Maven headless UI test commands except for explicitly identified diagnostic investigations, because they bypass the Monocle correction and rendering exception detector.
+- Do not provide xvfb-run commands or ordinary desktop UI test commands for local automated verification.
+- Continue using ordinary Maven commands for non-UI tests, Spotless and Javadoc verification.
+- Treat any rendering exception detected by the wrapper as a verification failure, regardless of JUnit results.
+- Do not suppress rendering exceptions, weaken assertions or remove legitimate pointer and gesture tests.
+- Preserve Linux Xvfb CI and existing test-suite partitioning.
+- Do not modify the pinned Monocle correction without reviewing the dependency compatibility and removal requirements documented in `docs/headless-testing.md`.
+
+Consult `docs/headless-testing.md` for the authoritative headless testing configuration, diagnostic procedures and correction removal strategy.
+
+These requirements take precedence over any conflicting test execution instructions elsewhere in this document.
 
 If I report that the tests are green, continue to the next logical slice only after checking the acceptance criteria.
 
