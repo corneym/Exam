@@ -1901,6 +1901,7 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 		super.start(stage);
 	}
 
+	@Test
 	void unchangedSharedContextPreviewSurvivesContentChangesAndReleasesOnToggle(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot);
 		TextField questionCode = lookup(robot, "#question-code", TextField.class);

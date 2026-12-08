@@ -881,6 +881,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 				QuestionRepository.class.getClassLoader(), new Class<?>[] { QuestionRepository.class },
 				(_, method, arguments) -> {
 					if ("findAll".equals(method.getName()) && failFirstRead.compareAndSet(true, false)) {
+						workers.track(releaseWorker);
 						workerStarted.countDown();
 						if (!releaseWorker.await(TIMEOUT, TimeUnit.SECONDS)) {
 							throw new IllegalStateException("Test worker was not released");
@@ -2636,6 +2637,7 @@ class CorpusDashboardWorkflowTest extends QuestionBankApplicationUiTestBase {
 		CountDownLatch releaseWorker = new CountDownLatch(1);
 		CountDownLatch workerFinished = new CountDownLatch(1);
 		Task<ExamWorkManifest> task = new ApplicationBackgroundTask<>(() -> {
+			workers.track(releaseWorker);
 			workerStarted.countDown();
 			try {
 

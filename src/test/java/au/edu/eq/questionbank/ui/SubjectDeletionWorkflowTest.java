@@ -45,12 +45,22 @@ class SubjectDeletionWorkflowTest extends QuestionBankApplicationUiTestBase {
 	private Path propertiesFile;
 
 	@Override
-	@Start
-	void start(Stage stage) throws Exception {
-		super.start(stage, false);
+	public void prepareFixture(UiLifecycleTrace trace) throws Exception {
+		super.prepareFixture(trace);
 		propertiesFile = applicationConfig.dataRoot().resolve("test-options.properties");
 		ApplicationConfig.saveDataRoot(propertiesFile, applicationConfig.dataRoot());
+	}
+
+	@Override
+	@Start
+	void start(Stage stage) throws Exception {
+		super.start(stage);
 		setField(application, "applicationPropertiesFile", propertiesFile);
+	}
+
+	@Override
+	boolean seedCurriculum() {
+		return false;
 	}
 
 	@Test

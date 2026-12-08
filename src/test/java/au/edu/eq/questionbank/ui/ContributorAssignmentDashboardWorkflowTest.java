@@ -33,13 +33,15 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.api.FxRobot;
-import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
 import au.edu.eq.questionbank.ApplicationConfig;
+import au.edu.eq.questionbank.LegacyImportPreferences;
 import au.edu.eq.questionbank.ManagedDataLayout;
 import au.edu.eq.questionbank.TestPdf;
+import au.edu.eq.questionbank.diagnostics.PerformanceDiagnosticsPreferences;
+import au.edu.eq.questionbank.diagnostics.PerformanceRecorder;
 import au.edu.eq.questionbank.model.Answer;
 import au.edu.eq.questionbank.model.AnswerFile;
 import au.edu.eq.questionbank.model.CurriculumLevel;
@@ -109,16 +111,52 @@ import javafx.stage.Window;
 
 @Tag("ui")
 @Tag("workflow-ui")
-@ExtendWith(ApplicationExtension.class)
-class ContributorAssignmentDashboardWorkflowTest {
+@ExtendWith(ApplicationFixtureExtension.class)
+class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 
 	private QuestionBankApplication application;
+	private Path assignmentArchive;
 	private UUID assignmentId;
 	private ApplicationConfig contributor;
+	private UiLifecycleTrace lifecycle;
 	private Stage primaryStage;
-	private Path assignmentArchive;
+	private Path propertiesFile;
+	private final UiTestWorkers workers = new UiTestWorkers();
 
-	private static void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
+	@Override
+	public void prepareFixture(UiLifecycleTrace trace) throws Exception {
+		if (Platform.isFxApplicationThread()) {
+			throw new IllegalStateException("Prepare the disposable fixture before entering JavaFX startup");
+		}
+		lifecycle = trace;
+		lifecycle.phase("fixture directories");
+		Path root = Files.createTempDirectory("contributor-dashboard-workflow-");
+		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
+		contributor = ApplicationConfig.fromDataRoot(root.resolve("contributor"));
+		Files.createDirectories(coordinator.dataRoot());
+		Files.createDirectories(contributor.dataRoot());
+		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
+		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
+		lifecycle.phase("fixture coordinator schema");
+		master.initialiseSchema();
+		lifecycle.phase("fixture contributor schema");
+		worker.initialiseSchema();
+		lifecycle.phase("fixture master PDF and records");
+		prepareMaster(master, coordinator.dataRoot());
+		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
+		assignmentId = UUID.randomUUID();
+		assignmentArchive = root.resolve("biology-assignment.examwork");
+		var request = new WorkAssignmentExporter.Request(exam, assignmentId, UUID.randomUUID(), "Test Contributor",
+				false, assignmentArchive);
+		lifecycle.phase("fixture assignment issuance");
+		new WorkAssignmentIssuanceService(master, new ManagedDataLayout(coordinator.dataRoot())).issue(request);
+		lifecycle.phase("fixture assignment installation");
+		new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive);
+		prepareApplicationProperties(contributor);
+	}
+
+	private void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
+		workers.track(release);
 		entered.countDown();
 		try {
 			if (!release.await(30, TimeUnit.SECONDS)) {
@@ -1161,15 +1199,21 @@ class ContributorAssignmentDashboardWorkflowTest {
 		});
 
 		// Restart against the same contributor installation.
+		// Saved options must survive preparation, while diagnostics stay disabled.
+		LegacyImportPreferences.save(propertiesFile, true);
+		PerformanceDiagnosticsPreferences.save(propertiesFile, true);
+		prepareApplicationProperties(contributor);
 		robot.interact(() -> {
 			try {
 				application.stop();
 				application = new QuestionBankApplication();
-				startDesktopApplication(application);
+				startDesktopApplication(contributor);
 			} catch (Exception failure) {
 				throw new IllegalStateException(failure);
 			}
 		});
+		assertTrue(LegacyImportPreferences.load(propertiesFile));
+		assertTrue(PerformanceDiagnosticsPreferences.load(propertiesFile));
 		awaitAssignedDashboard(robot);
 		Label restoredSubject = robot.lookup("#working-subject-value").queryAs(Label.class);
 		assertEquals("Biology", restoredSubject.getText());
@@ -1508,34 +1552,21 @@ class ContributorAssignmentDashboardWorkflowTest {
 	@Start
 	void start(Stage stage) throws Exception {
 		primaryStage = stage;
-		Path root = Files.createTempDirectory("contributor-dashboard-workflow-");
-		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
-		contributor = ApplicationConfig.fromDataRoot(root.resolve("contributor"));
-		Files.createDirectories(coordinator.dataRoot());
-		Files.createDirectories(contributor.dataRoot());
-		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
-		SqliteDatabase worker = new SqliteDatabase(contributor.databasePath());
-		master.initialiseSchema();
-		worker.initialiseSchema();
-		prepareMaster(master, coordinator.dataRoot());
-		Exam exam = new Exam(31, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2025, "External Assessment");
-		assignmentId = UUID.randomUUID();
-		assignmentArchive = root.resolve("biology-assignment.examwork");
-		var request = new WorkAssignmentExporter.Request(exam, assignmentId, UUID.randomUUID(), "Test Contributor",
-				false, assignmentArchive);
-		new WorkAssignmentIssuanceService(master, new ManagedDataLayout(coordinator.dataRoot())).issue(request);
-		new WorkAssignmentInstallationCoordinator(contributor).install(assignmentArchive);
 		application = new QuestionBankApplication();
-		startDesktopApplication(application);
+		lifecycle.phase("application startup on FX");
+		startDesktopApplication(contributor);
 	}
 
 	@AfterEach
 	void stopApplication() throws Exception {
-		if (application != null) {
-			WaitForAsyncUtils.asyncFx(() -> {
-				application.stop();
-				return null;
-			}).get();
+		try {
+			lifecycle.phase("release and join test workers");
+
+			// A released latch is not proof that its worker has finished or queued
+			// its completion callback. Join off FX before application disposal.
+			workers.releaseAndJoin();
+		} finally {
+			QuestionBankApplicationUiTestBase.stopApplication(application, lifecycle);
 		}
 	}
 
@@ -2043,13 +2074,21 @@ class ContributorAssignmentDashboardWorkflowTest {
 		acknowledgeDialog(robot, "Work Package Removed", "The unchanged assignment was removed");
 	}
 
-	private void restartForContributionImportTest(FxRobot robot, ApplicationConfig config, Subject subject) {
+	private void prepareApplicationProperties(ApplicationConfig config) throws Exception {
+		assertFalse(Platform.isFxApplicationThread(), "Prepare disposable preferences before FX startup");
+		propertiesFile = config.dataRoot().resolve("questionbank.properties");
+		ApplicationConfig.saveDataRoot(propertiesFile, config.dataRoot());
+		assertEquals(config, ApplicationConfig.load(propertiesFile));
+	}
+
+	private void restartForContributionImportTest(FxRobot robot, ApplicationConfig config, Subject subject)
+			throws Exception {
+		prepareApplicationProperties(config);
 		robot.interact(() -> {
 			try {
 				application.stop();
 				application = new QuestionBankApplication();
-				invoke("startApplication", new Class<?>[] { Stage.class, ApplicationConfig.class }, primaryStage,
-						config);
+				startDesktopApplication(config);
 				if (subject != null) {
 					field("curriculumSelectorPane", CurriculumSelectorPane.class).selectSubject(subject);
 				}
@@ -2073,11 +2112,29 @@ class ContributorAssignmentDashboardWorkflowTest {
 		}
 	}
 
-	private void startDesktopApplication(QuestionBankApplication instance) throws Exception {
+	private void startDesktopApplication(ApplicationConfig config) throws Exception {
+		assertEquals(config.dataRoot(), propertiesFile.getParent());
+		assertEquals(config, ApplicationConfig.load(propertiesFile));
 		Method startup = QuestionBankApplication.class.getDeclaredMethod("startApplication", Stage.class,
 				ApplicationConfig.class);
 		startup.setAccessible(true);
-		startup.invoke(instance, primaryStage, contributor);
+		setField("applicationPropertiesFile", propertiesFile);
+		String previousDiagnosticsOverride = System.getProperty("eqb.performance.enabled");
+		try {
+			System.setProperty("eqb.performance.enabled", "false");
+			startup.invoke(application, primaryStage, config);
+		} finally {
+			if (previousDiagnosticsOverride == null) {
+				System.clearProperty("eqb.performance.enabled");
+			} else {
+				System.setProperty("eqb.performance.enabled", previousDiagnosticsOverride);
+			}
+		}
+		assertEquals(previousDiagnosticsOverride, System.getProperty("eqb.performance.enabled"));
+		assertEquals(propertiesFile, field("applicationPropertiesFile", Path.class));
+		assertEquals(config, field("applicationConfig", ApplicationConfig.class));
+		assertEquals(LegacyImportPreferences.load(propertiesFile), field("legacyImportEnabled", Boolean.class));
+		assertFalse(field("performanceRecorder", PerformanceRecorder.class).isEnabled());
 	}
 
 	private void startInstallation(FxRobot robot, Task<WorkAssignmentInstallationCoordinator.Result> task) {

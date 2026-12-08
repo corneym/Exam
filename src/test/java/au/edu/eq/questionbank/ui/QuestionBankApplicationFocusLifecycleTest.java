@@ -3,9 +3,12 @@ package au.edu.eq.questionbank.ui;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import java.util.concurrent.TimeUnit;
+
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testfx.api.FxRobot;
+import org.testfx.api.FxToolkit;
 import org.testfx.framework.junit5.Start;
 import org.testfx.util.WaitForAsyncUtils;
 
@@ -36,10 +39,11 @@ class QuestionBankApplicationFocusLifecycleTest extends QuestionBankApplicationU
 
 			// Create the next fixture using the same TestFX Stage.
 			// The final fixture is closed by the inherited @AfterEach.
+			prepareFixture(lifecycle);
 			WaitForAsyncUtils.asyncFx(() -> {
 				super.start(reusedStage);
 				return null;
-			}).get();
+			}).get(FxToolkit.toolkitContext().getSetupTimeoutInMillis(), TimeUnit.MILLISECONDS);
 			WaitForAsyncUtils.waitForFxEvents();
 		}
 		assertNotNull(field(application, "primaryStageFocusRegistration", FocusRefreshRegistration.class));

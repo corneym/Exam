@@ -9,6 +9,6 @@ import org.junit.platform.suite.api.Suite;
 @Suite
 @SelectPackages("au.edu.eq.questionbank")
 @IncludeTags("ui")
-@IncludeClassNamePatterns(".*(ApplicationLifecycleWorkflowTest|QuestionBankApplicationFocusLifecycleTest|SaveShortcutTest)")
+@IncludeClassNamePatterns(".*(ApplicationLifecycleWorkflowTest|ApplicationFixtureLifecycleTest|QuestionBankApplicationFocusLifecycleTest|SaveShortcutTest)")
 public class WorkflowLifecycleTests {
 }
