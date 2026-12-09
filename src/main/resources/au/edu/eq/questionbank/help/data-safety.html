@@ -90,6 +90,41 @@
 			</p>
 		</section>
 
+		<section id="exam-deletion">
+			<h2>Exam deletion backups and recovery</h2>
+			<p>
+				<a href="exam-assets.html">Whole-Exam deletion</a> creates a verified full
+				backup beneath <code>backups/pre-exam-deletion/&lt;operation UUID&gt;/</code>
+				in the application data root. The completion message gives the exact path.
+				Preserve an independent copy outside the active data root if needed.
+			</p>
+			<p class="warning">
+				A full restore replaces the entire installation and can replace later work;
+				it is not an Exam-only undo.
+			</p>
+			<p>
+				Database deletion commits with an exact managed-file inventory. Startup
+				retries interrupted cleanup. Changed files, files with live references and
+				files within a replacement Exam's directory are preserved. The completion
+				message reports pending cleanup; restart to retry and see recovery details.
+				Surviving Exams and unrelated Subjects remain available.
+			</p>
+			<p>
+				Keep the backup and resolve the reported ownership or changed-file conflict
+				before retrying. For an unreferenced changed file, preserve it outside the
+				application data root or restore its original bytes from the backup, then
+				restart. Do not move files used by another Subject or a surviving Exam.
+				Do not edit deletion evidence manually. Empty directories outside the
+				selected Exam directory may remain.
+			</p>
+			<p>
+				Deleting an authoritative Exam permanently retires its portable identities.
+				Creating an Exam with the same metadata creates new identities. Old packages
+				cannot replay or reinstate retired identities. Recovery of the deleted
+				identities requires restoring the full pre-deletion backup.
+			</p>
+		</section>
+
 		<section>
 			<h2>Reinstalling an imported Subject</h2>
 			<p>
