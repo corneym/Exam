@@ -1,74 +1,96 @@
 /*
- * Corpus Dashboard QUESTION BOOKLETS row colour trial.
- *
- * Preserve JavaFX's normal neutral zebra striping for rows that
- * are not authoritatively complete or require attention.
+ * Corpus Dashboard workflow status colours.
+ * Preserve alternating row shades and normal selection highlighting.
  */
 
-#corpus-dashboard-booklets .table-row-cell:filled:booklet-attention {
+/* Red: outstanding corpus work. */
+
+#corpus-dashboard-booklets .table-row-cell:filled:booklet-attention,
+#corpus-dashboard-exams .table-row-cell:filled:exam-attention,
+.dashboard-status-swatch-red {
     -fx-background-color: #fff2f1;
 }
 
-#corpus-dashboard-booklets .table-row-cell:filled:odd:booklet-attention {
-    -fx-background-color: #fae7e5;
-}
-
-#corpus-dashboard-booklets .table-row-cell:filled:booklet-clear {
-    -fx-background-color: #f1f8f1;
-}
-
-#corpus-dashboard-booklets .table-row-cell:filled:odd:booklet-clear {
-    -fx-background-color: #e5f1e5;
-}
-
-/*
- * Selection must take precedence over both status colours.
- * Preserve normal focused and unfocused selection behaviour.
- */
-
-#corpus-dashboard-booklets .table-row-cell:filled:selected:booklet-attention,
-#corpus-dashboard-booklets .table-row-cell:filled:selected:booklet-clear {
-    -fx-background-color: -fx-selection-bar-non-focused;
-}
-
-#corpus-dashboard-booklets:focused .table-row-cell:filled:selected:booklet-attention,
-#corpus-dashboard-booklets:focused .table-row-cell:filled:selected:booklet-clear {
-    -fx-background-color: -fx-selection-bar;
-}
-
-/*
- * Exam status: the same subtle colours as Question Booklets.
- * Keep ordinary zebra shading and selection precedence.
- */
-
-#corpus-dashboard-exams .table-row-cell:filled:exam-attention {
-    -fx-background-color: #fff2f1;
-}
-
+#corpus-dashboard-booklets .table-row-cell:filled:odd:booklet-attention,
 #corpus-dashboard-exams .table-row-cell:filled:odd:exam-attention {
     -fx-background-color: #fae7e5;
 }
 
-#corpus-dashboard-exams .table-row-cell:filled:exam-clear {
+/* Yellow: awaiting applicability review or finalisation. */
+
+#corpus-dashboard-booklets .table-row-cell:filled:booklet-pending,
+#corpus-dashboard-exams .table-row-cell:filled:exam-pending,
+.dashboard-status-swatch-yellow {
+    -fx-background-color: #fff8df;
+}
+
+#corpus-dashboard-booklets .table-row-cell:filled:odd:booklet-pending,
+#corpus-dashboard-exams .table-row-cell:filled:odd:exam-pending {
+    -fx-background-color: #fff0c8;
+}
+
+/* Green: complete. */
+
+#corpus-dashboard-booklets .table-row-cell:filled:booklet-clear,
+#corpus-dashboard-exams .table-row-cell:filled:exam-clear,
+.dashboard-status-swatch-green {
     -fx-background-color: #f1f8f1;
 }
 
+#corpus-dashboard-booklets .table-row-cell:filled:odd:booklet-clear,
 #corpus-dashboard-exams .table-row-cell:filled:odd:exam-clear {
     -fx-background-color: #e5f1e5;
 }
 
+/* Blue: active coordinator Work Assignment. */
+
+#corpus-dashboard-exams .table-row-cell:filled:exam-assigned,
+.dashboard-status-swatch-blue {
+    -fx-background-color: #dcecff;
+}
+
+#corpus-dashboard-exams .table-row-cell:filled:odd:exam-assigned {
+    -fx-background-color: #cee3fb;
+}
+
+/* Compact legend swatches. */
+
+.dashboard-status-swatch {
+    -fx-border-color: #b0b0b0;
+    -fx-border-width: 1;
+    -fx-border-radius: 2;
+    -fx-background-radius: 2;
+}
+
+/*
+ * Selection takes precedence over all workflow status colours.
+ * Preserve JavaFX's focused and unfocused selection behaviour.
+ */
+
+#corpus-dashboard-booklets .table-row-cell:filled:selected:booklet-attention,
+#corpus-dashboard-booklets .table-row-cell:filled:selected:booklet-pending,
+#corpus-dashboard-booklets .table-row-cell:filled:selected:booklet-clear,
 #corpus-dashboard-exams .table-row-cell:filled:selected:exam-attention,
-#corpus-dashboard-exams .table-row-cell:filled:selected:exam-clear {
+#corpus-dashboard-exams .table-row-cell:filled:selected:exam-pending,
+#corpus-dashboard-exams .table-row-cell:filled:selected:exam-clear,
+#corpus-dashboard-exams .table-row-cell:filled:selected:exam-assigned {
     -fx-background-color: -fx-selection-bar-non-focused;
 }
 
+#corpus-dashboard-booklets:focused .table-row-cell:filled:selected:booklet-attention,
+#corpus-dashboard-booklets:focused .table-row-cell:filled:selected:booklet-pending,
+#corpus-dashboard-booklets:focused .table-row-cell:filled:selected:booklet-clear,
 #corpus-dashboard-exams:focused .table-row-cell:filled:selected:exam-attention,
-#corpus-dashboard-exams:focused .table-row-cell:filled:selected:exam-clear {
+#corpus-dashboard-exams:focused .table-row-cell:filled:selected:exam-pending,
+#corpus-dashboard-exams:focused .table-row-cell:filled:selected:exam-clear,
+#corpus-dashboard-exams:focused .table-row-cell:filled:selected:exam-assigned {
     -fx-background-color: -fx-selection-bar;
 }
+
 /*
- * Question Work status uses ordinary Question completeness and
- * separately required MCQ explanation coverage.
+ * Question Work status remains unchanged.
+ * It reflects ordinary Question completeness and separately
+ * required MCQ explanation coverage.
  */
 
 #corpus-dashboard-question-work .table-row-cell:filled:question-attention {
@@ -87,8 +109,6 @@
     -fx-background-color: #e5f1e5;
 }
 
-/* Selected rows retain the normal JavaFX selection treatment. */
-
 #corpus-dashboard-question-work .table-row-cell:filled:selected:question-attention,
 #corpus-dashboard-question-work .table-row-cell:filled:selected:question-clear {
     -fx-background-color: -fx-selection-bar-non-focused;
@@ -99,23 +119,16 @@
     -fx-background-color: -fx-selection-bar;
 }
 
+/* Improve the visibility of red and green legend swatches. */
 
-/* An actively assigned coordinator Exam takes precedence over audit colours. */
-
-#corpus-dashboard-exams .table-row-cell:filled:exam-assigned {
-    -fx-background-color: #dcecff;
+.dashboard-status-swatch-red {
+    -fx-background-color: #fae7e5;
+    -fx-border-color: #c46862;
+    -fx-border-width: 2;
 }
 
-#corpus-dashboard-exams .table-row-cell:filled:odd:exam-assigned {
-    -fx-background-color: #cee3fb;
-}
-
-/* Selected assigned Exams retain the normal JavaFX selection colour. */
-
-#corpus-dashboard-exams .table-row-cell:filled:selected:exam-assigned {
-    -fx-background-color: -fx-selection-bar-non-focused;
-}
-
-#corpus-dashboard-exams:focused .table-row-cell:filled:selected:exam-assigned {
-    -fx-background-color: -fx-selection-bar;
+.dashboard-status-swatch-green {
+    -fx-background-color: #e5f1e5;
+    -fx-border-color: #659b69;
+    -fx-border-width: 2;
 }

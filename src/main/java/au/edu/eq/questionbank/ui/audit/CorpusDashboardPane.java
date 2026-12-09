@@ -59,6 +59,7 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.Tooltip;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -83,6 +84,8 @@ public final class CorpusDashboardPane extends VBox {
 	private static final PseudoClass EXAM_ROW_CLEAR = PseudoClass.getPseudoClass("exam-clear");
 	private static final PseudoClass QUESTION_ROW_ATTENTION = PseudoClass.getPseudoClass("question-attention");
 	private static final PseudoClass QUESTION_ROW_CLEAR = PseudoClass.getPseudoClass("question-clear");
+	private static final PseudoClass BOOKLET_ROW_PENDING = PseudoClass.getPseudoClass("booklet-pending");
+	private static final PseudoClass EXAM_ROW_PENDING = PseudoClass.getPseudoClass("exam-pending");
 
 	// Booklet scope must retain at least several immediately visible rows even when
 	// the dialog is vertically constrained.
@@ -203,7 +206,7 @@ public final class CorpusDashboardPane extends VBox {
 	private Map<Long, String> coordinatorExamLocks = Map.of();
 	private boolean importedSubjectReadOnly;
 	private Set<Long> contributorBaselineQuestionIds = Set.of();
-	private StackPane curriculumSection;
+	private HBox curriculumHeader;
 	private Set<Long> contributorBaselineAnswerIds = Set.of();
 	private boolean authorityRefreshPending;
 
@@ -304,25 +307,22 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	/**
-	 * Mounts this Dashboard's existing Curriculum controls in an external
-	 * application header without duplicating their state or handlers.
+	 * Mounts this Dashboard's existing Curriculum controls and status legend in an
+	 * external application header without duplicating their state or handlers. A
+	 * standalone Dashboard retains both sections until this method is called.
 	 *
-	 * A standalone Dashboard retains its Curriculum section until this method is
-	 * called.
-	 *
-	 * @param destination host for the Curriculum section
+	 * @param destination host for the Curriculum and status legend sections
 	 * @throws NullPointerException if the destination is null
 	 */
 	public void moveCurriculumSectionTo(StackPane destination) {
 		Objects.requireNonNull(destination, "destination");
-		if (curriculumSection.getParent() == destination) {
+		if (curriculumHeader.getParent() == destination) {
 			return;
 		}
 
-		// Transfer the existing section rather than constructing
-		// a second set of Curriculum controls.
-		getChildren().remove(curriculumSection);
-		destination.getChildren().setAll(curriculumSection);
+		// Transfer both sections together so the legend remains beside Curriculum.
+		getChildren().remove(curriculumHeader);
+		destination.getChildren().setAll(curriculumHeader);
 	}
 
 	/**
@@ -1069,19 +1069,34 @@ public final class CorpusDashboardPane extends VBox {
 	}
 
 	private void buildContent() {
-		curriculumSection = buildCurriculumSection();
+		curriculumHeader = buildCurriculumHeader();
 		HBox summaryRow = buildSummaryRow();
 		ScrollPane summaryScroll = createHorizontalScrollRow("corpus-dashboard-summary-scroll", summaryRow);
 		SplitPane hierarchyRow = buildHierarchyRow();
 		StackPane questionSection = buildQuestionWorkSection();
 		SplitPane workSplit = buildWorkSplit(hierarchyRow, questionSection);
 
-		// Standalone Dashboard usage retains its local
-		// Curriculum section. The application home transfers
-		// that same section to its shared header.
-		getChildren().addAll(curriculumSection, summaryScroll, workSplit);
+		// Standalone Dashboard usage retains both header sections.
+		// The application home transfers them together to its shared header.
+		getChildren().addAll(curriculumHeader, summaryScroll, workSplit);
 		setSpacing(SPACING);
 		setPadding(PADDING);
+	}
+
+	private HBox buildCurriculumHeader() {
+		StackPane curriculum = buildCurriculumSection();
+		StackPane legend = buildStatusLegendSection();
+		HBox header = new HBox(SPACING, curriculum, legend);
+		header.setId("corpus-dashboard-curriculum-header");
+		header.setAlignment(Pos.CENTER_LEFT);
+		header.setFillHeight(true);
+
+		// Curriculum receives the remaining horizontal space while the
+		// compact legend retains its natural width at the right-hand edge.
+		HBox.setHgrow(curriculum, Priority.ALWAYS);
+		legend.setMinWidth(Region.USE_PREF_SIZE);
+		legend.setMaxWidth(Region.USE_PREF_SIZE);
+		return header;
 	}
 
 	private StackPane buildCurriculumSection() {
@@ -1093,9 +1108,10 @@ public final class CorpusDashboardPane extends VBox {
 		curriculumActionsRow.setId("corpus-dashboard-curriculum-actions-row");
 		curriculumActionsRow.setAlignment(Pos.CENTER_LEFT);
 
-		// Keep Curriculum actions at their natural widths and allow
-		// the mapping summary to occupy the remaining horizontal space.
+		// Preserve the Curriculum controls and allow the summary to use
+		// the space remaining after allocation of the status legend.
 		HBox.setHgrow(curriculumMappingSummaryLabel, Priority.ALWAYS);
+		curriculumMappingSummaryLabel.setMaxWidth(Double.MAX_VALUE);
 		return createTitledSection("corpus-dashboard-curriculum-section", "CURRICULUM", curriculumActionsRow);
 	}
 
@@ -1186,6 +1202,25 @@ public final class CorpusDashboardPane extends VBox {
 				questionFilterRow, examLifecycleProgressRow, questionTable, questionActionsScroll,
 				mcqExplanationCoverageLabel);
 		return questionWorkSection;
+	}
+
+	private StackPane buildStatusLegendSection() {
+		GridPane legend = new GridPane();
+		legend.setId("corpus-dashboard-status-legend-grid");
+		legend.setHgap(10);
+		legend.setVgap(1);
+		legend.setAlignment(Pos.CENTER_LEFT);
+		legend.add(createStatusLegendEntry("assigned", "Assigned", "dashboard-status-swatch-blue"), 0, 0);
+		legend.add(createStatusLegendEntry("attention", "Outstanding work", "dashboard-status-swatch-red"), 1, 0);
+		legend.add(createStatusLegendEntry("pending", "Awaiting finalisation", "dashboard-status-swatch-yellow"), 0, 1);
+		legend.add(createStatusLegendEntry("complete", "Complete", "dashboard-status-swatch-green"), 1, 1);
+
+		// Compact vertical padding accommodates two legend rows within
+		// the existing single-row Curriculum header height.
+		StackPane section = createTitledSection("corpus-dashboard-status-legend", "STATUS LEGEND",
+				new Insets(12, 8, 2, 8), legend);
+		section.getStylesheets().add(CorpusDashboardPane.class.getResource("booklet-row-status.css").toExternalForm());
+		return section;
 	}
 
 	private HBox buildSummaryRow() {
@@ -1618,7 +1653,16 @@ public final class CorpusDashboardPane extends VBox {
 
 	private void configureCurriculumControls() {
 		curriculumMappingSummaryLabel.setId("corpus-dashboard-mapping-review");
-		curriculumMappingSummaryLabel.setWrapText(true);
+		curriculumMappingSummaryLabel.setWrapText(false);
+		curriculumMappingSummaryLabel.setMinWidth(80);
+		curriculumMappingSummaryLabel.setPrefWidth(180);
+
+		// Keep the complete mapping summary accessible without wrapping
+		// it onto additional lines and increasing the header height.
+		Tooltip mappingSummaryTooltip = new Tooltip();
+		mappingSummaryTooltip.textProperty().bind(curriculumMappingSummaryLabel.textProperty());
+		curriculumMappingSummaryLabel.setTooltip(mappingSummaryTooltip);
+		curriculumMappingSummaryLabel.accessibleTextProperty().bind(curriculumMappingSummaryLabel.textProperty());
 		addCurriculumButton.setId("corpus-dashboard-add-curriculum");
 		addCurriculumButton.setAccessibleText("Add Curriculum");
 		addCurriculumButton.setTooltip(new Tooltip("Add curriculum to the current Subject."));
@@ -1626,6 +1670,7 @@ public final class CorpusDashboardPane extends VBox {
 		addCurriculumButton.setMinWidth(Region.USE_PREF_SIZE);
 		addCurriculumButton.setMaxWidth(Region.USE_PREF_SIZE);
 		mapCurriculumButton.setId("corpus-dashboard-map-curriculum");
+		mapCurriculumButton.setMinWidth(Region.USE_PREF_SIZE);
 		mapCurriculumButton
 				.setTooltip(new Tooltip("Review mappings between historical and current curriculum versions."));
 	}
@@ -2044,23 +2089,41 @@ public final class CorpusDashboardPane extends VBox {
 		return row;
 	}
 
-	private StackPane createTitledSection(String id, String title, Node... content) {
+	private HBox createStatusLegendEntry(String id, String text, String colourClass) {
+		Region swatch = new Region();
+		swatch.setId("corpus-dashboard-status-swatch-" + id);
+		swatch.getStyleClass().addAll("dashboard-status-swatch", colourClass);
+		swatch.setMinSize(24, 14);
+		swatch.setPrefSize(24, 14);
+		swatch.setMaxSize(24, 14);
+		Label label = new Label(text);
+		label.setStyle("-fx-font-size: 11px;");
+		label.setMinWidth(Region.USE_PREF_SIZE);
+		HBox entry = new HBox(4, swatch, label);
+		entry.setId("corpus-dashboard-status-legend-" + id);
+		entry.setAlignment(Pos.CENTER_LEFT);
+		return entry;
+	}
+
+	private StackPane createTitledSection(String id, String title, Insets bodyPadding, Node... content) {
 		Label titleLabel = new Label(title);
 		titleLabel.setStyle("-fx-font-weight: bold; -fx-background-color: -fx-background; -fx-padding: 0 5 0 5;");
 		VBox body = new VBox(SPACING, content);
-		body.setPadding(new Insets(14, 10, 10, 10));
+		body.setPadding(bodyPadding);
 		body.setStyle("-fx-border-color: #b0b0b0; -fx-border-width: 1; -fx-border-radius: 3;");
 
-		// The title label sits over the upper border, giving the Dashboard the compact
-		// titled-border appearance without using collapsible TitledPane controls.
+		// Retain the existing titled-border appearance while allowing
+		// compact sections to specify their own body padding.
 		StackPane section = new StackPane(body, titleLabel);
 		section.setId(id);
 		section.setPadding(new Insets(4, 0, 0, 0));
 		StackPane.setAlignment(titleLabel, Pos.TOP_LEFT);
-
-		// Position the legend across the border rather than below it.
 		StackPane.setMargin(titleLabel, new Insets(-3, 0, 0, 10));
 		return section;
+	}
+
+	private StackPane createTitledSection(String id, String title, Node... content) {
+		return createTitledSection(id, title, new Insets(14, 10, 10, 10), content);
 	}
 
 	private int examWorkCount(ExamCorpusStatus status) {
@@ -2802,9 +2865,17 @@ public final class CorpusDashboardPane extends VBox {
 	private void updateBookletRowState(TableRow<?> row) {
 		BookletCorpusStatus status = row.isEmpty() || !(row.getItem() instanceof BookletCorpusStatus booklet) ? null
 				: booklet;
-		boolean attention = status != null && status.requiresAttention();
+
+		// An audit finding or incomplete review eligibility represents
+		// outstanding corpus work, independently of the review checkbox.
+		boolean attention = status != null
+				&& (status.requiresAttention() || !ExamApplicabilityReview.eligibleForReview(status));
 		boolean clear = status != null && !attention && isBookletApplicabilityReviewed(status);
+		boolean pending = status != null && !attention && !clear;
+
+		// Explicitly reset every state because JavaFX reuses table rows.
 		row.pseudoClassStateChanged(BOOKLET_ROW_ATTENTION, attention);
+		row.pseudoClassStateChanged(BOOKLET_ROW_PENDING, pending);
 		row.pseudoClassStateChanged(BOOKLET_ROW_CLEAR, clear);
 	}
 
@@ -2934,12 +3005,20 @@ public final class CorpusDashboardPane extends VBox {
 
 	private void updateExamRowState(TableRow<?> row) {
 		ExamCorpusStatus status = row.isEmpty() || !(row.getItem() instanceof ExamCorpusStatus exam) ? null : exam;
+
+		// An active coordinator assignment takes precedence over audit colours.
 		boolean assigned = status != null && coordinatorExamLocks.containsKey(status.exam().getId());
-		boolean clear = status != null && !assigned && status.isReadyForCompletion()
-				&& isExamApplicabilityReviewed(status);
-		boolean attention = status != null && !assigned && !clear;
+		boolean ready = status != null && !assigned && !status.requiresAttention() && status.isReadyForCompletion()
+				&& !status.bookletStatuses().isEmpty();
+		boolean attention = status != null && !assigned && !ready;
+
+		// An Exam is green only when its authoritative audit and review
+		// requirements are satisfied and it has been explicitly marked COMPLETE.
+		boolean clear = ready && isExamApplicabilityReviewed(status) && status.exam().isComplete();
+		boolean pending = ready && !clear;
 		row.pseudoClassStateChanged(EXAM_ROW_ASSIGNED, assigned);
 		row.pseudoClassStateChanged(EXAM_ROW_ATTENTION, attention);
+		row.pseudoClassStateChanged(EXAM_ROW_PENDING, pending);
 		row.pseudoClassStateChanged(EXAM_ROW_CLEAR, clear);
 		row.setTooltip(assigned ? new Tooltip(
 				"ASSIGNED to " + coordinatorExamLocks.get(status.exam().getId()) + ". This Exam is locked for editing.")

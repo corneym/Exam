@@ -76,6 +76,7 @@ import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -414,15 +415,12 @@ class CorpusDashboardPaneTest {
 		BookletCorpusStatus completeTwo = new BookletCorpusStatus(readyTwo, true, null, 10, 10, 0,
 				new QuestionCorpusSummary(10, 10, 0, 0, 0, 0, 0), new McqExplanationCoverage(false, 0, 0),
 				EnumSet.noneOf(BookletCorpusFinding.class));
-		ExamCorpusStatus examStatus = new ExamCorpusStatus(fixture.activeExam, new ExamAssetExpectations(4, 4, 0, 0),
-				List.of(fixture.activePaperStatus, unknown, completeOne, completeTwo),
-				new QuestionCorpusSummary(28, 28, 0, 0, 0, 0, 0), new McqExplanationSummary(0, 0, 0),
-				EnumSet.noneOf(ExamCorpusFinding.class));
-		PseudoClass attention = PseudoClass.getPseudoClass("booklet-attention");
-		PseudoClass clear = PseudoClass.getPseudoClass("booklet-clear");
+		ExamCorpusStatus examStatus = ExamCorpusAudit.assess(fixture.activeExam, new ExamAssetExpectations(4, 4, 0, 0),
+				List.of(fixture.activePaperStatus, unknown, completeOne, completeTwo));
 		robot.interact(() -> {
 			pane.replaceData(List.of(examStatus), List.of());
 			pane.setApplicabilityReviewState(Set.of());
+			pane.setAssignmentExamScope(fixture.activeExam.getId());
 			booklets.getSelectionModel().clearSelection();
 			pane.applyCss();
 			pane.layout();
@@ -437,30 +435,71 @@ class CorpusDashboardPaneTest {
 		assertTrue(secondIndex >= 0);
 		robot.interact(() -> {
 
-			// An audit problem receives red styling.
-			assertTrue(dashboardRowAt(booklets, problemIndex).getPseudoClassStates().contains(attention));
+			// The worker can distinguish outstanding capture from
+			// capture that is ready for coordinator review.
+			assertWorkflowRowState(booklets, problemIndex, "booklet", "attention");
+			assertWorkflowRowState(booklets, unknownIndex, "booklet", "attention");
+			assertWorkflowRowState(booklets, firstIndex, "booklet", "pending");
+			assertWorkflowRowState(booklets, secondIndex, "booklet", "pending");
+			CheckBox review = (CheckBox) booklets
+					.lookup("#corpus-dashboard-applicability-reviewed-" + readyOne.getId());
+			assertNotNull(review);
+			assertTrue(review.isDisabled());
+			Color firstColour = (Color) dashboardRowAt(booklets, firstIndex).getBackground().getFills().getFirst()
+					.getFill();
+			Color secondColour = (Color) dashboardRowAt(booklets, secondIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertEquals(Color.web(firstIndex % 2 == 0 ? "#fff8df" : "#fff0c8"), firstColour);
+			assertEquals(Color.web(secondIndex % 2 == 0 ? "#fff8df" : "#fff0c8"), secondColour);
+			assertFalse(firstColour.equals(secondColour));
 
-			// Missing expectations cannot be treated as complete.
-			assertFalse(dashboardRowAt(booklets, unknownIndex).getPseudoClassStates().contains(clear));
-
-			// Capture completeness without review remains neutral.
-			assertFalse(dashboardRowAt(booklets, firstIndex).getPseudoClassStates().contains(clear));
+			// Ordinary selection must take precedence over yellow.
+			booklets.getSelectionModel().select(completeOne);
+			booklets.requestFocus();
+			pane.applyCss();
+			pane.layout();
+			Color selectedColour = (Color) dashboardRowAt(booklets, firstIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertFalse(firstColour.equals(selectedColour));
+			assertTrue(dashboardRowAt(booklets, firstIndex).isSelected());
 		});
+		BookletCorpusStatus newlyCaptured = new BookletCorpusStatus(fixture.activePaper, true, null, 10, 10, 0,
+				new QuestionCorpusSummary(10, 10, 0, 0, 0, 0, 0), new McqExplanationCoverage(false, 0, 0),
+				EnumSet.noneOf(BookletCorpusFinding.class));
+		ExamCorpusStatus updatedExam = ExamCorpusAudit.assess(fixture.activeExam, new ExamAssetExpectations(4, 4, 0, 0),
+				List.of(newlyCaptured, unknown, completeOne, completeTwo));
 		robot.interact(() -> {
 
-			// Even a recorded confirmation must not overcome unknown
-			// expectations or invalid review eligibility.
-			pane.setApplicabilityReviewState(Set.of(unknownBooklet.getId(), readyOne.getId(), readyTwo.getId()));
+			// Publish the updated capture audit without reconstructing
+			// the Dashboard or requiring the user to reselect a booklet.
+			pane.replaceData(List.of(updatedExam), List.of());
 			booklets.getSelectionModel().clearSelection();
 			pane.applyCss();
 			pane.layout();
+			assertWorkflowRowState(booklets, booklets.getItems().indexOf(newlyCaptured), "booklet", "pending");
+
+			// A coordinator receiving the same audit snapshot must
+			// also see yellow rather than a neutral row.
+			pane.setAssignmentExamScope(null);
+			pane.setReadOnlyContext(Map.of(), false);
+			booklets.getSelectionModel().clearSelection();
+			pane.applyCss();
+			pane.layout();
+			assertWorkflowRowState(booklets, booklets.getItems().indexOf(newlyCaptured), "booklet", "pending");
+			CheckBox review = (CheckBox) booklets
+					.lookup("#corpus-dashboard-applicability-reviewed-" + readyOne.getId());
+			assertNotNull(review);
+			assertFalse(review.isDisabled());
 		});
 		robot.interact(() -> {
-			assertFalse(dashboardRowAt(booklets, unknownIndex).getPseudoClassStates().contains(clear));
-			assertTrue(dashboardRowAt(booklets, firstIndex).getPseudoClassStates().contains(clear));
-			assertTrue(dashboardRowAt(booklets, secondIndex).getPseudoClassStates().contains(clear));
 
-			// Adjacent rows preserve alternating green shades.
+			// A recorded review cannot override unknown expectations.
+			pane.setApplicabilityReviewState(Set.of(unknownBooklet.getId(), readyOne.getId(), readyTwo.getId()));
+			pane.applyCss();
+			pane.layout();
+			assertWorkflowRowState(booklets, unknownIndex, "booklet", "attention");
+			assertWorkflowRowState(booklets, firstIndex, "booklet", "clear");
+			assertWorkflowRowState(booklets, secondIndex, "booklet", "clear");
 			Color firstColour = (Color) dashboardRowAt(booklets, firstIndex).getBackground().getFills().getFirst()
 					.getFill();
 			Color secondColour = (Color) dashboardRowAt(booklets, secondIndex).getBackground().getFills().getFirst()
@@ -470,22 +509,48 @@ class CorpusDashboardPaneTest {
 			assertFalse(firstColour.equals(secondColour));
 		});
 		robot.interact(() -> {
-			booklets.getSelectionModel().select(completeOne);
-			booklets.requestFocus();
-			pane.applyCss();
-			pane.layout();
-			Color selectedColour = (Color) dashboardRowAt(booklets, firstIndex).getBackground().getFills().getFirst()
-					.getFill();
-			assertFalse(Color.web(firstIndex % 2 == 0 ? "#f1f8f1" : "#e5f1e5").equals(selectedColour));
-		});
-		robot.interact(() -> {
 
-			// Revocation must immediately clear the green state.
+			// Revocation restores yellow immediately, rather than
+			// leaving an outdated green or neutral row.
 			pane.setApplicabilityReviewState(Set.of());
 			pane.applyCss();
 			pane.layout();
-			assertFalse(dashboardRowAt(booklets, firstIndex).getPseudoClassStates().contains(clear));
-			assertFalse(dashboardRowAt(booklets, secondIndex).getPseudoClassStates().contains(clear));
+			assertWorkflowRowState(booklets, firstIndex, "booklet", "pending");
+			assertWorkflowRowState(booklets, secondIndex, "booklet", "pending");
+			assertWorkflowRowState(booklets, unknownIndex, "booklet", "attention");
+		});
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void bookletRowRemainsRedWhileRequiredMcqExplanationsAreMissing(FxRobot robot) {
+		TableView<BookletCorpusStatus> booklets = robot.lookup("#corpus-dashboard-booklets").queryAs(TableView.class);
+		BookletCorpusStatus missingExplanations = fixture.paper1Status;
+		ExamCorpusStatus incompleteExam = ExamCorpusAudit.assess(fixture.completeExam,
+				new ExamAssetExpectations(1, 1, 1, 1), List.of(missingExplanations));
+		BookletCorpusStatus capturedExplanations = new BookletCorpusStatus(fixture.paper1, true, fixture.markingGuide,
+				20, 20, 0, new QuestionCorpusSummary(20, 20, 0, 0, 0, 0, 0), new McqExplanationCoverage(true, 2, 2),
+				EnumSet.noneOf(BookletCorpusFinding.class));
+		ExamCorpusStatus updatedExam = ExamCorpusAudit.assess(fixture.completeExam,
+				new ExamAssetExpectations(1, 1, 1, 1), List.of(capturedExplanations));
+		robot.interact(() -> {
+			pane.replaceData(List.of(incompleteExam), List.of());
+			pane.setApplicabilityReviewState(Set.of(fixture.paper1.getId()));
+			pane.applyCss();
+			pane.layout();
+
+			// A stale confirmation and a declared COMPLETE Exam
+			// cannot conceal missing required explanation content.
+			assertWorkflowRowState(booklets, 0, "booklet", "attention");
+			pane.setApplicabilityReviewState(Set.of());
+			pane.replaceData(List.of(updatedExam), List.of());
+			pane.applyCss();
+			pane.layout();
+			assertWorkflowRowState(booklets, 0, "booklet", "pending");
+			pane.setApplicabilityReviewState(Set.of(fixture.paper1.getId()));
+			pane.applyCss();
+			pane.layout();
+			assertWorkflowRowState(booklets, 0, "booklet", "clear");
 		});
 	}
 
@@ -858,14 +923,19 @@ class CorpusDashboardPaneTest {
 		Label mappingSummary = robot.lookup("#corpus-dashboard-mapping-review").queryAs(Label.class);
 		robot.interact(() -> {
 
-			// All four controls occupy one horizontal row,
-			// with the Mapping Review information after the buttons.
+			// The existing controls retain their horizontal order.
 			assertEquals(List.of(addCurriculum, mapCurriculum, mappingReviewLabel, mappingSummary),
 					actionsRow.getChildren());
 			assertEquals("Mapping review", mappingReviewLabel.getText());
 			assertEquals(Pos.CENTER_LEFT, actionsRow.getAlignment());
 			assertEquals(Priority.ALWAYS, HBox.getHgrow(mappingSummary));
-			assertTrue(mappingSummary.isWrapText());
+
+			// Prevent a long summary from increasing the header height,
+			// while retaining its complete text for inspection.
+			assertFalse(mappingSummary.isWrapText());
+			assertNotNull(mappingSummary.getTooltip());
+			assertEquals(mappingSummary.getText(), mappingSummary.getTooltip().getText());
+			assertEquals(mappingSummary.getText(), mappingSummary.getAccessibleText());
 			assertTrue(mappingSummary.getText().contains("11/15 resolved"));
 			assertTrue(addCurriculum.isVisible());
 			assertTrue(mapCurriculum.isVisible());
@@ -983,7 +1053,9 @@ class CorpusDashboardPaneTest {
 
 	@Test
 	void dashboardPlacesCurriculumAboveAdjustableWorkSplit(FxRobot robot) {
+		HBox curriculumHeader = robot.lookup("#corpus-dashboard-curriculum-header").queryAs(HBox.class);
 		Node curriculumSection = robot.lookup("#corpus-dashboard-curriculum-section").query();
+		Node legend = robot.lookup("#corpus-dashboard-status-legend").query();
 		Node summaryRow = robot.lookup("#corpus-dashboard-summary-row").query();
 		ScrollPane summaryScroll = robot.lookup("#corpus-dashboard-summary-scroll").queryAs(ScrollPane.class);
 		SplitPane hierarchyRow = robot.lookup("#corpus-dashboard-hierarchy-row").queryAs(SplitPane.class);
@@ -991,20 +1063,25 @@ class CorpusDashboardPaneTest {
 		Node bookletsSection = robot.lookup("#corpus-dashboard-booklets-section").query();
 		Node questionSection = robot.lookup("#corpus-dashboard-question-work-section").query();
 		SplitPane workSplit = robot.lookup("#corpus-dashboard-work-split").queryAs(SplitPane.class);
-		assertEquals(summaryRow, summaryScroll.getContent());
-		assertTrue(pane.getChildren().indexOf(curriculumSection) < pane.getChildren().indexOf(summaryScroll));
-		assertTrue(pane.getChildren().indexOf(summaryScroll) < pane.getChildren().indexOf(workSplit));
-		assertEquals(Orientation.HORIZONTAL, hierarchyRow.getOrientation());
-		assertEquals(2, hierarchyRow.getItems().size());
-		assertEquals(examsSection, hierarchyRow.getItems().get(0));
-		assertEquals(bookletsSection, hierarchyRow.getItems().get(1));
-		assertEquals(1, hierarchyRow.getDividers().size());
-		assertEquals(Orientation.VERTICAL, workSplit.getOrientation());
-		assertEquals(2, workSplit.getItems().size());
-		assertEquals(hierarchyRow, workSplit.getItems().get(0));
-		assertEquals(questionSection, workSplit.getItems().get(1));
-		assertEquals(1, workSplit.getDividers().size());
-		assertEquals(Priority.ALWAYS, VBox.getVgrow(workSplit));
+		robot.interact(() -> {
+
+			// Curriculum and its legend occupy one horizontal header.
+			assertEquals(List.of(curriculumSection, legend), curriculumHeader.getChildren());
+			assertEquals(summaryRow, summaryScroll.getContent());
+			assertTrue(pane.getChildren().indexOf(curriculumHeader) < pane.getChildren().indexOf(summaryScroll));
+			assertTrue(pane.getChildren().indexOf(summaryScroll) < pane.getChildren().indexOf(workSplit));
+			assertEquals(Orientation.HORIZONTAL, hierarchyRow.getOrientation());
+			assertEquals(2, hierarchyRow.getItems().size());
+			assertEquals(examsSection, hierarchyRow.getItems().get(0));
+			assertEquals(bookletsSection, hierarchyRow.getItems().get(1));
+			assertEquals(1, hierarchyRow.getDividers().size());
+			assertEquals(Orientation.VERTICAL, workSplit.getOrientation());
+			assertEquals(2, workSplit.getItems().size());
+			assertEquals(hierarchyRow, workSplit.getItems().get(0));
+			assertEquals(questionSection, workSplit.getItems().get(1));
+			assertEquals(1, workSplit.getDividers().size());
+			assertEquals(Priority.ALWAYS, VBox.getVgrow(workSplit));
+		});
 	}
 
 	@Test
@@ -1252,72 +1329,146 @@ class CorpusDashboardPaneTest {
 	}
 
 	@Test
+	@SuppressWarnings("unchecked")
 	void examRowColoursFollowCompletionAndReviewState(FxRobot robot) {
-		@SuppressWarnings("unchecked")
 		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
 		BookletCorpusStatus readyBooklet = new BookletCorpusStatus(fixture.activePaper, true, null, 10, 10, 0,
 				new QuestionCorpusSummary(10, 10, 0, 0, 0, 0, 0), new McqExplanationCoverage(false, 0, 0),
 				EnumSet.noneOf(BookletCorpusFinding.class));
-		ExamCorpusStatus readyExam = new ExamCorpusStatus(fixture.activeExam, new ExamAssetExpectations(1, 1, 0, 0),
-				List.of(readyBooklet), new QuestionCorpusSummary(10, 10, 0, 0, 0, 0, 0),
-				new McqExplanationSummary(0, 0, 0), EnumSet.noneOf(ExamCorpusFinding.class));
+		ExamCorpusStatus readyExam = ExamCorpusAudit.assess(fixture.activeExam, new ExamAssetExpectations(1, 1, 0, 0),
+				List.of(readyBooklet));
 		ExamCorpusStatus unknownExam = new ExamCorpusStatus(fixture.completeExam,
 				new ExamAssetExpectations(null, 0, null, 0), List.of(), new QuestionCorpusSummary(0, 0, 0, 0, 0, 0, 0),
 				new McqExplanationSummary(0, 0, 0), EnumSet.noneOf(ExamCorpusFinding.class));
-		PseudoClass attention = PseudoClass.getPseudoClass("exam-attention");
-		PseudoClass clear = PseudoClass.getPseudoClass("exam-clear");
+		Exam completedExam = new Exam(fixture.activeExam.getId(), fixture.activeExam.getSubject(),
+				fixture.activeExam.getProvider(), fixture.activeExam.getYear(), fixture.activeExam.getName(),
+				ExamCaptureState.COMPLETE);
+		ExamBooklet completedBooklet = new ExamBooklet(fixture.activePaper.getId(), completedExam, "Paper 1",
+				new SourceDocument(32, "Chemistry/2024/paper1.pdf"), ExamBookletQuestionFormat.MIXED, 10);
+		BookletCorpusStatus completedBookletStatus = new BookletCorpusStatus(completedBooklet, true, null, 10, 10, 0,
+				new QuestionCorpusSummary(10, 10, 0, 0, 0, 0, 0), new McqExplanationCoverage(false, 0, 0),
+				EnumSet.noneOf(BookletCorpusFinding.class));
+		ExamCorpusStatus completedStatus = ExamCorpusAudit.assess(completedExam, new ExamAssetExpectations(1, 1, 0, 0),
+				List.of(completedBookletStatus));
 		robot.interact(() -> {
-			pane.replaceData(List.of(unknownExam, readyExam), List.of());
+			pane.replaceData(List.of(unknownExam, fixture.activeExamStatus), List.of());
 			pane.setApplicabilityReviewState(Set.of());
 			exams.getSelectionModel().clearSelection();
 			pane.applyCss();
 			pane.layout();
+			assertWorkflowRowState(exams, exams.getItems().indexOf(unknownExam), "exam", "attention");
+			assertWorkflowRowState(exams, exams.getItems().indexOf(fixture.activeExamStatus), "exam", "attention");
+
+			// Assignment takes precedence over outstanding audit problems.
+			pane.setReadOnlyContext(Map.of(fixture.activeExam.getId(), "Test Contributor"), false);
+			pane.applyCss();
+			pane.layout();
+			int assignedIndex = exams.getItems().indexOf(fixture.activeExamStatus);
+			assertWorkflowRowState(exams, assignedIndex, "exam", "assigned");
+			Color assignedColour = (Color) dashboardRowAt(exams, assignedIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertEquals(Color.web(assignedIndex % 2 == 0 ? "#dcecff" : "#cee3fb"), assignedColour);
 		});
-		int unknownIndex = exams.getItems().indexOf(unknownExam);
-		int readyIndex = exams.getItems().indexOf(readyExam);
-		assertTrue(unknownIndex >= 0);
-		assertTrue(readyIndex >= 0);
-
-		// Unknown expectations require work even when no finding
-		// has been explicitly recorded in the snapshot.
-		assertTrue(dashboardRowAt(exams, unknownIndex).getPseudoClassStates().contains(attention));
-
-		// Completed capture without applicability review still needs work.
-		assertTrue(dashboardRowAt(exams, readyIndex).getPseudoClassStates().contains(attention));
 		robot.interact(() -> {
+
+			// Simulate publication of the returned audit snapshot while
+			// the coordinator's assignment lock is still present.
+			pane.replaceData(List.of(unknownExam, readyExam), List.of());
+			exams.getSelectionModel().clearSelection();
+			pane.applyCss();
+			pane.layout();
+			assertWorkflowRowState(exams, exams.getItems().indexOf(readyExam), "exam", "assigned");
+
+			// Release of the assignment exposes the updated audit state.
+			pane.setReadOnlyContext(Map.of(), false);
+			pane.applyCss();
+			pane.layout();
+			int readyIndex = exams.getItems().indexOf(readyExam);
+			assertWorkflowRowState(exams, readyIndex, "exam", "pending");
+			Color expectedYellow = Color.web(readyIndex % 2 == 0 ? "#fff8df" : "#fff0c8");
+			Color actualYellow = (Color) dashboardRowAt(exams, readyIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertEquals(expectedYellow, actualYellow);
+
+			// Even fully reviewed capture remains yellow while ACTIVE.
 			pane.setApplicabilityReviewState(Set.of(fixture.activePaper.getId()));
 			pane.applyCss();
 			pane.layout();
-		});
-
-		// Review completes the final readiness dimension.
-		assertTrue(dashboardRowAt(exams, readyIndex).getPseudoClassStates().contains(clear));
-		assertFalse(dashboardRowAt(exams, readyIndex).getPseudoClassStates().contains(attention));
-		assertTrue(dashboardRowAt(exams, unknownIndex).getPseudoClassStates().contains(attention));
-		Color expectedGreen = readyIndex % 2 == 0 ? Color.web("#f1f8f1") : Color.web("#e5f1e5");
-		Color actualGreen = (Color) dashboardRowAt(exams, readyIndex).getBackground().getFills().getFirst().getFill();
-		assertEquals(expectedGreen, actualGreen);
-		robot.interact(() -> {
+			assertWorkflowRowState(exams, readyIndex, "exam", "pending");
 			exams.getSelectionModel().select(readyExam);
 			exams.requestFocus();
 			pane.applyCss();
 			pane.layout();
+			Color selectedColour = (Color) dashboardRowAt(exams, readyIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertFalse(expectedYellow.equals(selectedColour));
+			assertTrue(dashboardRowAt(exams, readyIndex).isSelected());
 		});
-
-		// Selection highlighting takes precedence over status colours.
-		Color selectedColour = (Color) dashboardRowAt(exams, readyIndex).getBackground().getFills().getFirst()
-				.getFill();
-		assertFalse(expectedGreen.equals(selectedColour));
-		assertTrue(dashboardRowAt(exams, readyIndex).isSelected());
 		robot.interact(() -> {
+
+			// A persisted lifecycle transition to COMPLETE is the
+			// final requirement for green.
+			pane.replaceData(List.of(unknownExam, completedStatus), List.of());
+			exams.getSelectionModel().clearSelection();
+			pane.applyCss();
+			pane.layout();
+			int completedIndex = exams.getItems().indexOf(completedStatus);
+			assertWorkflowRowState(exams, completedIndex, "exam", "clear");
+			Color expectedGreen = Color.web(completedIndex % 2 == 0 ? "#f1f8f1" : "#e5f1e5");
+			Color actualGreen = (Color) dashboardRowAt(exams, completedIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertEquals(expectedGreen, actualGreen);
+			exams.getSelectionModel().select(completedStatus);
+			exams.requestFocus();
+			pane.applyCss();
+			pane.layout();
+			Color selectedColour = (Color) dashboardRowAt(exams, completedIndex).getBackground().getFills().getFirst()
+					.getFill();
+			assertFalse(expectedGreen.equals(selectedColour));
+
+			// A persisted reactivation restores yellow.
+			pane.replaceData(List.of(unknownExam, readyExam), List.of());
+			exams.getSelectionModel().clearSelection();
+			pane.applyCss();
+			pane.layout();
+			assertWorkflowRowState(exams, exams.getItems().indexOf(readyExam), "exam", "pending");
+
+			// Revoking review on a reactivated Exam also remains yellow.
 			pane.setApplicabilityReviewState(Set.of());
 			pane.applyCss();
 			pane.layout();
+			assertWorkflowRowState(exams, exams.getItems().indexOf(readyExam), "exam", "pending");
 		});
+		BookletCorpusStatus regressedBooklet = new BookletCorpusStatus(completedBooklet, true, null, 9, 9, 0,
+				new QuestionCorpusSummary(9, 9, 0, 0, 0, 0, 0), new McqExplanationCoverage(false, 0, 0),
+				EnumSet.of(BookletCorpusFinding.EXPECTED_TOP_LEVEL_QUESTION_COUNT_MISMATCH));
+		ExamCorpusStatus regressedExam = ExamCorpusAudit.assess(completedExam, new ExamAssetExpectations(1, 1, 0, 0),
+				List.of(regressedBooklet));
+		robot.interact(() -> {
+			pane.replaceData(List.of(unknownExam, regressedExam), List.of());
+			pane.setApplicabilityReviewState(Set.of(completedBooklet.getId()));
+			exams.getSelectionModel().clearSelection();
+			pane.applyCss();
+			pane.layout();
 
-		// Revoking review restores the outstanding-work state.
-		assertTrue(dashboardRowAt(exams, readyIndex).getPseudoClassStates().contains(attention));
-		assertFalse(dashboardRowAt(exams, readyIndex).getPseudoClassStates().contains(clear));
+			// A declared COMPLETE Exam with newly discovered audit
+			// problems must not retain a misleading green status.
+			assertWorkflowRowState(exams, exams.getItems().indexOf(regressedExam), "exam", "attention");
+			assertWorkflowRowState(exams, exams.getItems().indexOf(unknownExam), "exam", "attention");
+
+			// Removing items must not leave status pseudo-classes on
+			// any of the empty rows reused by the virtualised table.
+			pane.replaceData(List.of(regressedExam), List.of());
+			pane.applyCss();
+			pane.layout();
+			for (Node node : exams.lookupAll(".table-row-cell")) {
+				if (node instanceof TableRow<?> row && row.isEmpty()) {
+					for (String state : List.of("attention", "pending", "clear", "assigned")) {
+						assertFalse(row.getPseudoClassStates().contains(PseudoClass.getPseudoClass("exam-" + state)));
+					}
+				}
+			}
+		});
 	}
 
 	@Test
@@ -2484,6 +2635,56 @@ class CorpusDashboardPaneTest {
 	}
 
 	@Test
+	void statusLegendUsesCompactTwoByTwoLayout(FxRobot robot) {
+		HBox header = robot.lookup("#corpus-dashboard-curriculum-header").queryAs(HBox.class);
+		Region curriculum = robot.lookup("#corpus-dashboard-curriculum-section").queryAs(Region.class);
+		Region legend = robot.lookup("#corpus-dashboard-status-legend").queryAs(Region.class);
+		GridPane grid = robot.lookup("#corpus-dashboard-status-legend-grid").queryAs(GridPane.class);
+		robot.interact(() -> {
+			pane.applyCss();
+			pane.layout();
+			assertEquals(List.of(curriculum, legend), header.getChildren());
+			assertEquals(4, grid.getChildren().size());
+			List<String> identifiers = List.of("assigned", "attention", "pending", "complete");
+			List<String> labels = List.of("Assigned", "Outstanding work", "Awaiting finalisation", "Complete");
+			List<String> colours = List.of("#dcecff", "#fae7e5", "#fff8df", "#e5f1e5");
+			List<String> borders = List.of("#b0b0b0", "#c46862", "#b0b0b0", "#659b69");
+			for (int index = 0; index < identifiers.size(); index++) {
+				String id = identifiers.get(index);
+				HBox entry = (HBox) grid.lookup("#corpus-dashboard-status-legend-" + id);
+				assertNotNull(entry);
+				Integer column = GridPane.getColumnIndex(entry);
+				Integer row = GridPane.getRowIndex(entry);
+				assertEquals(index % 2, column == null ? 0 : column.intValue());
+				assertEquals(index / 2, row == null ? 0 : row.intValue());
+				Region swatch = (Region) entry.getChildren().getFirst();
+				Label label = (Label) entry.getChildren().get(1);
+				assertEquals(labels.get(index), label.getText());
+				assertEquals(24.0, swatch.getWidth(), 0.5);
+				assertEquals(14.0, swatch.getHeight(), 0.5);
+				assertEquals(Color.web(colours.get(index)), swatch.getBackground().getFills().getFirst().getFill());
+				assertEquals(Color.web(borders.get(index)), swatch.getBorder().getStrokes().getFirst().getTopStroke());
+			}
+
+			// The larger swatches must not increase the header height.
+			assertTrue(legend.getBoundsInParent().getMinX() >= curriculum.getBoundsInParent().getMaxX());
+			assertTrue(legend.prefHeight(legend.getWidth()) <= curriculum.prefHeight(curriculum.getWidth()) + 1.0);
+			assertTrue(header.getHeight() <= curriculum.prefHeight(curriculum.getWidth()) + 1.0);
+		});
+		robot.interact(() -> {
+
+			// Empty Subjects must retain the same compact legend.
+			pane.replaceData(List.of(), List.of(), List.of(), false, -1L);
+			pane.applyCss();
+			pane.layout();
+			assertTrue(legend.isVisible());
+			assertTrue(legend.isManaged());
+			assertEquals(4, grid.getChildren().size());
+			assertTrue(header.getHeight() <= curriculum.prefHeight(curriculum.getWidth()) + 1.0);
+		});
+	}
+
+	@Test
 	@SuppressWarnings("unchecked")
 	void subjectSummaryDrillDownNarrowsExamBookletAndQuestionRows(FxRobot robot) {
 		TableView<ExamCorpusStatus> exams = robot.lookup("#corpus-dashboard-exams").queryAs(TableView.class);
@@ -2820,6 +3021,19 @@ class CorpusDashboardPaneTest {
 		} else {
 			assertNotNull(requested.get());
 			assertEquals(expectedIds, requested.get().stream().map(Question::getId).sorted().toList());
+		}
+	}
+
+	private void assertWorkflowRowState(TableView<?> table, int index, String scope, String expectedState) {
+		assertTrue(index >= 0);
+		TableRow<?> row = dashboardRowAt(table, index);
+
+		// Each populated row must have exactly one workflow status.
+		// This also detects stale pseudo-classes retained by reused rows.
+		for (String state : List.of("attention", "pending", "clear", "assigned")) {
+			PseudoClass pseudoClass = PseudoClass.getPseudoClass(scope + "-" + state);
+			assertEquals(state.equals(expectedState), row.getPseudoClassStates().contains(pseudoClass),
+					scope + " row " + index + ": " + state);
 		}
 	}
 
