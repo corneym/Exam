@@ -636,55 +636,6 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
-	private void closeApplicationResources() throws Exception {
-		stopCorpusDashboardRefreshes();
-		if (screenAwareWindows != null) {
-			screenAwareWindows.close();
-		}
-		try {
-			if (!resourcesClosedForRestore && (shutdownCoordinator == null || !shutdownCoordinator.isReadyToExit())) {
-				pdfWorkspace.close();
-			}
-		} finally {
-			try {
-
-				// Stop new measurements before closing the session writer.
-				if (performanceFxStallProbe != null) {
-					performanceFxStallProbe.stop();
-				}
-				if (performanceRuntimeSampler != null) {
-					performanceRuntimeSampler.close();
-				}
-				if (performanceCorpusCheckpointRecorder != null) {
-					if (resourcesClosedForRestore) {
-						performanceCorpusCheckpointRecorder.closeWithoutFinalSample();
-					} else {
-						performanceCorpusCheckpointRecorder.close();
-					}
-				}
-			} finally {
-				try {
-					performanceRecorder.close();
-					if (performanceRecorder.isEnabled() && performanceRecorder.sessionId() != null) {
-						try {
-							Path diagnosticsRoot = ApplicationPaths.diagnosticsDirectory();
-							boolean published = new PerformanceHistoryPublisher().publishSession(diagnosticsRoot,
-									performanceRecorder.sessionId(), diagnosticRuntimeKind());
-							if (published && !resourcesClosedForRestore) {
-								new PerformanceLatestReport().refreshBeforeExit(diagnosticsRoot);
-							}
-						} catch (IOException | RuntimeException failure) {
-							System.err.println(
-									"Historical performance publication failed: " + failure.getClass().getSimpleName());
-						}
-					}
-				} finally {
-					removePrimaryStageFocusListener();
-				}
-			}
-		}
-	}
-
 	private void abandonCorpusDashboardRefresh() {
 		if (!corpusDashboardRefreshProgress.isPending()) {
 			return;
@@ -1611,6 +1562,55 @@ public class QuestionBankApplication extends Application {
 		}
 	}
 
+	private void closeApplicationResources() throws Exception {
+		stopCorpusDashboardRefreshes();
+		if (screenAwareWindows != null) {
+			screenAwareWindows.close();
+		}
+		try {
+			if (!resourcesClosedForRestore && (shutdownCoordinator == null || !shutdownCoordinator.isReadyToExit())) {
+				pdfWorkspace.close();
+			}
+		} finally {
+			try {
+
+				// Stop new measurements before closing the session writer.
+				if (performanceFxStallProbe != null) {
+					performanceFxStallProbe.stop();
+				}
+				if (performanceRuntimeSampler != null) {
+					performanceRuntimeSampler.close();
+				}
+				if (performanceCorpusCheckpointRecorder != null) {
+					if (resourcesClosedForRestore) {
+						performanceCorpusCheckpointRecorder.closeWithoutFinalSample();
+					} else {
+						performanceCorpusCheckpointRecorder.close();
+					}
+				}
+			} finally {
+				try {
+					performanceRecorder.close();
+					if (performanceRecorder.isEnabled() && performanceRecorder.sessionId() != null) {
+						try {
+							Path diagnosticsRoot = ApplicationPaths.diagnosticsDirectory();
+							boolean published = new PerformanceHistoryPublisher().publishSession(diagnosticsRoot,
+									performanceRecorder.sessionId(), diagnosticRuntimeKind());
+							if (published && !resourcesClosedForRestore) {
+								new PerformanceLatestReport().refreshBeforeExit(diagnosticsRoot);
+							}
+						} catch (IOException | RuntimeException failure) {
+							System.err.println(
+									"Historical performance publication failed: " + failure.getClass().getSimpleName());
+						}
+					}
+				} finally {
+					removePrimaryStageFocusListener();
+				}
+			}
+		}
+	}
+
 	private void closePendingQuestionBookletSourceFromExamAssets() {
 
 		// Closing VIEWER restores the Exam or Answer document that was displayed before
@@ -1834,6 +1834,13 @@ public class QuestionBankApplication extends Application {
 			questionCapturePane.setWorkingSubject(subject, captureQuestions);
 		}
 		if (answerCapturePane != null) {
+
+			// An accepted assignment transition publishes an authoritative
+			// replacement corpus. Local Question IDs from a disposed
+			// assignment must not suppress Questions in the new context.
+			if (contributorContextRefreshGeneration != 0L && contributorContextRefreshGeneration == generation) {
+				answerCapturePane.resetAnsweredQuestionTracking();
+			}
 			answerCapturePane.setWorkingSubject(subject, captureQuestions);
 		}
 	}
@@ -4018,6 +4025,19 @@ public class QuestionBankApplication extends Application {
 				|| (applicationBusyOverlay != null && applicationBusyOverlay.isBusy());
 	}
 
+	private void launchReplacementApplication() {
+		try {
+			applicationRestartService.restart();
+		} catch (IOException | RuntimeException exception) {
+			showAlert(Alert.AlertType.WARNING, "Restart Unavailable",
+					"Exam Question Bank could not restart automatically.", """
+							%s
+
+							The application will now close. Start Exam Question Bank manually.
+							""".formatted(failureMessage(exception)));
+		}
+	}
+
 	private String legacyPaperCode(String bookletName) {
 		return switch (bookletName) {
 		case "MCQ booklet", "MCQ" -> "MCQ";
@@ -5071,19 +5091,6 @@ public class QuestionBankApplication extends Application {
 		// Launch only after stop() has closed every data user and released ownership.
 		restartAfterStop = true;
 		applicationExitAction.run();
-	}
-
-	private void launchReplacementApplication() {
-		try {
-			applicationRestartService.restart();
-		} catch (IOException | RuntimeException exception) {
-			showAlert(Alert.AlertType.WARNING, "Restart Unavailable",
-					"Exam Question Bank could not restart automatically.", """
-							%s
-
-							The application will now close. Start Exam Question Bank manually.
-							""".formatted(failureMessage(exception)));
-		}
 	}
 
 	private void restoreBackup(Stage primaryStage, ApplicationConfig config) {

@@ -155,19 +155,6 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		prepareApplicationProperties(contributor);
 	}
 
-	private void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
-		workers.track(release);
-		entered.countDown();
-		try {
-			if (!release.await(30, TimeUnit.SECONDS)) {
-				throw new IllegalStateException("Timed out waiting for test release");
-			}
-		} catch (InterruptedException exception) {
-			Thread.currentThread().interrupt();
-			throw new IllegalStateException("Test worker interrupted", exception);
-		}
-	}
-
 	@Test
 	void activeAssignmentPreventsOrdinarySubjectSnapshotImport(FxRobot robot) throws Exception {
 		awaitAssignedDashboard(robot);
@@ -217,6 +204,72 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 			assertEquals(0, result.getInt(1));
 		}
 		assertControlsReleased(robot);
+		database.verifyIntegrity();
+	}
+
+	@Test
+	void answerCaptureAcceptsReusedLocalQuestionIdsAfterAssignmentSubmission(FxRobot robot) throws Exception {
+		var first = sessions().active().orElseThrow();
+		awaitDashboardExam(robot, first.examLocalId(), 2);
+		SqliteDatabase database = new SqliteDatabase(contributor.databasePath());
+		SqliteQuestionRepository questions = new SqliteQuestionRepository(database);
+		SqlitePortableIdentityRepository identities = new SqlitePortableIdentityRepository(database);
+		AnswerCapturePane originalAnswerPane = field("answerCapturePane", AnswerCapturePane.class);
+		Question firstQuestion = captureAssignedMcq(database, first, "Paper 1");
+		UUID firstPortableId = identities.requireByLocalId(EntityType.QUESTION, firstQuestion.getId()).portableId();
+
+		// Save through the real Answer Capture controls so the pane records
+		// the completed local Question ID in its session tracking.
+		openAndSaveAssignedMcq(robot, database, firstQuestion);
+		awaitDashboardExam(robot, first.examLocalId(), 2);
+		Path contribution = assignmentArchive.getParent().resolve("first-assignment-reuse-regression.examwork");
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			MenuItem export = field("contributionExportMenuItem", MenuItem.class);
+			return export != null && !export.isDisable();
+		}).get());
+		robot.interact(() -> {
+			invoke("startAssignmentContributionExport",
+					new Class<?>[] { Stage.class, ApplicationConfig.class, UUID.class, Path.class }, primaryStage,
+					contributor, first.assignmentId(), contribution);
+			assertTrue(field("contributionExportRunning", Boolean.class));
+		});
+		acknowledgeDialog(robot, "Assignment Contribution Submitted",
+				"The contribution package was created and validated.");
+		assertTrue(Files.isRegularFile(contribution));
+		assertTrue(sessions().active().isEmpty());
+
+		// The first assignment's working corpus must actually have been
+		// disposed of before installing the second assignment.
+		assertTrue(questions.findById(firstQuestion.getId()).isEmpty());
+		Path secondArchive = issueSecondAssignment();
+		startInstallation(robot, new ApplicationBackgroundTask<>(
+				() -> new WorkAssignmentInstallationCoordinator(contributor).install(secondArchive)));
+		acknowledgeDialog(robot, "Contributor Assignment Installed",
+				"The assignment and its source assets were installed successfully.");
+		assertControlsReleased(robot);
+		var second = sessions().active().orElseThrow();
+		assertFalse(first.assignmentId().equals(second.assignmentId()));
+		awaitDashboardExam(robot, second.examLocalId(), 1);
+
+		// The application and its Answer Capture pane have not been restarted.
+		robot.interact(() -> assertTrue(originalAnswerPane == field("answerCapturePane", AnswerCapturePane.class)));
+		Question secondQuestion = captureAssignedMcq(database, second, "Second Paper");
+		UUID secondPortableId = identities.requireByLocalId(EntityType.QUESTION, secondQuestion.getId()).portableId();
+
+		// Establish the precise identity-reuse condition responsible for
+		// the suspected production failure.
+		assertEquals(firstQuestion.getId(), secondQuestion.getId(),
+				"The regression fixture must reproduce local Question ID reuse");
+		assertFalse(firstPortableId.equals(secondPortableId),
+				"The two Questions must have distinct portable identities");
+		assertFalse(questions.findById(secondQuestion.getId()).orElseThrow().hasAnswer());
+
+		// The second Question must remain eligible despite having the same
+		// local ID as a Question answered in the previous assignment.
+		openAndSaveAssignedMcq(robot, database, secondQuestion);
+		Question stored = questions.findById(secondQuestion.getId()).orElseThrow();
+		assertTrue(stored.hasAnswer());
+		assertEquals("A", stored.getAnswer().getAnswerText());
 		database.verifyIntegrity();
 	}
 
@@ -1684,6 +1737,19 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		});
 	}
 
+	private void awaitBarrier(CountDownLatch entered, CountDownLatch release) {
+		workers.track(release);
+		entered.countDown();
+		try {
+			if (!release.await(30, TimeUnit.SECONDS)) {
+				throw new IllegalStateException("Timed out waiting for test release");
+			}
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Test worker interrupted", exception);
+		}
+	}
+
 	private void awaitContributionImportState(boolean disabled) throws Exception {
 		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
 			MenuItem item = field("contributionImportMenuItem", MenuItem.class);
@@ -1711,22 +1777,69 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 
 	private DialogPane awaitDialog(FxRobot robot, String title) throws Exception {
 		AtomicReference<DialogPane> result = new AtomicReference<>();
+		AtomicReference<String> unexpectedFailure = new AtomicReference<>();
 		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> {
 			robot.interact(() -> {
-				for (Window window : Window.getWindows()) {
-					if (window instanceof Stage stage && stage.isShowing() && title.equals(stage.getTitle())
-							&& stage.getScene().getRoot() instanceof DialogPane pane) {
+				for (Window window : List.copyOf(Window.getWindows())) {
+					if (!(window instanceof Stage stage) || !stage.isShowing() || stage.getScene() == null
+							|| !(stage.getScene().getRoot() instanceof DialogPane pane)) {
+						continue;
+					}
+					if (title.equals(stage.getTitle())) {
 						result.set(pane);
+						return;
+					}
+
+					// Contribution publication may succeed while its subsequent
+					// Dashboard refresh fails. Report the actual warning instead
+					// of timing out while waiting for the success dialogue.
+					if ("Assignment Contribution Submitted".equals(title)
+							&& pane.getContent() instanceof TextArea message
+							&& "alert-message".equals(message.getId())) {
+						unexpectedFailure.set("Expected dialogue: " + title + "\nActual dialogue: " + stage.getTitle()
+								+ "\nHeader: " + pane.getHeaderText() + "\nMessage: " + message.getText());
+
+						// Release the modal dialogue before failing the test
+						// so application teardown can proceed normally.
+						if (pane.lookupButton(ButtonType.OK) instanceof ButtonBase button) {
+							button.fire();
+						}
+						return;
 					}
 				}
 			});
-			return result.get() != null;
+			return result.get() != null || unexpectedFailure.get() != null;
 		});
+		if (unexpectedFailure.get() != null) {
+			throw new AssertionError(unexpectedFailure.get());
+		}
 		return result.get();
 	}
 
 	private ApplicationBusyOverlay busyOverlay() {
 		return field("applicationBusyOverlay", ApplicationBusyOverlay.class);
+	}
+
+	private Question captureAssignedMcq(SqliteDatabase database,
+			SqliteContributorAssignmentSessionRepository.Session assignment, String bookletName) throws Exception {
+		Subject subject = new Subject(assignment.subjectLocalId(), "Biology");
+		SqliteCurriculumRepository curriculum = new SqliteCurriculumRepository(database);
+		var syllabus = curriculum.findVersionsForSubject(subject).stream().filter(SyllabusVersion::isCurrent)
+				.findFirst().orElseThrow();
+		var classification = curriculum.findReviewNodes(syllabus).stream()
+				.filter(node -> node.getLevel() == CurriculumLevel.DESCRIPTOR).findFirst().orElseThrow();
+		SqliteExamWriter exams = new SqliteExamWriter(database);
+		Exam exam = exams.findExamsForSubject(subject).stream()
+				.filter(candidate -> candidate.getId() == assignment.examLocalId()).findFirst().orElseThrow();
+		ExamBooklet booklet = exams.findExamBooklets(exam).stream()
+				.filter(candidate -> bookletName.equals(candidate.getName())).findFirst().orElseThrow();
+
+		// Exercise the production Question capture service and its
+		// contributor authority and portable identity handling.
+		return new SqliteQuestionCaptureService(database)
+				.save(new SqliteQuestionCaptureService.Request(SqliteQuestionCaptureService.Operation.NEW, booklet,
+						null, "Q2", 1, List.of(new QuestionRegion(booklet, 1, 0.10, 0.30, 0.70, 0.12)), classification,
+						QuestionResponseType.MULTIPLE_CHOICE, null, null, false));
 	}
 
 	private <T> T dashboardField(CorpusDashboardPane dashboard, String name, Class<T> type) {
@@ -1852,6 +1965,27 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 	}
 
 	private SqliteContributorAssignmentSessionRepository.Session installSecondAssignment() throws Exception {
+		Path secondArchive = issueSecondAssignment();
+		var installed = new WorkAssignmentInstallationCoordinator(contributor).install(secondArchive);
+
+		// The installer selects its newly installed assignment.
+		// Restore the existing application's selected assignment so
+		// tests can exercise the real selector and lifecycle actions.
+		sessions().select(assignmentId);
+		return sessions().find(installed.assignmentId()).orElseThrow();
+	}
+
+	private Object invoke(String name, Class<?>[] types, Object... arguments) {
+		try {
+			Method method = QuestionBankApplication.class.getDeclaredMethod(name, types);
+			method.setAccessible(true);
+			return method.invoke(application, arguments);
+		} catch (ReflectiveOperationException exception) {
+			throw new IllegalStateException(exception);
+		}
+	}
+
+	private Path issueSecondAssignment() throws Exception {
 		Path root = assignmentArchive.getParent();
 		ApplicationConfig coordinator = ApplicationConfig.fromDataRoot(root.resolve("coordinator"));
 		SqliteDatabase master = new SqliteDatabase(coordinator.databasePath());
@@ -1923,6 +2057,9 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 					)
 					""");
 		}
+
+		// Reuse the original Subject and curriculum without modifying
+		// the syllabus between assignments.
 		Exam secondExam = new Exam(32, new Subject(1, "Biology"), new ExamProvider(21, "QCAA"), 2026,
 				"Second Assessment");
 		UUID secondId = UUID.randomUUID();
@@ -1930,23 +2067,71 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 		var request = new WorkAssignmentExporter.Request(secondExam, secondId, UUID.randomUUID(), "Test Contributor",
 				false, secondArchive);
 		new WorkAssignmentIssuanceService(master, layout).issue(request);
-		new WorkAssignmentInstallationCoordinator(contributor).install(secondArchive);
-
-// The installer selects its newly installed assignment.
-// Restore the existing application's selected assignment so
-// tests can exercise the real selector and lifecycle actions.
-		sessions().select(assignmentId);
-		return sessions().find(secondId).orElseThrow();
+		return secondArchive;
 	}
 
-	private Object invoke(String name, Class<?>[] types, Object... arguments) {
-		try {
-			Method method = QuestionBankApplication.class.getDeclaredMethod(name, types);
-			method.setAccessible(true);
-			return method.invoke(application, arguments);
-		} catch (ReflectiveOperationException exception) {
-			throw new IllegalStateException(exception);
-		}
+	@SuppressWarnings("unchecked")
+	private void openAndSaveAssignedMcq(FxRobot robot, SqliteDatabase database, Question question) throws Exception {
+		robot.interact(() -> invoke("refreshCorpusDashboardHome", new Class<?>[] { long.class }, question.getId()));
+
+		// Wait until the Dashboard has published the newly captured
+		// Question and released its authority-refresh restrictions.
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			CorpusDashboardPane dashboard = field("corpusDashboardPane", CorpusDashboardPane.class);
+			if (dashboard == null || dashboard.isDisabled() || busyOverlay().isBusy()) {
+				return false;
+			}
+			TableView<QuestionCorpusWorkItem> work = dashboardField(dashboard, "questionTable", TableView.class);
+			return work.getItems().stream().anyMatch(item -> item.question().getId() == question.getId());
+		}).get());
+		robot.interact(() -> {
+			CorpusDashboardPane dashboard = field("corpusDashboardPane", CorpusDashboardPane.class);
+			TableView<QuestionCorpusWorkItem> work = dashboardField(dashboard, "questionTable", TableView.class);
+			QuestionCorpusWorkItem selected = work.getItems().stream()
+					.filter(item -> item.question().getId() == question.getId()).findFirst().orElseThrow();
+			work.getSelectionModel().clearSelection();
+			work.getSelectionModel().select(selected);
+			Button capture = dashboardField(dashboard, "completeSelectedAnswerButton", Button.class);
+			assertFalse(capture.isDisabled());
+			capture.fire();
+		});
+
+		// Verify that the requested Question really entered Answer Capture
+		// and that asynchronous Answer PDF preparation has completed.
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS, () -> WaitForAsyncUtils.asyncFx(() -> {
+			Node node = primaryStage.getScene().getRoot().lookup("#unanswered-question");
+			return node instanceof ComboBox<?> queue && queue.getValue() instanceof Question selected
+					&& selected.getId() == question.getId() && !busyOverlay().isBusy();
+		}).get());
+		robot.interact(() -> {
+			RadioButton choice = robot.lookup("#answer-choice-a").queryAs(RadioButton.class);
+			assertFalse(choice.isDisabled());
+			choice.fire();
+			Button save = robot.lookup("#save-answer").queryButton();
+			assertFalse(save.isDisabled());
+			save.fire();
+		});
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
+
+		// Require persisted Answer content as evidence of successful save,
+		// rather than relying only on the transient save-in-progress flag.
+		WaitForAsyncUtils.waitFor(15, TimeUnit.SECONDS,
+				() -> repository.findById(question.getId()).filter(Question::hasAnswer).isPresent() && WaitForAsyncUtils
+						.asyncFx(() -> !field("answerCapturePane", AnswerCapturePane.class).isSaveInProgress()).get());
+		Question stored = repository.findById(question.getId()).orElseThrow();
+		assertEquals("A", stored.getAnswer().getAnswerText());
+		robot.interact(() -> {
+			Button returnButton = robot.lookup("#return-corpus-dashboard").queryButton();
+			assertFalse(returnButton.isDisabled());
+			returnButton.fire();
+		});
+	}
+
+	private void prepareApplicationProperties(ApplicationConfig config) throws Exception {
+		assertFalse(Platform.isFxApplicationThread(), "Prepare disposable preferences before FX startup");
+		propertiesFile = config.dataRoot().resolve("questionbank.properties");
+		ApplicationConfig.saveDataRoot(propertiesFile, config.dataRoot());
+		assertEquals(config, ApplicationConfig.load(propertiesFile));
 	}
 
 	private void prepareMaster(SqliteDatabase database, Path dataRoot) throws Exception {
@@ -2072,13 +2257,6 @@ class ContributorAssignmentDashboardWorkflowTest implements PreparedUiFixture {
 			((ButtonBase) confirmation.lookupButton(removeType)).fire();
 		});
 		acknowledgeDialog(robot, "Work Package Removed", "The unchanged assignment was removed");
-	}
-
-	private void prepareApplicationProperties(ApplicationConfig config) throws Exception {
-		assertFalse(Platform.isFxApplicationThread(), "Prepare disposable preferences before FX startup");
-		propertiesFile = config.dataRoot().resolve("questionbank.properties");
-		ApplicationConfig.saveDataRoot(propertiesFile, config.dataRoot());
-		assertEquals(config, ApplicationConfig.load(propertiesFile));
 	}
 
 	private void restartForContributionImportTest(FxRobot robot, ApplicationConfig config, Subject subject)
