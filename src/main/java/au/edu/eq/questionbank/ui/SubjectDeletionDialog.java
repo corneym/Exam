@@ -119,7 +119,7 @@ final class SubjectDeletionDialog {
 					.append(item.backupPath()).append("\n").append(item.problem()).append("\n\n");
 		}
 		details.append(
-				"Keep changed files safe. For an unreferenced changed file, move it outside the application data root or restore its original bytes from the backup, then restart to retry. Do not move files used by a live Exam or Subject; investigate ownership conflicts first. Full backup restore replaces the whole installation.");
+				"Keep changed files safe. For an unreferenced changed file, move it outside the application data root or restore its original bytes from the backup, then restart to retry. Do not move files used by another Subject or a surviving Exam; investigate ownership conflicts first. Full backup restore replaces the whole installation.");
 		Alert warning = new Alert(Alert.AlertType.WARNING, details.toString(), ButtonType.OK);
 		warning.initOwner(owner);
 		warning.setTitle("Managed Cleanup Pending");
