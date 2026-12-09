@@ -204,6 +204,7 @@ import au.edu.eq.questionbank.service.workpackage.MasterContributionReviewPlanne
 import au.edu.eq.questionbank.service.workpackage.PackageFormatException;
 import au.edu.eq.questionbank.service.workpackage.SqliteContributorAssignmentSessionRepository;
 import au.edu.eq.questionbank.service.workpackage.SubjectDeletionService;
+import au.edu.eq.questionbank.service.workpackage.ExamDeletionService;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportBackupGate;
 import au.edu.eq.questionbank.service.workpackage.SubjectImportCoordinator;
 import au.edu.eq.questionbank.service.workpackage.SubjectRefreshPlan;
@@ -318,6 +319,7 @@ public class QuestionBankApplication extends Application {
 	private MenuItem contributionImportMenuItem;
 	private MenuItem deleteSubjectMenuItem;
 	private boolean subjectDeletionEnabled;
+	private boolean examDeletionEnabled;
 	private boolean legacyImportEnabled;
 
 	// Application configuration and lifecycle.
@@ -2925,6 +2927,39 @@ public class QuestionBankApplication extends Application {
 		refreshActiveExamContext();
 	}
 
+	private void deleteSelectedExam(Exam exam) {
+		if (!examDeletionEnabled) {
+			return;
+		}
+		setExamDeletionEnabled(false);
+		if (exam == null || workingSubject == null || exam.getSubject().getId() != workingSubject.getId()
+				|| packageImportInProgress || !allowWorkingSubjectChange()) {
+			return;
+		}
+		try {
+			var service = new ExamDeletionService(applicationConfig);
+			var selection = service.inspect(workingSubject.getId(), exam.getId());
+			packageImportInProgress = true;
+			ExamDeletionDialog.show(primaryStage(), service, selection, pdfWorkspace::clearDocuments, _ -> {
+				Subject subject = workingSubject;
+
+				// Reuse the ordinary generation-aware context reset, keeping the Subject.
+				curriculumSelectorPane.selectSubject(null);
+				curriculumSelectorPane.selectSubject(subject);
+				examMetadataPane.refreshSubjects();
+				refreshAndShowCorpusDashboardHome();
+			}, () -> packageImportInProgress = false);
+		} catch (SQLException | RuntimeException failure) {
+			packageImportInProgress = false;
+			showAlert(Alert.AlertType.ERROR, "Delete Exam", "The Exam cannot be deleted.", failureMessage(failure));
+		}
+	}
+
+	private void setExamDeletionEnabled(boolean enabled) {
+		examDeletionEnabled = enabled;
+		examAssetsPane.setExamDeletionEnabled(enabled);
+	}
+
 	private void deleteWorkingSubject(Stage owner) {
 		if (!subjectDeletionEnabled) {
 			return;
@@ -3946,6 +3981,8 @@ public class QuestionBankApplication extends Application {
 						answerFile) -> importQuestionBookletFromExamAssets(exam, sourcePath, name, questionFormat,
 								expectedQuestionCount, legacyPaperCode, answerFile, config));
 		examAssetsPane.setLegacyImportEnabled(legacyImportEnabled);
+		examAssetsPane.setExamDeletionHandler(this::deleteSelectedExam);
+		examAssetsPane.setExamDeletionEnabled(examDeletionEnabled);
 		examAssetsPane.setLegacyQuestionImportHandler(this::showLegacyQuestionImportFromExamAssets);
 		workingSubjectExamAssetsSnapshotLoader = subject -> {
 			try {
@@ -6666,7 +6703,7 @@ public class QuestionBankApplication extends Application {
 			return;
 		}
 		OptionsDialog dialog = new OptionsDialog(primaryStage, config.dataRoot(), currentDiagnosticsPreference,
-				subjectDeletionEnabled, legacyImportEnabled);
+				subjectDeletionEnabled, legacyImportEnabled, examDeletionEnabled);
 		Optional<ButtonType> result = dialog.showAndWait();
 		if (result.isEmpty() || result.get().getButtonData() != ButtonBar.ButtonData.OK_DONE) {
 			return;
@@ -6682,6 +6719,7 @@ public class QuestionBankApplication extends Application {
 				examAssetsPane.setLegacyImportEnabled(legacyImportEnabled);
 			}
 			setSubjectDeletionEnabled(dialog.isSubjectDeletionEnabled());
+			setExamDeletionEnabled(dialog.isExamDeletionEnabled());
 			if (!dataRootChanged && !diagnosticsChanged) {
 				return;
 			}
@@ -8686,6 +8724,13 @@ public class QuestionBankApplication extends Application {
 			// The ordinary entry path loads the current Working Subject.
 			return;
 		}
+		if (subject == null) {
+
+			// Deletion clears the context before restoring the surviving Subject.
+			// There is no authority to resolve during that intermediate empty state.
+			examAssetsPane.beginSubjectRefresh(null);
+			return;
+		}
 		try {
 			configureExamAssetsAuthority();
 		} catch (SQLException | RuntimeException failure) {
@@ -8699,11 +8744,6 @@ public class QuestionBankApplication extends Application {
 
 			// Old-Subject presentation is cleared on the FX thread.
 			examAssetsPane.beginSubjectRefresh(subject);
-			if (subject == null) {
-				refresh.resultCount(0);
-				refresh.close();
-				return;
-			}
 			Task<ExamAssetsPane.SubjectSnapshot> task = new ApplicationBackgroundTask<>(() -> {
 				try (PerformanceOperation snapshot = performanceRecorder.start("examAssets.snapshot", refresh.id())) {
 					try {

@@ -27,7 +27,7 @@ import java.util.stream.Stream;
  */
 public final class SqliteDatabase {
 
-	private static final int LATEST_SCHEMA_VERSION = 54;
+	private static final int LATEST_SCHEMA_VERSION = 55;
 	private static final List<String> VERSION_ONE_TABLES = List.of("schema_version", "subjects", "syllabus_versions",
 			"curriculum_nodes", "exam_providers", "source_documents", "exams", "exam_booklets", "questions",
 			"question_regions", "answer_files", "answers", "answer_regions");
@@ -1028,6 +1028,9 @@ public final class SqliteDatabase {
 		if (version >= 54) {
 			verifyVersion54DisposedAssignmentBaselines(connection);
 		}
+		if (version >= 55) {
+			verifyVersion55ExamDeletion(connection);
+		}
 	}
 
 	private void verifyTableColumns(Connection connection, String tableName, List<ColumnRequirement> columnRequirements)
@@ -2008,6 +2011,35 @@ public final class SqliteDatabase {
 				"contributor receipt acknowledgement",
 				detached ? new String[] { "/db/migration-v42-to-v43.sql", "/db/migration-v49-to-v50.sql" }
 						: new String[] { "/db/migration-v42-to-v43.sql" });
+	}
+
+	private void verifyVersion55ExamDeletion(Connection connection) throws SQLException {
+		verifyTableSchema(connection, "exam_deletion_states", List.of(column("state", true, 1)), List.of(), List.of());
+		verifyTableSchema(connection, "exam_deletions",
+				List.of(column("operation_id", true, 1), column("subject_local_id", true, 0),
+						column("subject_portable_id", true, 0), column("subject_name", true, 0),
+						column("exam_local_id", true, 0), column("exam_portable_id", true, 0),
+						column("exam_directory", true, 0), column("backup_path", true, 0),
+						column("backup_sha256", true, 0), column("deleted_at", true, 0), column("state", true, 0)),
+				List.of(foreignKey("state", "exam_deletion_states", "state")), List.of());
+		verifyTableSchema(connection, "exam_deletion_entities",
+				List.of(column("operation_id", true, 1), column("entity_type", true, 2), column("local_id", true, 3),
+						column("portable_id", true, 0), column("revision_id", true, 0)),
+				List.of(foreignKey("operation_id", "exam_deletions", "operation_id"),
+						foreignKey("revision_id", "portable_revision_history", "revision_id")),
+				List.of(List.of("operation_id", "portable_id")));
+		verifyTableSchema(connection, "exam_deletion_assets",
+				List.of(column("operation_id", true, 1), column("relative_path", true, 2),
+						column("content_sha256", true, 0)),
+				List.of(foreignKey("operation_id", "exam_deletions", "operation_id")), List.of());
+		SqliteMigrationTriggerVerifier.verify(connection, "trg_exam_deletion_", "Exam deletion",
+				"/db/migration-v54-to-v55.sql");
+		try (var statement = connection.createStatement();
+				var rows = statement.executeQuery("SELECT 1 FROM exam_deletions WHERE state = 'DELETING'")) {
+			if (rows.next()) {
+				throw new SQLException("Uncommitted Exam deletion state persisted");
+			}
+		}
 	}
 
 	private void verifyVersion54DisposedAssignmentBaselines(Connection connection) throws SQLException {

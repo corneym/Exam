@@ -1,20 +1,17 @@
 package au.edu.eq.questionbank.service.workpackage;
 
+import static au.edu.eq.questionbank.service.workpackage.ManagedDeletionFiles.hash;
+import static au.edu.eq.questionbank.service.workpackage.ManagedDeletionFiles.requireOrdinaryPath;
+
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipFile;
@@ -176,52 +173,5 @@ final class SubjectDeletionAssets {
 			}
 		}
 		return roots;
-	}
-
-	private static void requireOrdinaryPath(ManagedDataLayout layout, Path path) throws IOException {
-		if (!path.startsWith(layout.subjectsRoot()) || path.equals(layout.subjectsRoot())) {
-			throw new IOException("Subject deletion path is outside managed Subjects: " + path);
-		}
-		Path current = layout.dataRoot();
-		for (Path part : current.relativize(path)) {
-			current = current.resolve(part);
-			if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
-				var attributes = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-				if (attributes.isSymbolicLink() || attributes.isOther()
-						|| (!attributes.isDirectory() && !current.equals(path))) {
-					throw new IOException("Indirect or unsafe Subject deletion path: " + current);
-				}
-			}
-		}
-	}
-
-	private static String hash(Path path) throws IOException {
-		var before = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-		if (!before.isRegularFile()) {
-			throw new IOException("Missing ordinary managed file: " + path);
-		}
-		try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-			String digest = hash(input);
-			var after = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-			if (!after.isRegularFile() || before.size() != after.size()
-					|| !before.lastModifiedTime().equals(after.lastModifiedTime())
-					|| !Objects.equals(before.fileKey(), after.fileKey())) {
-				throw new IOException("Managed file changed during Subject deletion verification: " + path);
-			}
-			return digest;
-		}
-	}
-
-	private static String hash(InputStream input) throws IOException {
-		try {
-			MessageDigest digest = MessageDigest.getInstance("SHA-256");
-			byte[] buffer = new byte[8192];
-			for (int count; (count = input.read(buffer)) != -1;) {
-				digest.update(buffer, 0, count);
-			}
-			return HexFormat.of().formatHex(digest.digest());
-		} catch (NoSuchAlgorithmException failure) {
-			throw new IllegalStateException(failure);
-		}
 	}
 }

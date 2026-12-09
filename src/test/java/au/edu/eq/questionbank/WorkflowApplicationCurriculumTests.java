@@ -11,6 +11,6 @@ import org.junit.platform.suite.api.Suite;
 @Suite
 @SelectPackages("au.edu.eq.questionbank.ui")
 @IncludeTags("workflow-ui")
-@IncludeClassNamePatterns(".*(CurriculumExamWorkflowTest|SubjectDeletionWorkflowTest|LegacyImportOptionsWorkflowTest)")
+@IncludeClassNamePatterns(".*(CurriculumExamWorkflowTest|SubjectDeletionWorkflowTest|ExamDeletionWorkflowTest|LegacyImportOptionsWorkflowTest)")
 public class WorkflowApplicationCurriculumTests {
 }
