@@ -113,18 +113,18 @@ final class SubjectDeletionDialog {
 		if (pending.isEmpty())
 			return;
 		StringBuilder details = new StringBuilder(
-				"Unrelated Subjects remain usable. Reinstallation of an affected Subject waits for cleanup.\n\n");
+				"Unrelated Subjects remain usable. Reinstallation of a deleted Subject waits for its cleanup. Surviving Exams remain available.\n\n");
 		for (var item : pending) {
 			details.append(item.subjectName()).append("\nOperation: ").append(item.operationId()).append("\nBackup: ")
 					.append(item.backupPath()).append("\n").append(item.problem()).append("\n\n");
 		}
 		details.append(
-				"Keep changed files safe. For an unreferenced changed file, move it outside the application data root or restore its original bytes from the backup, then restart to retry. Do not move files used by another Subject; investigate live-reference conflicts first. Full backup restore replaces the whole installation.");
+				"Keep changed files safe. For an unreferenced changed file, move it outside the application data root or restore its original bytes from the backup, then restart to retry. Do not move files used by another Subject or a surviving Exam; investigate ownership conflicts first. Full backup restore replaces the whole installation.");
 		Alert warning = new Alert(Alert.AlertType.WARNING, details.toString(), ButtonType.OK);
 		warning.initOwner(owner);
-		warning.setTitle("Subject Cleanup Pending");
+		warning.setTitle("Managed Cleanup Pending");
 		warning.getDialogPane().setId("subject-cleanup-pending");
-		warning.setHeaderText("Some deleted Subject files were preserved for recovery.");
+		warning.setHeaderText("Some deleted Subject or Exam files were preserved for recovery.");
 		warning.show();
 	}
 

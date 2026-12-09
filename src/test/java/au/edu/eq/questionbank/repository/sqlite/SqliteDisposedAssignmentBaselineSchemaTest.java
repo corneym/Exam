@@ -43,7 +43,7 @@ class SqliteDisposedAssignmentBaselineSchemaTest {
 		}
 		database.initialiseSchema();
 		database.initialiseSchema();
-		assertEquals(54, database.schemaVersion());
+		assertEquals(SqliteDatabase.latestSchemaVersion(), database.schemaVersion());
 		database.verifyIntegrity();
 		try (var connection = database.openConnection(); var statement = connection.createStatement()) {
 			try (var rows = statement

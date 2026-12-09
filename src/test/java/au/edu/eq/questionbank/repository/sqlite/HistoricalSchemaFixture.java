@@ -1175,10 +1175,36 @@ public final class HistoricalSchemaFixture {
 	 * @throws SQLException if cleanup fails
 	 */
 	public static void removeVersion54Objects(Statement statement) throws SQLException {
+		removeVersion55Objects(statement);
 		for (String suffix : List.of("preserve_session", "insert", "update", "delete")) {
 			statement.execute("DROP TRIGGER IF EXISTS trg_disposed_assignment_" + suffix);
 		}
 		statement.execute("DROP TABLE IF EXISTS disposed_assignment_baselines");
+	}
+
+	/**
+	 * Removes Exam deletion objects before reconstructing an older disposable
+	 * schema.
+	 *
+	 * @param statement fixture statement
+	 * @throws SQLException if cleanup fails
+	 */
+	public static void removeVersion55Objects(Statement statement) throws SQLException {
+		List<String> triggers = new ArrayList<>();
+		try (var query = statement.getConnection().createStatement();
+				var rows = query.executeQuery(
+						"SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'trg_exam_deletion_*'")) {
+			while (rows.next()) {
+				triggers.add(rows.getString(1));
+			}
+		}
+		for (String trigger : triggers) {
+			statement.execute("DROP TRIGGER " + trigger);
+		}
+		for (String table : List.of("exam_deletion_assets", "exam_deletion_entities", "exam_deletions",
+				"exam_deletion_states")) {
+			statement.execute("DROP TABLE IF EXISTS " + table);
+		}
 	}
 
 	private static void dropAssignmentTriggers(Statement statement, String pattern) throws SQLException {

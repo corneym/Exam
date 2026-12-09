@@ -29,7 +29,7 @@ class SqliteCorpusDisposalSchemaTest {
 		database.initialiseSchema();
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			HistoricalSchemaFixture.removeVersion52Objects(statement);
-			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 54"));
+			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 55"));
 			statement.execute("""
 					CREATE TRIGGER reject_version52
 					BEFORE UPDATE OF version ON schema_version
@@ -161,7 +161,7 @@ class SqliteCorpusDisposalSchemaTest {
 		database.initialiseSchema();
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			HistoricalSchemaFixture.removeVersion52Objects(statement);
-			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 54"));
+			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 55"));
 			statement.execute("INSERT INTO subjects (id, subject_name) VALUES (1, 'Biology')");
 		}
 		String originalRevision = scalar(database, """
@@ -237,7 +237,7 @@ class SqliteCorpusDisposalSchemaTest {
 		UUID replacementRevision = UUID.randomUUID();
 		try (Connection connection = database.openConnection(); Statement statement = connection.createStatement()) {
 			HistoricalSchemaFixture.removeVersion52Objects(statement);
-			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 54"));
+			assertEquals(1, statement.executeUpdate("UPDATE schema_version SET version = 51 WHERE version = 55"));
 		}
 		try (Connection connection = database.openConnection();
 				PreparedStatement statement = connection.prepareStatement("""

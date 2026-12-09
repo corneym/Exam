@@ -6,6 +6,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -30,7 +31,8 @@ public final class ManagedAssetPublicationRecovery {
 	 * lock.
 	 *
 	 * @param config authoritative application configuration
-	 * @return deferred Subject cleanup warnings; unrelated data remains available
+	 * @return deferred Subject or Exam cleanup warnings; unrelated data remains
+	 *         available
 	 * @throws IOException          if recovery evidence or a managed path is unsafe
 	 * @throws SQLException         if recovery state cannot be read or committed
 	 * @throws NullPointerException if config is null
@@ -60,8 +62,10 @@ public final class ManagedAssetPublicationRecovery {
 			boolean recoverPlannedDisposals, boolean requireNoPlannedDisposal, UUID allowedPlannedAssignmentId)
 			throws IOException, SQLException {
 		lock.requireHeld(config.dataRoot());
-		var pending = SubjectDeletionAssets.recover(config, lock, _ -> {
-		});
+		var pending = new ArrayList<>(SubjectDeletionAssets.recover(config, lock, _ -> {
+		}));
+		pending.addAll(new ExamDeletionAssets(config).recover(lock, _ -> {
+		}));
 		new ContributionPublicationJournal(new SqliteDatabase(config.databasePath()),
 				new ManagedDataLayout(config.dataRoot())).recoverPending(lock);
 		var disposalRecovery = new ContributorAssignmentCorpusDisposalRecovery(config);

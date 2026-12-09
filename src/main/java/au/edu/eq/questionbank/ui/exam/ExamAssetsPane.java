@@ -81,6 +81,9 @@ public final class ExamAssetsPane extends VBox {
 	private final SqliteExamWriter examWriter;
 	private final ExamMetadataOptionsRepository optionsRepository;
 	private boolean inspectionOnly;
+	private final Button deleteExamButton = new Button("Delete Exam…");
+	private Consumer<Exam> examDeletionHandler = _ -> {
+	};
 
 	// Asset selection and capture callbacks.
 	private final Supplier<ExamBooklet> activeBookletSupplier;
@@ -1567,6 +1570,10 @@ public final class ExamAssetsPane extends VBox {
 	}
 
 	private VBox createExamDetailsSection() {
+		deleteExamButton.setId("delete-exam");
+		deleteExamButton.setVisible(false);
+		deleteExamButton.managedProperty().bind(deleteExamButton.visibleProperty());
+		deleteExamButton.setOnAction(_ -> examDeletionHandler.accept(examBox.getValue()));
 		GridPane details = new GridPane();
 		details.setHgap(SPACING);
 		details.setVgap(ROW_SPACING);
@@ -1593,8 +1600,8 @@ public final class ExamAssetsPane extends VBox {
 		// it
 		// on the left while persisted Exam correction retains Edit / Cancel / Save on
 		// the right.
-		examDetailsActionRow = new HBox(SPACING, useSelectedBookletButton, actionSpacer, editExamButton, cancelButton,
-				saveButton);
+		examDetailsActionRow = new HBox(SPACING, useSelectedBookletButton, actionSpacer, deleteExamButton,
+				editExamButton, cancelButton, saveButton);
 		examDetailsActionRow.setId("exam-assets-details-actions");
 		VBox section = createSection("Exam Details", new VBox(ROW_SPACING, details, examDetailsActionRow));
 		section.setId("exam-assets-details-section");
@@ -2446,6 +2453,25 @@ public final class ExamAssetsPane extends VBox {
 				.setDisable(!isExamDetailsDirty() || ExamYearConverter.parse(yearField.getEditor().getText()) == null);
 	}
 
+	/**
+	 * Applies the session-only deletion switch; no preference is persisted.
+	 *
+	 * @param enabled whether the deliberately armed action is visible
+	 */
+	public void setExamDeletionEnabled(boolean enabled) {
+		deleteExamButton.setVisible(enabled);
+		updateUseSelectedBookletState();
+	}
+
+	/**
+	 * Installs the application-owned deletion workflow.
+	 *
+	 * @param handler invocation callback receiving the currently selected Exam
+	 */
+	public void setExamDeletionHandler(Consumer<Exam> handler) {
+		examDeletionHandler = Objects.requireNonNull(handler, "handler");
+	}
+
 	private void updateExamMetadataActionStates() {
 
 		// The same metadata fields serve existing-Exam correction and New Exam
@@ -2493,6 +2519,7 @@ public final class ExamAssetsPane extends VBox {
 	}
 
 	private void updateUseSelectedBookletState() {
+		deleteExamButton.setDisable(structuralTransactionActive() || isStructureReadOnly(examBox.getValue()));
 		boolean transactionActive = structuralTransactionActive();
 		Toggle selectedToggle = questionBookletSelectionGroup.getSelectedToggle();
 		boolean captureAvailable = selectedToggle != null && selectedToggle.getUserData() instanceof ExamBooklet booklet

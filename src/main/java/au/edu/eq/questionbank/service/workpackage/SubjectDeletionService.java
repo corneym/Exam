@@ -215,7 +215,7 @@ public final class SubjectDeletionService {
 	 * A deferred cleanup that does not prevent use of unrelated application data.
 	 *
 	 * @param operationId durable deletion operation
-	 * @param subjectName deleted Subject
+	 * @param subjectName deleted Subject or Exam label
 	 * @param backupPath  verified pre-deletion backup
 	 * @param problem     reason exact-file cleanup could not finish
 	 */

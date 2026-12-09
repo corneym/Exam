@@ -28,9 +28,15 @@ final class OptionsDialog extends Dialog<ButtonType> {
 	private final CheckBox diagnosticsCheckBox = new CheckBox("Collect routine performance diagnostics");
 	private final CheckBox legacyImportCheckBox = new CheckBox("Enable legacy Excel import");
 	private final CheckBox subjectDeletionCheckBox = new CheckBox("Enable Subject Deletion");
+	private final CheckBox examDeletionCheckBox = new CheckBox("Enable Exam Deletion");
 
 	OptionsDialog(Stage owner, Path currentDataRoot, boolean diagnosticsEnabled, boolean subjectDeletionEnabled,
 			boolean legacyImportEnabled) {
+		this(owner, currentDataRoot, diagnosticsEnabled, subjectDeletionEnabled, legacyImportEnabled, false);
+	}
+
+	OptionsDialog(Stage owner, Path currentDataRoot, boolean diagnosticsEnabled, boolean subjectDeletionEnabled,
+			boolean legacyImportEnabled, boolean examDeletionEnabled) {
 		if (owner == null) {
 			throw new NullPointerException("owner");
 		}
@@ -73,6 +79,13 @@ final class OptionsDialog extends Dialog<ButtonType> {
 		Label legacyImportNote = new Label("Applies immediately for all Subjects and is saved for future sessions.");
 		legacyImportNote.setWrapText(true);
 		grid.add(legacyImportNote, 1, 6, 2, 1);
+		examDeletionCheckBox.setId("exam-deletion-enabled");
+		examDeletionCheckBox.setSelected(examDeletionEnabled);
+		grid.add(examDeletionCheckBox, 1, 7, 2, 1);
+		Label examDeletionNote = new Label(
+				"Shows Delete Exam in Exam / Assets for this session. Resets on invocation.");
+		examDeletionNote.setWrapText(true);
+		grid.add(examDeletionNote, 1, 8, 2, 1);
 		GridPane.setHgrow(dataRootField, Priority.ALWAYS);
 		getDialogPane().setContent(grid);
 	}
@@ -105,6 +118,10 @@ final class OptionsDialog extends Dialog<ButtonType> {
 
 	boolean isSubjectDeletionEnabled() {
 		return subjectDeletionCheckBox.isSelected();
+	}
+
+	boolean isExamDeletionEnabled() {
+		return examDeletionCheckBox.isSelected();
 	}
 
 	private void browseForDataRoot(Stage owner) {
