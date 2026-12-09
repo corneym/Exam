@@ -781,6 +781,28 @@ public final class AnswerCapturePane extends VBox {
 	}
 
 	/**
+	 * Discards session-local Answer completion tracking before publishing an
+	 * authoritative replacement capture context.
+	 * <p>
+	 * Local Question IDs may be reused after a contributor assignment's working
+	 * corpus has been disposed of. Completion tracking from the previous context
+	 * must not suppress unanswered Questions in the replacement context.
+	 * <p>
+	 * This method does not modify persisted Questions or Answers. The caller must
+	 * publish a fresh authoritative Question snapshot before allowing capture to
+	 * resume.
+	 *
+	 * @throws IllegalStateException if an Answer save is in progress
+	 */
+	public void resetAnsweredQuestionTracking() {
+		if (answerSaveInProgress) {
+			throw new IllegalStateException(
+					"Cannot reset Answer completion tracking while an Answer save is in progress");
+		}
+		locallyAnsweredQuestionIds.clear();
+	}
+
+	/**
 	 * Supplies the protected Answer identities for the current contributor
 	 * assignment.
 	 *
@@ -827,19 +849,6 @@ public final class AnswerCapturePane extends VBox {
 	}
 
 	/**
-	 * Changes the transient Subject used to filter the Answer-capture work queue.
-	 *
-	 * @param workingSubject Subject to display, or {@code null} to display all
-	 *                       Subjects
-	 */
-	public void setWorkingSubject(Subject workingSubject) {
-
-		// Preserve the existing standalone API while allowing the application-level
-		// Subject coordinator to bypass this repository read.
-		setWorkingSubject(workingSubject, questionRepository.findAll());
-	}
-
-	/**
 	 * Changes the transient Working Subject and rebuilds the Answer work queue from
 	 * an already-loaded Question snapshot.
 	 *
@@ -853,28 +862,28 @@ public final class AnswerCapturePane extends VBox {
 			throw new NullPointerException("questions");
 		}
 		Question previouslySelected = unansweredQuestionField.getValue();
-		if (mcqExplanationMode && editingAnswerQuestion == null) {
-
-			// Retrofit candidates belong to exactly one Working Subject. An accepted
-			// Subject transition discards that presentation before the replacement
-			// Subject snapshot is published.
-			resetMcqExplanationPresentation();
-		}
+		boolean resetExplanationMode = mcqExplanationMode && editingAnswerQuestion == null;
 		this.workingSubject = workingSubject;
 
 		// Exam scope belongs to one Dashboard launch and cannot survive an
-		// authoritative
-		// Subject transition.
+		// authoritative Subject transition.
 		examScope = null;
-		refreshMcqExplanationActionState();
 
-		// Reuse the application-owned corpus snapshot instead of independently reading
-		// the complete Question repository.
+		// Replace the old queue before resolving booklet-dependent controls.
+		// A submitted contributor assignment may already have had its Questions
+		// and booklets removed from persistence.
 		refreshQuestions(questions);
+		if (resetExplanationMode) {
+
+			// Discard the previous retrofit presentation only after replacing
+			// its ordinary Answer queue. Resetting the presentation also
+			// recalculates the MCQ explanation action's availability.
+			resetMcqExplanationPresentation();
+		}
 		if (previouslySelected != null && unansweredQuestionField.getValue() == null) {
 
-			// The old target no longer belongs to the accepted Working Subject. Clear its
-			// presentation as well as removing it from the queue.
+			// The old target no longer belongs to the accepted Working Subject.
+			// Clear its presentation as well as removing it from the queue.
 			applyUnansweredQuestionChange(null, false);
 		}
 	}
