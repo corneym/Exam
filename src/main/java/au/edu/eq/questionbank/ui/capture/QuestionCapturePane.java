@@ -4549,12 +4549,16 @@ public final class QuestionCapturePane extends VBox {
 			return;
 		}
 
-		// Ordinary accepted question regions do not lock the question number. The user
-		// may still correct or enter metadata before Save.
+		// Ordinary accepted Question regions do not lock the Question number.
+		// The user may still enter or correct metadata before Save.
 		//
-		// A captured shared context does lock the number because changing the source
-		// question would change ownership of that shared context.
-		questionCodeField.setDisable(sharedContextCapturePane.hasPendingAutomaticContext());
+		// Independent MCQ Shared Context is not tied to a SourceQuestion code,
+		// so its capture must not prevent entry or correction of the number.
+		//
+		// Multipart Shared Context retains its number lock because changing
+		// the source Question would change ownership of that Shared Context.
+		questionCodeField
+				.setDisable(sharedContextCapturePane.hasPendingAutomaticContext() && !isNewIndependentMcqCapture());
 	}
 
 	private void updateRegionsScrollPane() {

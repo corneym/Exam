@@ -981,6 +981,78 @@ class SharedContextWorkflowTest extends QuestionBankApplicationUiTestBase {
 	}
 
 	@Test
+	void independentMcqAllowsQuestionCodeEntryAfterSharedContextCapture(FxRobot robot) throws Exception {
+		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2024, "External Assessment", "Paper 1 MCQ",
+				ExamBookletQuestionFormat.MULTIPLE_CHOICE);
+		SqliteDatabase database = new SqliteDatabase(databasePath);
+		SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
+		SqliteQuestionCaptureService captureService = new SqliteQuestionCaptureService(database);
+		ExamBooklet booklet = examMetadataPane().getBooklet();
+		assertNotNull(booklet);
+		TextField questionCode = lookup(robot, "#question-code", TextField.class);
+		CheckBox sharedContext = lookup(robot, "#first-region-shared-context", CheckBox.class);
+		Button addRegion = lookup(robot, "#add-question-region", Button.class);
+		Button save = lookup(robot, "#save-question", Button.class);
+		Label contentCount = lookup(robot, "#question-region-count", Label.class);
+		assertEquals("", questionCode.getText());
+		assertFalse(questionCode.isDisabled());
+		assertTrue(sharedContext.isVisible());
+		assertFalse(sharedContext.isSelected());
+
+		// Reproduce the reported workflow: draw the region before
+		// entering a Question number or selecting Shared Context.
+		dragRegionOnDisplayedPage(robot);
+		fireControl(robot, sharedContext);
+		assertTrue(sharedContext.isSelected());
+		assertTrue(questionCapturePane().isCapturingSharedContext());
+		assertEquals("Add Context", addRegion.getText());
+		assertFalse(addRegion.isDisabled());
+		fireControl(robot, addRegion);
+		assertFalse(questionCapturePane().isCapturingSharedContext());
+		assertEquals("Content parts: 0", contentCount.getText());
+
+		// Accepting independent MCQ Shared Context must not lock
+		// the Question number, even when no number has been entered.
+		assertFalse(questionCode.isDisabled());
+		assertEquals("", questionCode.getText());
+		assertTrue(save.isDisabled());
+
+		// Enter and correct the number after accepting Shared Context.
+		robot.interact(() -> questionCode.setText("4"));
+		assertFalse(questionCode.isDisabled());
+		robot.interact(() -> questionCode.setText("5"));
+		assertEquals("5", questionCode.getText());
+		assertFalse(questionCode.isDisabled());
+		assertTrue(sharedContext.isSelected());
+
+		// Capture the Question-specific body separately.
+		dragRegionOnDisplayedPage(robot);
+		assertEquals("Add Region", addRegion.getText());
+		fireControl(robot, addRegion);
+		assertEquals("Content parts: 1", contentCount.getText());
+		assertFalse(questionCode.isDisabled());
+		assertFalse(save.isDisabled());
+		fireControl(robot, save);
+		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+				() -> repository.findAll().stream().anyMatch(question -> "5".equals(question.getQuestionCode())));
+		WaitForAsyncUtils.waitForFxEvents();
+		Question restored = repository.findAll().stream().filter(question -> "5".equals(question.getQuestionCode()))
+				.findFirst().orElseThrow();
+
+		// The independent MCQ retains its Shared Context without
+		// acquiring a multipart SourceQuestion relationship.
+		assertFalse(restored.hasSourceQuestion());
+		assertTrue(restored.hasSharedContext());
+		assertEquals(1, restored.getSharedContext().getRegions().size());
+		assertEquals(1, restored.getRegions().size());
+
+		// The captured context remains available for continuation
+		// to the next MCQ.
+		assertEquals(restored.getSharedContext().getId(),
+				captureService.findPendingMcqSharedContext(booklet).orElseThrow().getId());
+	}
+
+	@Test
 	void independentMcqsAutomaticallyReuseAndMayExtendSharedContext(FxRobot robot) throws Exception {
 		prepareExamAndClassification(robot, "Chemistry", "QCAA", 2024, "External Assessment", "Paper 1 MCQ",
 				ExamBookletQuestionFormat.MULTIPLE_CHOICE);
