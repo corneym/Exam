@@ -153,6 +153,49 @@
 		</section>
 
 		<section>
+			<h2>Delete an entire Exam</h2>
+			<ol>
+				<li>Choose <strong>File → Options</strong>, select
+					<strong>Enable Exam Deletion</strong> and save.</li>
+				<li>On the Corpus Dashboard, select the intended Exam and choose
+					<strong>Manage Exam / Assets</strong>.</li>
+				<li>Check the selected Exam, then choose <strong>Delete Exam…</strong>
+					in the <strong>Exam Details</strong> action row beside
+					<strong>Edit</strong>.</li>
+				<li>Check the Subject, Provider, Year and Assessment in the confirmation.
+					Choose <strong>Delete Exam</strong> to proceed or
+					<strong>Cancel</strong> to keep the Exam.</li>
+			</ol>
+			<p>
+				The option is off after restarting the application. It applies only to the
+				current session and resets as soon as Delete Exam is invoked, including
+				cancellation or failure. Enable it again for each deletion.
+			</p>
+			<p>
+				Deletion requires a locally authoritative, ACTIVE Exam. For a COMPLETE
+				Exam, choose <strong>Mark Active</strong> on the Corpus Dashboard first.
+				Imported read-only and contributor assignment data cannot be deleted here.
+				Finish or cancel relevant Work Assignments, remove the Exam's Questions
+				from draft mock examinations and release active reservations before deletion.
+				Finish or cancel any staged Exam or asset edit before invoking the action.
+			</p>
+			<p class="warning">
+				A verified full backup is created before deletion. The Exam's Booklets,
+				captured Questions and Answers, Shared Context, classifications and review
+				state, and exclusively owned managed files are permanently removed.
+				Deletion cannot be cancelled once started. If backup or preflight fails,
+				the Exam is not deleted.
+			</p>
+			<p>
+				The Subject, curriculum, other Exams, shared files, original external source
+				documents and assignment/exchange history are preserved. Deleting the final
+				Exam leaves its Subject available for future Exam creation. See
+				<a href="data-safety.html#exam-deletion">Exam deletion backups and recovery</a>
+				for cleanup, restore and identity-retirement constraints.
+			</p>
+		</section>
+
+		<section>
 			<h2>Return to the Dashboard</h2>
 			<p>
 				When Exam / Assets was opened from the Dashboard,
