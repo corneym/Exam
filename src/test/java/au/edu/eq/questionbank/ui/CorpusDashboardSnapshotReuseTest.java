@@ -327,23 +327,30 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 				.findFirst().orElseThrow();
 		robot.interact(() -> subjects.getSelectionModel().select(chemistry));
 		WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
-				() -> robot.lookup("#corpus-dashboard-curriculum-section").tryQuery().isPresent());
+				() -> robot.lookup("#corpus-dashboard-status-legend").tryQuery().isPresent());
 		HBox header = lookup(robot, "#corpus-dashboard-header", HBox.class);
 		HBox subjectHost = lookup(robot, "#corpus-dashboard-subject-host", HBox.class);
 		StackPane curriculumHost = lookup(robot, "#corpus-dashboard-curriculum-host", StackPane.class);
+		HBox curriculumHeader = lookup(robot, "#corpus-dashboard-curriculum-header", HBox.class);
 		Node curriculumSection = robot.lookup("#corpus-dashboard-curriculum-section").query();
+		Node legend = robot.lookup("#corpus-dashboard-status-legend").query();
 		ScrollPane headerScroll = lookup(robot, "#corpus-dashboard-header-scroll", ScrollPane.class);
 		robot.interact(() -> {
 			header.applyCss();
 			header.layout();
 
-			// Both controls occupy the same horizontal header.
+			// The Working Subject, Curriculum and legend share
+			// a single horizontal header in the main application.
 			assertSame(header, subjectHost.getParent());
 			assertSame(header, curriculumHost.getParent());
-			assertSame(curriculumHost, curriculumSection.getParent());
+			assertSame(curriculumHost, curriculumHeader.getParent());
+			assertEquals(List.of(curriculumSection, legend), curriculumHeader.getChildren());
 			assertTrue(curriculumHost.isVisible());
 			assertTrue(curriculumHost.isManaged());
+			assertTrue(legend.isVisible());
+			assertTrue(legend.isManaged());
 			assertTrue(curriculumHost.getBoundsInParent().getMinX() >= subjectHost.getBoundsInParent().getMaxX());
+			assertTrue(legend.getBoundsInParent().getMinX() >= curriculumSection.getBoundsInParent().getMaxX());
 			assertSame(header, headerScroll.getContent());
 			assertEquals(ScrollPane.ScrollBarPolicy.AS_NEEDED, headerScroll.getHbarPolicy());
 		});
@@ -360,10 +367,14 @@ class CorpusDashboardSnapshotReuseTest extends QuestionBankApplicationUiTestBase
 		}).get();
 		assertNull(refreshed.get(10, TimeUnit.SECONDS));
 
-		// An in-place persistence refresh must not replace either
-		// the Dashboard or the externally hosted Curriculum controls.
+		// An in-place persistence refresh must retain the Dashboard,
+		// the existing Curriculum controls and the same legend.
 		assertSame(dashboard, field(application, "corpusDashboardPane", CorpusDashboardPane.class));
-		robot.interact(() -> assertSame(curriculumSection, curriculumHost.getChildren().getFirst()));
+		robot.interact(() -> {
+			assertSame(curriculumHeader, curriculumHost.getChildren().getFirst());
+			assertSame(curriculumSection, curriculumHeader.getChildren().getFirst());
+			assertSame(legend, curriculumHeader.getChildren().get(1));
+		});
 	}
 
 	@Override
