@@ -6,7 +6,7 @@
 
 	<groupId>au.edu.eq</groupId>
 	<artifactId>exam-question-bank</artifactId>
-	<version>1.4.5</version>
+	<version>1.5.0</version>
 	<name>Exam Question Bank</name>
 
 	<properties>

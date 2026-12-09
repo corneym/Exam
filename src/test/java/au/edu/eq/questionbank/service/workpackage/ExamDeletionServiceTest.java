@@ -101,9 +101,8 @@ class ExamDeletionServiceTest {
 			throws Exception {
 		var config = source("rollback");
 		var db = database(config);
-		var service = new ExamDeletionService(config, reached -> {
-			if (reached == point)
-				throw new IOException("injected");
+		var service = new ExamDeletionService(config, point, () -> {
+			throw new IOException("injected");
 		});
 		assertThrows(IOException.class, () -> service.delete(service.inspect(1, 31)));
 		assertEquals(1, count(db, "exams"));
@@ -119,9 +118,8 @@ class ExamDeletionServiceTest {
 	void interruptionResumesExactCleanupOnReopen(ExamDeletionService.FaultPoint point) throws Exception {
 		var config = source("recovery");
 		var db = database(config);
-		var service = new ExamDeletionService(config, reached -> {
-			if (reached == point)
-				throw new IOException("injected");
+		var service = new ExamDeletionService(config, point, () -> {
+			throw new IOException("injected");
 		});
 		assertTrue(service.delete(service.inspect(1, 31)).cleanupPending());
 		assertEquals(0, count(db, "exams"));
@@ -155,11 +153,9 @@ class ExamDeletionServiceTest {
 		var ordinary = new ExamDeletionService(config);
 		assertThrows(BackupException.class, () -> ordinary.delete(ordinary.inspect(1, 31)));
 		Files.delete(config.dataRoot().resolve("backups"));
-		var service = new ExamDeletionService(config, point -> {
-			if (point == ExamDeletionService.FaultPoint.AFTER_BACKUP) {
-				try (var paths = Files.walk(config.dataRoot().resolve("backups"))) {
-					Files.writeString(paths.filter(Files::isRegularFile).findFirst().orElseThrow(), "tampered");
-				}
+		var service = new ExamDeletionService(config, ExamDeletionService.FaultPoint.AFTER_BACKUP, () -> {
+			try (var paths = Files.walk(config.dataRoot().resolve("backups"))) {
+				Files.writeString(paths.filter(Files::isRegularFile).findFirst().orElseThrow(), "tampered");
 			}
 		});
 		assertThrows(IOException.class, () -> service.delete(service.inspect(1, 31)));
@@ -170,9 +166,8 @@ class ExamDeletionServiceTest {
 	@Test
 	void modifiedCleanupFileIsPreservedUntilResolved() throws Exception {
 		var config = source("changed");
-		var service = new ExamDeletionService(config, point -> {
-			if (point == ExamDeletionService.FaultPoint.AFTER_DATABASE_COMMIT)
-				throw new IOException("stop");
+		var service = new ExamDeletionService(config, ExamDeletionService.FaultPoint.AFTER_DATABASE_COMMIT, () -> {
+			throw new IOException("stop");
 		});
 		assertTrue(service.delete(service.inspect(1, 31)).cleanupPending());
 		Path file = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
@@ -235,19 +230,17 @@ class ExamDeletionServiceTest {
 	void backupAndDeletionHoldWriterAndManagedPublicationLock() throws Exception {
 		var config = source("locks");
 		var db = database(config);
-		var service = new ExamDeletionService(config, point -> {
-			if (point == ExamDeletionService.FaultPoint.AFTER_BACKUP) {
-				assertThrows(IOException.class, () -> {
-					try (var lock = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
-					}
-				});
-				assertThrows(SQLException.class, () -> {
-					try (var connection = db.openConnection(); var statement = connection.createStatement()) {
-						statement.execute("PRAGMA busy_timeout=1");
-						statement.execute("UPDATE questions SET question_text='concurrent'");
-					}
-				});
-			}
+		var service = new ExamDeletionService(config, ExamDeletionService.FaultPoint.AFTER_BACKUP, () -> {
+			assertThrows(IOException.class, () -> {
+				try (var lock = ManagedAssetPublicationLock.acquire(config.dataRoot())) {
+				}
+			});
+			assertThrows(SQLException.class, () -> {
+				try (var connection = db.openConnection(); var statement = connection.createStatement()) {
+					statement.execute("PRAGMA busy_timeout=1");
+					statement.execute("UPDATE questions SET question_text='concurrent'");
+				}
+			});
 		});
 		assertFalse(service.delete(service.inspect(1, 31)).cleanupPending());
 	}
@@ -331,9 +324,8 @@ class ExamDeletionServiceTest {
 		Path root = layout.examDirectory("Biology", "QCAA", 2025, "External Assessment");
 		Files.createDirectories(root);
 		Path orphan = Files.writeString(root.resolve("retained.txt"), "old bytes");
-		var service = new ExamDeletionService(config, point -> {
-			if (point == ExamDeletionService.FaultPoint.AFTER_DATABASE_COMMIT)
-				throw new IOException("stop");
+		var service = new ExamDeletionService(config, ExamDeletionService.FaultPoint.AFTER_DATABASE_COMMIT, () -> {
+			throw new IOException("stop");
 		});
 		assertTrue(service.delete(service.inspect(1, 31)).cleanupPending());
 		execute(db,
@@ -405,10 +397,8 @@ class ExamDeletionServiceTest {
 	void sourceChangedAfterBackupAbortsBeforePublishingDeletion() throws Exception {
 		var config = source("changed-after-backup");
 		Path file = config.dataRoot().resolve("subjects/Biology/exams/questions.pdf");
-		var service = new ExamDeletionService(config, point -> {
-			if (point == ExamDeletionService.FaultPoint.AFTER_BACKUP)
-				Files.writeString(file, "replacement after backup");
-		});
+		var service = new ExamDeletionService(config, ExamDeletionService.FaultPoint.AFTER_BACKUP,
+				() -> Files.writeString(file, "replacement after backup"));
 		assertThrows(IOException.class, () -> service.delete(service.inspect(1, 31)));
 		assertEquals(1, count(database(config), "exams"));
 		assertEquals(0, count(database(config), "exam_deletions"));

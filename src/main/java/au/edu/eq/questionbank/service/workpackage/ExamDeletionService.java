@@ -40,7 +40,20 @@ public final class ExamDeletionService {
 		});
 	}
 
-	ExamDeletionService(ApplicationConfig config, FaultInjector faults) {
+	ExamDeletionService(ApplicationConfig config, FaultPoint target, FaultAction action) {
+		this(config, point -> {
+
+			// Match the requested checkpoint here so test callbacks need no point
+			// parameter and production-only analysis sees its actual dispatch use.
+			if (point == target) {
+				action.run();
+			}
+		});
+		Objects.requireNonNull(target, "target");
+		Objects.requireNonNull(action, "action");
+	}
+
+	private ExamDeletionService(ApplicationConfig config, FaultInjector faults) {
 		this.config = Objects.requireNonNull(config, "config");
 		this.faults = Objects.requireNonNull(faults, "faults");
 		database = new SqliteDatabase(config.databasePath());
@@ -198,6 +211,12 @@ public final class ExamDeletionService {
 	 * @param cleanupPending whether startup must retry file cleanup
 	 */
 	public record Result(UUID operationId, Path backupPath, boolean cleanupPending) {
+	}
+
+	@FunctionalInterface
+	interface FaultAction {
+
+		void run() throws IOException;
 	}
 
 	@FunctionalInterface
