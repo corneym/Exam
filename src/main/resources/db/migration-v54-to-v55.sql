@@ -88,4 +88,3 @@ BEGIN SELECT RAISE(ABORT, 'Exam deletion evidence is immutable'); END;
 CREATE TRIGGER trg_exam_deletion_exam_deletion_assets_delete BEFORE DELETE ON exam_deletion_assets
 BEGIN SELECT RAISE(ABORT, 'Exam deletion evidence is immutable'); END;
 UPDATE schema_version SET version = 55 WHERE version = 54;
-
