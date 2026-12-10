@@ -314,6 +314,7 @@ class SqliteMockExamStoreTest {
 		assertThrows(IllegalStateException.class, () -> store.saveDraft(draft, settings(2026), true));
 		assertThrows(IllegalStateException.class, () -> store.finalise(draft, settings(2026), true));
 		assertThrows(IllegalStateException.class, () -> store.resetCurrentYear(fixture.subject()));
+		assertThrows(IllegalStateException.class, () -> store.resetAssessmentYear(fixture.subject(), 2027));
 		assertThrows(IllegalStateException.class, () -> store.deleteDraft(draft.getExaminationId(), fixture.subject()));
 		assertFalse(draft.isFinalised());
 		assertEquals(0, countReservations(fixture.database(), false));
@@ -520,6 +521,70 @@ class SqliteMockExamStoreTest {
 		assertEquals(9, countReservations(fixture.database(), false));
 		assertEquals(3, countReservations(fixture.database(), true));
 		assertTrue(store2027.find(second.getExaminationId(), fixture.subject()).orElseThrow().draft().isFinalised());
+		fixture.database().verifyIntegrity();
+	}
+
+	@Test
+	void resetAssessmentYearReleasesOnlyConfirmedCohort() throws Exception {
+		Fixture fixture = createFixture();
+		SqliteMockExamStore store = new SqliteMockExamStore(fixture.database(), CLOCK_2026);
+		var section = ExamBuilderDraft.Section.PAPER_ONE_WRITTEN;
+		Set<Long> multipartIds = Set.of(fixture.partA().getId(), fixture.partB().getId());
+		ExamBuilderDraft current = new ExamBuilderDraft(fixture.subject());
+		assertTrue(current.addWholeQuestion(section, fixture.partA(), fixture.corpus()));
+		store.finalise(current, settings(2026), true);
+		ExamBuilderDraft future = new ExamBuilderDraft(fixture.subject());
+		assertTrue(future.addWholeQuestion(section, fixture.partA(), fixture.corpus()));
+		store.finalise(future, settings(2027), true);
+
+		// Both assessment cohorts have reservations, although
+		// the configured calendar remains in 2026.
+		assertEquals(2026, store.currentYear());
+		assertEquals(multipartIds, store.lockedQuestionIds(fixture.subject(), 2026));
+		assertEquals(multipartIds, store.lockedQuestionIds(fixture.subject(), 2027));
+		assertEquals(6, countReservations(fixture.database(), false));
+
+		// Invalid years and unrelated Subjects must not release reservations.
+		assertThrows(IllegalArgumentException.class, () -> store.resetAssessmentYear(fixture.subject(), 0));
+		assertThrows(IllegalArgumentException.class, () -> store.resetAssessmentYear(fixture.subject(), -1));
+		Subject physics = new SqliteCurriculumWriter(fixture.database()).insertSubject("Physics");
+		assertEquals(0, store.resetAssessmentYear(physics, 2027));
+		assertEquals(multipartIds, store.lockedQuestionIds(fixture.subject(), 2027));
+		assertEquals(0, countReservations(fixture.database(), true));
+
+		// Release the future assessment cohort without releasing
+		// reservations for the current calendar year.
+		assertEquals(3, store.resetAssessmentYear(fixture.subject(), 2027));
+		assertTrue(store.lockedQuestionIds(fixture.subject(), 2027).isEmpty());
+		assertEquals(multipartIds, store.lockedQuestionIds(fixture.subject(), 2026));
+		assertEquals(6, countReservations(fixture.database(), false));
+		assertEquals(3, countReservations(fixture.database(), true));
+		assertEquals(0, store.resetAssessmentYear(fixture.subject(), 2027));
+
+		// The original finalised examination and its history remain intact.
+		var historical = store.find(future.getExaminationId(), fixture.subject()).orElseThrow();
+		assertTrue(historical.draft().isFinalised());
+		assertEquals(2027, historical.settings().year());
+
+		// Repeating finalisation must not reactivate released reservations.
+		store.finalise(future, settings(2027), true);
+		assertTrue(store.lockedQuestionIds(fixture.subject(), 2027).isEmpty());
+
+		// The same Questions can now be used in a new 2027 examination.
+		ExamBuilderDraft replacement = new ExamBuilderDraft(fixture.subject());
+		assertTrue(replacement.addWholeQuestion(section, fixture.partB(), fixture.corpus()));
+		store.finalise(replacement, settings(2027), true);
+		assertTrue(replacement.isFinalised());
+		assertEquals(multipartIds, store.lockedQuestionIds(fixture.subject(), 2027));
+		assertEquals(multipartIds, store.lockedQuestionIds(fixture.subject(), 2026));
+		assertEquals(9, countReservations(fixture.database(), false));
+		assertEquals(3, countReservations(fixture.database(), true));
+
+		// Explicit assessment-year reset also supports an earlier cohort.
+		SqliteMockExamStore nextYearStore = new SqliteMockExamStore(fixture.database(), CLOCK_2027);
+		assertEquals(3, nextYearStore.resetAssessmentYear(fixture.subject(), 2026));
+		assertTrue(nextYearStore.lockedQuestionIds(fixture.subject(), 2026).isEmpty());
+		assertEquals(multipartIds, nextYearStore.lockedQuestionIds(fixture.subject(), 2027));
 		fixture.database().verifyIntegrity();
 	}
 

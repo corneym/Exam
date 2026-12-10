@@ -326,6 +326,33 @@ public final class SqliteMockExamStore {
 	}
 
 	/**
+	 * Releases active Question reservations for an explicitly selected assessment
+	 * year and locally authoritative Subject without deleting examination history.
+	 *
+	 * <p>
+	 * The assessment year may differ from the current calendar year.
+	 *
+	 * @param subject        authoritative Working Subject
+	 * @param assessmentYear assessment year confirmed by the user
+	 * @return number of released reservation records
+	 * @throws SQLException             if persistence fails
+	 * @throws IllegalArgumentException if the assessment year is not positive
+	 * @throws IllegalStateException    if the Subject is not locally authoritative
+	 * @throws NullPointerException     if subject is null
+	 */
+	public int resetAssessmentYear(Subject subject, int assessmentYear) throws SQLException {
+		Objects.requireNonNull(subject, "subject");
+		if (assessmentYear < 1) {
+			throw new IllegalArgumentException("Assessment year must be positive.");
+		}
+		return transaction(connection -> {
+			authority.requireLocallyAuthoritative(connection, subject.getId());
+			UUID subjectId = requireIdentity(connection, EntityType.SUBJECT, subject.getId());
+			return releaseReservations(connection, subjectId, assessmentYear, clock.instant());
+		});
+	}
+
+	/**
 	 * Releases the current calendar year's reservations for one locally
 	 * authoritative Subject without deleting examination history.
 	 *
@@ -365,18 +392,7 @@ public final class SqliteMockExamStore {
 			if (confirmedYear != year) {
 				throw new IllegalStateException("The calendar year has changed. Confirm the reset again.");
 			}
-			try (PreparedStatement statement = connection.prepareStatement("""
-					UPDATE mock_exam_reservations
-					SET released_at = ?
-					WHERE subject_portable_id = ?
-					  AND cohort_year = ?
-					  AND released_at IS NULL
-					""")) {
-				statement.setString(1, now.toString());
-				statement.setString(2, subjectId.toString());
-				statement.setInt(3, year);
-				return statement.executeUpdate();
-			}
+			return releaseReservations(connection, subjectId, year, now);
 		});
 	}
 
@@ -632,6 +648,25 @@ public final class SqliteMockExamStore {
 			}
 		}
 		return List.copyOf(result);
+	}
+
+	private int releaseReservations(Connection connection, UUID subjectId, int cohortYear, Instant releasedAt)
+			throws SQLException {
+
+		// Retain historical reservation records and release only
+		// active reservations belonging to the confirmed cohort.
+		try (PreparedStatement statement = connection.prepareStatement("""
+				UPDATE mock_exam_reservations
+				SET released_at = ?
+				WHERE subject_portable_id = ?
+				  AND cohort_year = ?
+				  AND released_at IS NULL
+				""")) {
+			statement.setString(1, releasedAt.toString());
+			statement.setString(2, subjectId.toString());
+			statement.setInt(3, cohortYear);
+			return statement.executeUpdate();
+		}
 	}
 
 	private UUID requireIdentity(Connection connection, EntityType type, long localId) throws SQLException {
