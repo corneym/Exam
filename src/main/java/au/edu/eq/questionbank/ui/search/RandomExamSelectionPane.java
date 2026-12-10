@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import au.edu.eq.questionbank.model.CurriculumLevel;
 import au.edu.eq.questionbank.model.CurriculumNode;
@@ -45,6 +46,7 @@ import javafx.scene.control.Separator;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -92,6 +94,8 @@ final class RandomExamSelectionPane extends VBox {
 	private final Label validation = new Label();
 	private String writtenCompositionMcq = "20";
 	private final ReadOnlyBooleanWrapper candidateAvailable = new ReadOnlyBooleanWrapper(false);
+	private final CheckBox autoBalancePercentages = new CheckBox("Auto-balance percentages");
+	private final Map<TextField, String> pendingPercentageEdits = new LinkedHashMap<>();
 
 	RandomExamSelectionPane(Subject subject, CurriculumRepository curriculumRepository,
 			Function<RandomExamSelectionRequest, Preview> generator) {
@@ -222,6 +226,62 @@ final class RandomExamSelectionPane extends VBox {
 		}
 	}
 
+	private void commitPercentageEdit(TextField field, List<TextField> group, int minimum) {
+		boolean edited = pendingPercentageEdits.remove(field) != null;
+		if (!edited || updating || !autoBalancePercentages.isSelected()) {
+			return;
+		}
+		try {
+			if (field.isDisabled() || !group.contains(field) || group.size() < 2) {
+				return;
+			}
+			int percentage;
+			try {
+				percentage = readInteger(field, "Percentage");
+			} catch (IllegalArgumentException failure) {
+
+				// Leave invalid input visible for correction without
+				// changing any other percentage fields.
+				return;
+			}
+			int otherCount = group.size() - 1;
+
+			// Every other selected Unit must retain at least 1%.
+			// Topics may receive zero.
+			if (percentage < minimum || percentage > 100 - minimum * otherCount) {
+				return;
+			}
+			int remaining = 100 - percentage;
+			int base = remaining / otherCount;
+			int remainder = remaining % otherCount;
+			updating = true;
+			try {
+				for (TextField other : group) {
+					if (other == field) {
+						continue;
+					}
+
+					// Distribute any indivisible percentage points in
+					// the existing display order for deterministic totals.
+					int allocation = base;
+					if (remainder > 0) {
+						allocation++;
+						remainder--;
+					}
+					pendingPercentageEdits.remove(other);
+					other.setText(Integer.toString(allocation));
+				}
+			} finally {
+				updating = false;
+			}
+		} finally {
+
+			// Validate the completed allocation once all related
+			// percentage fields have been updated.
+			configurationChanged();
+		}
+	}
+
 	private void configurationChanged() {
 		if (updating) {
 			return;
@@ -235,6 +295,12 @@ final class RandomExamSelectionPane extends VBox {
 	}
 
 	private void configureControls() {
+		autoBalancePercentages.setId("random-exam-auto-balance");
+		autoBalancePercentages.setSelected(true);
+		autoBalancePercentages.setWrapText(true);
+		autoBalancePercentages.setTooltip(new Tooltip("Automatically distribute the remaining percentage "
+				+ "when Enter is pressed or a percentage field loses focus. "
+				+ "Disable to enter a custom distribution."));
 		composition.setId("random-exam-composition");
 		composition.setItems(
 				FXCollections.observableArrayList("MCQ only", "MCQ + P1 written", "MCQ + P1 written + P2 written"));
@@ -277,15 +343,18 @@ final class RandomExamSelectionPane extends VBox {
 				+ "current-syllabus applicability. " + "Paper 1 includes all MCQ marks. "
 				+ "The existing draft remains unchanged " + "until a candidate is accepted.");
 		explanation.setWrapText(true);
+		Label allocationExplanation = new Label("Topic percentages are relative to their Unit. "
+				+ "Press Enter or leave a percentage field to apply automatic balancing.");
+		allocationExplanation.setWrapText(true);
 		configuration.getChildren().addAll(new Label("EXAMINATION CONFIGURATION"), fieldRow("Composition", composition),
 				fieldRow("Total marks", totalMarks), fieldRow("Exact MCQ marks", mcqMarks),
 				fieldRow("Paper 2 share of total marks (%)", paperTwoPercent), targetSummary, new Separator(),
 				new Label("TOLERANCES"), fieldRow("Total / written-paper marks (±)", totalTolerance),
 				fieldRow("Unit percentage points (±)", unitTolerance),
 				fieldRow("Topic percentage points (±)", topicTolerance), new Separator(),
-				new Label("CURRICULUM DISTRIBUTION"), new Label("Topic percentages are relative to their Unit."),
-				unitDistribution, new Separator(), new Label("RANDOMISATION"), fieldRow("Strategy", strategy),
-				fieldRow("Seed", seed), validation);
+				new Label("CURRICULUM DISTRIBUTION"), autoBalancePercentages, allocationExplanation, unitDistribution,
+				new Separator(), new Label("RANDOMISATION"), fieldRow("Strategy", strategy), fieldRow("Seed", seed),
+				validation);
 		configuration.setPadding(new Insets(8));
 		ScrollPane configurationScroll = new ScrollPane(configuration);
 		configurationScroll.setFitToWidth(true);
@@ -306,6 +375,13 @@ final class RandomExamSelectionPane extends VBox {
 	}
 
 	private void configureListeners() {
+		autoBalancePercentages.selectedProperty().addListener((_, _, _) -> {
+
+			// Switching modes must not redistribute existing percentages.
+			// Only subsequent edits in automatic mode initiate balancing.
+			pendingPercentageEdits.clear();
+			updateControls();
+		});
 		composition.getSelectionModel().selectedIndexProperty().addListener((_, oldValue, newValue) -> {
 			updating = true;
 			try {
@@ -331,6 +407,37 @@ final class RandomExamSelectionPane extends VBox {
 			field.textProperty().addListener((_, _, _) -> configurationChanged());
 		}
 		strategy.getSelectionModel().selectedIndexProperty().addListener((_, _, _) -> configurationChanged());
+	}
+
+	private void configurePercentageField(TextField field, Supplier<List<TextField>> groupSupplier, int minimum) {
+		field.textProperty().addListener((_, oldValue, newValue) -> {
+			if (updating || !autoBalancePercentages.isSelected() || field.isDisabled()) {
+				pendingPercentageEdits.remove(field);
+			} else {
+
+				// Retain the value from before the current edit so
+				// restoring the original text does not rebalance peers.
+				String original = pendingPercentageEdits.computeIfAbsent(field, _ -> oldValue);
+				if (Objects.equals(original, newValue)) {
+					pendingPercentageEdits.remove(field);
+				}
+			}
+
+			// Invalidate an existing candidate immediately, even
+			// though percentage redistribution waits for commitment.
+			configurationChanged();
+		});
+		field.setOnAction(event -> {
+			if (autoBalancePercentages.isSelected()) {
+				commitPercentageEdit(field, groupSupplier.get(), minimum);
+				event.consume();
+			}
+		});
+		field.focusedProperty().addListener((_, _, focused) -> {
+			if (!focused) {
+				commitPercentageEdit(field, groupSupplier.get(), minimum);
+			}
+		});
 	}
 
 	private HBox fieldRow(String description, Node control) {
@@ -426,6 +533,7 @@ final class RandomExamSelectionPane extends VBox {
 		updating = true;
 		try {
 			curriculum = snapshot;
+			pendingPercentageEdits.clear();
 			unitControls.clear();
 			unitDistribution.getChildren().clear();
 			for (CurriculumNode unit : snapshot.units()) {
@@ -453,17 +561,24 @@ final class RandomExamSelectionPane extends VBox {
 					int initialPercent = base + (index < remainder ? 1 : 0);
 					TextField topicPercent = new TextField(Integer.toString(initialPercent));
 					topicPercent.setId("random-exam-topic-percent-" + topic.getId());
+					topicPercent.setDisable(topics.size() == 1);
 					topicFields.put(topic.getId(), topicPercent);
 					topicBox.getChildren()
 							.add(fieldRow(topic.getCode() + " " + topic.getName() + " (%)", topicPercent));
-					topicPercent.textProperty().addListener((_, _, _) -> configurationChanged());
+
+					// Topic redistribution is confined to the containing
+					// selected Unit. Individual Topics may receive zero.
+					configurePercentageField(topicPercent,
+							() -> selected.isSelected() ? List.copyOf(topicFields.values()) : List.of(), 0);
 				}
 				UnitControls controls = new UnitControls(number, unit.getId(), selected, unitPercent, topicBox,
 						topicFields);
 				unitControls.put(number, controls);
 				unitDistribution.getChildren().add(unitBox);
 				selected.selectedProperty().addListener((_, _, _) -> unitSelectionChanged());
-				unitPercent.textProperty().addListener((_, _, _) -> configurationChanged());
+
+				// Selected Units share the complete examination allocation.
+				configurePercentageField(unitPercent, this::selectedUnitPercentageFields, 1);
 			}
 			resetUnitPercentages();
 		} finally {
@@ -544,6 +659,9 @@ final class RandomExamSelectionPane extends VBox {
 		if (curriculum == null) {
 			throw new IllegalArgumentException("Current curriculum has not been loaded.");
 		}
+		if (!pendingPercentageEdits.isEmpty()) {
+			throw new IllegalArgumentException("Finish editing percentages by pressing Enter or leaving the field.");
+		}
 		Composition selectedComposition = switch (composition.getSelectionModel().getSelectedIndex()) {
 		case 0 -> Composition.MCQ_ONLY;
 		case 1 -> Composition.MCQ_P1;
@@ -588,11 +706,23 @@ final class RandomExamSelectionPane extends VBox {
 		long selectedCount = unitControls.values().stream().filter(unit -> unit.selected().isSelected()).count();
 		for (UnitControls unit : unitControls.values()) {
 			boolean selected = unit.selected().isSelected();
+
+			// The Unit selection has changed, so any pending Unit
+			// percentage edit belongs to the previous allocation group.
+			pendingPercentageEdits.remove(unit.percentage());
+			if (!selected) {
+				unit.topicPercentages().values().forEach(pendingPercentageEdits::remove);
+			}
 			unit.percentage().setText(selected ? selectedCount == 1 ? "100" : "50" : "0");
 			unit.percentage().setDisable(!selected || selectedCount == 1);
 			unit.topicBox().setVisible(selected);
 			unit.topicBox().setManaged(selected);
 		}
+	}
+
+	private List<TextField> selectedUnitPercentageFields() {
+		return unitControls.values().stream().filter(unit -> unit.selected().isSelected()).map(UnitControls::percentage)
+				.toList();
 	}
 
 	private <T> void startTask(Callable<T> operation, Consumer<T> onSuccess, String runningMessage,

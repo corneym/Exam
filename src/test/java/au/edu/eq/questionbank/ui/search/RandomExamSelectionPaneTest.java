@@ -62,6 +62,7 @@ import au.edu.eq.questionbank.ui.model.RandomExamSelectionEngine;
 import au.edu.eq.questionbank.ui.model.RandomExamSelectionReport;
 import au.edu.eq.questionbank.ui.model.RandomExamSelectionRequest;
 import javafx.application.Platform;
+import javafx.event.ActionEvent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
@@ -320,6 +321,195 @@ class RandomExamSelectionPaneTest {
 	}
 
 	@Test
+	void balancesPercentagesOnCommitAndPreservesManualAllocations(FxRobot robot) throws TimeoutException {
+		CurriculumFixture fixture = curriculumFixture("Chemistry", 3, true);
+		AtomicReference<RandomExamSelectionPane> holder = new AtomicReference<>();
+		robot.interact(() -> {
+			RandomExamSelectionPane pane = new RandomExamSelectionPane(fixture.subject(), fixture.repository(), _ -> {
+				throw new AssertionError("Candidate generation is not expected.");
+			});
+			holder.set(pane);
+			stage.getScene().setRoot(pane);
+			pane.activate();
+		});
+		RandomExamSelectionPane pane = holder.get();
+		try {
+			Label status = robot.lookup("#random-exam-status").queryAs(Label.class);
+			await(robot, () -> status.getText().equals("Current curriculum loaded."));
+			CheckBox autoBalance = robot.lookup("#random-exam-auto-balance").queryAs(CheckBox.class);
+			CheckBox unitThree = robot.lookup("#random-exam-unit-3").queryAs(CheckBox.class);
+			CheckBox unitFour = robot.lookup("#random-exam-unit-4").queryAs(CheckBox.class);
+			TextField unitThreePercent = textField(robot, "#random-exam-unit-percent-3");
+			TextField unitFourPercent = textField(robot, "#random-exam-unit-percent-4");
+			TextField firstTopic = textField(robot, "#random-exam-topic-percent-201");
+			TextField secondTopic = textField(robot, "#random-exam-topic-percent-202");
+			TextField thirdTopic = textField(robot, "#random-exam-topic-percent-203");
+			TextField unitFourTopic = textField(robot, "#random-exam-topic-percent-401");
+			Button generate = robot.lookup("#random-exam-generate").queryButton();
+			Button regenerate = robot.lookup("#random-exam-regenerate").queryButton();
+			Label validation = robot.lookup("#random-exam-validation").queryAs(Label.class);
+			robot.interact(() -> {
+				assertTrue(autoBalance.isSelected());
+				assertEquals("50", unitThreePercent.getText());
+				assertEquals("50", unitFourPercent.getText());
+				assertEquals(List.of("34", "33", "33"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertEquals("100", unitFourTopic.getText());
+				assertTrue(unitFourTopic.isDisabled());
+				assertFalse(generate.isDisabled());
+
+				// Intermediate typing must not redistribute percentages.
+				unitThreePercent.setText("5");
+				assertEquals("50", unitFourPercent.getText());
+				assertTrue(generate.isDisabled());
+				assertTrue(regenerate.isDisabled());
+				unitThreePercent.setText("55");
+				assertEquals("50", unitFourPercent.getText());
+
+				// Commit the percentage through the TextField's Enter action.
+				unitThreePercent.fireEvent(new ActionEvent());
+				assertEquals("55", unitThreePercent.getText());
+				assertEquals("45", unitFourPercent.getText());
+				assertFalse(generate.isDisabled());
+
+				// Invalid Unit allocations must not affect the other Unit.
+				for (String invalid : List.of("", "abc", "-1", "0", "100", "101")) {
+					unitThreePercent.setText(invalid);
+					unitThreePercent.fireEvent(new ActionEvent());
+					assertEquals("45", unitFourPercent.getText(), invalid);
+					assertTrue(generate.isDisabled(), invalid);
+					assertTrue(regenerate.isDisabled(), invalid);
+				}
+				unitThreePercent.setText("55");
+				unitThreePercent.fireEvent(new ActionEvent());
+				assertFalse(generate.isDisabled());
+
+				// Changing a Topic redistributes only its own Unit.
+				firstTopic.setText("40");
+				assertEquals("33", secondTopic.getText());
+				assertEquals("33", thirdTopic.getText());
+				firstTopic.fireEvent(new ActionEvent());
+				assertEquals(List.of("40", "30", "30"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertEquals("55", unitThreePercent.getText());
+				assertEquals("45", unitFourPercent.getText());
+				assertEquals("100", unitFourTopic.getText());
+				assertFalse(generate.isDisabled());
+			});
+
+			// Verify actual focus-loss commitment independently of Enter.
+			robot.interact(firstTopic::requestFocus);
+			await(robot, firstTopic::isFocused);
+			robot.interact(() -> {
+				firstTopic.setText("45");
+				assertEquals("30", secondTopic.getText());
+				assertEquals("30", thirdTopic.getText());
+				assertTrue(generate.isDisabled());
+				secondTopic.requestFocus();
+			});
+			await(robot, secondTopic::isFocused);
+			robot.interact(() -> {
+
+				// The indivisible remainder goes to the first other Topic.
+				assertEquals(List.of("45", "28", "27"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertFalse(generate.isDisabled());
+
+				// Invalid Topic values must not overwrite sibling allocations.
+				for (String invalid : List.of("", "abc", "-1", "101")) {
+					firstTopic.setText(invalid);
+					firstTopic.fireEvent(new ActionEvent());
+					assertEquals("28", secondTopic.getText(), invalid);
+					assertEquals("27", thirdTopic.getText(), invalid);
+					assertTrue(generate.isDisabled(), invalid);
+				}
+
+				// Unlike selected Units, Topics may legitimately receive zero.
+				firstTopic.setText("0");
+				firstTopic.fireEvent(new ActionEvent());
+				assertEquals(List.of("0", "50", "50"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertFalse(generate.isDisabled());
+				firstTopic.setText("100");
+				firstTopic.fireEvent(new ActionEvent());
+				assertEquals(List.of("100", "0", "0"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertFalse(generate.isDisabled());
+
+				// Disable automatic balancing to enter a custom distribution.
+				autoBalance.fire();
+				assertFalse(autoBalance.isSelected());
+				firstTopic.setText("40");
+				firstTopic.fireEvent(new ActionEvent());
+				assertEquals("0", secondTopic.getText());
+				assertEquals("0", thirdTopic.getText());
+				assertTrue(generate.isDisabled());
+				secondTopic.setText("40");
+				assertTrue(generate.isDisabled());
+				thirdTopic.setText("20");
+				thirdTopic.fireEvent(new ActionEvent());
+				assertEquals(List.of("40", "40", "20"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertEquals("Configuration valid.", validation.getText());
+				assertFalse(generate.isDisabled());
+				assertFalse(regenerate.isDisabled());
+
+				// Re-enabling automatic balancing preserves the manual values.
+				autoBalance.fire();
+				assertTrue(autoBalance.isSelected());
+				assertEquals(List.of("40", "40", "20"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+
+				// Committing an unchanged or restored value must not
+				// redistribute an existing custom allocation.
+				firstTopic.setText("41");
+				firstTopic.setText("40");
+				firstTopic.fireEvent(new ActionEvent());
+				assertEquals(List.of("40", "40", "20"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+
+				// A subsequent changed value resumes automatic balancing.
+				thirdTopic.setText("30");
+				thirdTopic.fireEvent(new ActionEvent());
+				assertEquals(List.of("35", "35", "30"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+
+				// Removing a Unit fixes the remaining Unit at 100%.
+				unitFour.fire();
+				assertEquals("100", unitThreePercent.getText());
+				assertTrue(unitThreePercent.isDisabled());
+				assertEquals("0", unitFourPercent.getText());
+				assertTrue(unitFourPercent.isDisabled());
+				assertEquals(List.of("35", "35", "30"),
+						List.of(firstTopic.getText(), secondTopic.getText(), thirdTopic.getText()));
+				assertFalse(generate.isDisabled());
+
+				// Selecting both Units restores their initial equal distribution.
+				unitFour.fire();
+				assertEquals("50", unitThreePercent.getText());
+				assertEquals("50", unitFourPercent.getText());
+				assertFalse(unitThreePercent.isDisabled());
+				assertFalse(unitFourPercent.isDisabled());
+				assertEquals("100", unitFourTopic.getText());
+				assertTrue(unitFourTopic.isDisabled());
+
+				// At least one Unit must remain selected.
+				unitThree.fire();
+				unitFour.fire();
+				assertEquals("0", unitThreePercent.getText());
+				assertEquals("0", unitFourPercent.getText());
+				assertTrue(generate.isDisabled());
+				unitThree.fire();
+				assertEquals("100", unitThreePercent.getText());
+				assertTrue(unitThreePercent.isDisabled());
+				assertFalse(generate.isDisabled());
+			});
+		} finally {
+			robot.interact(pane::dispose);
+		}
+	}
+
+	@Test
 	void cancellationPreventsPublicationAndAllowsRegeneration(FxRobot robot) throws Exception {
 		CurriculumFixture fixture = curriculumFixture("Physics", 1, false);
 		CountDownLatch generationStarted = new CountDownLatch(1);
@@ -448,6 +638,7 @@ class RandomExamSelectionPaneTest {
 			await(robot, () -> status.getText().equals("Current curriculum loaded."));
 			ComboBox<?> composition = robot.lookup("#random-exam-composition").queryAs(ComboBox.class);
 			ComboBox<?> strategy = robot.lookup("#random-exam-strategy").queryAs(ComboBox.class);
+			CheckBox autoBalance = robot.lookup("#random-exam-auto-balance").queryAs(CheckBox.class);
 			CheckBox unitFour = robot.lookup("#random-exam-unit-4").queryAs(CheckBox.class);
 			TextField unitThreePercent = textField(robot, "#random-exam-unit-percent-3");
 			TextField unitFourPercent = textField(robot, "#random-exam-unit-percent-4");
@@ -460,12 +651,14 @@ class RandomExamSelectionPaneTest {
 			TextField tolerance = textField(robot, "#random-exam-total-tolerance");
 			Label validation = robot.lookup("#random-exam-validation").queryAs(Label.class);
 			Button generate = robot.lookup("#random-exam-generate").queryButton();
+			Button useCandidate = robot.lookup("#random-exam-use-candidate").queryButton();
 			TextArea results = robot.lookup("#random-exam-results").queryAs(TextArea.class);
 			robot.interact(() -> {
 				assertEquals(3, composition.getItems().size());
 				assertEquals(3, strategy.getItems().size());
 				assertEquals("50", unitThreePercent.getText());
 				assertEquals("50", unitFourPercent.getText());
+				assertTrue(autoBalance.isSelected());
 
 				// Three Topics are discovered from the curriculum,
 				// rather than relying on a fixed two-Topic layout.
@@ -486,7 +679,9 @@ class RandomExamSelectionPaneTest {
 				assertEquals("100", unitThreePercent.getText());
 				assertTrue(unitThreePercent.isDisabled());
 
-				// Reject a Topic allocation whose sum is not 100.
+				// Deliberately construct invalid totals in manual mode.
+				autoBalance.fire();
+				assertFalse(autoBalance.isSelected());
 				firstTopic.setText("100");
 				assertTrue(generate.isDisabled());
 				assertNotEquals("Configuration valid.", validation.getText());
@@ -494,6 +689,7 @@ class RandomExamSelectionPaneTest {
 				thirdTopic.setText("0");
 				assertEquals("Configuration valid.", validation.getText());
 				assertFalse(generate.isDisabled());
+				assertTrue(useCandidate.isDisabled());
 				generate.fire();
 			});
 			await(robot, () -> status.getText().equals("Compliant candidate generated."));
@@ -511,12 +707,25 @@ class RandomExamSelectionPaneTest {
 				// excluded Unit 4 and is not part of this candidate.
 				assertFalse(report.contains("Question ID " + retained.getId() + ","));
 				assertTrue(add.isDisabled());
+				assertFalse(useCandidate.isDisabled());
 				assertEquals(originalIdentity, draft.getExaminationId());
 				assertEquals(List.of(retained), draft.getQuestions(Section.MULTIPLE_CHOICE));
 				assertEquals(1, draft.getTotalSelectedCount());
 				assertFalse(draft.isFinalised());
 
-				// Configuration changes invalidate an old candidate.
+				// Editing an allocation must invalidate the existing candidate.
+				firstTopic.setText("99");
+				assertTrue(results.getText().isEmpty());
+				assertTrue(status.getText().startsWith("Configuration changed."));
+				assertTrue(useCandidate.isDisabled());
+				assertTrue(generate.isDisabled());
+
+				// Restoring a valid allocation does not restore a stale candidate.
+				firstTopic.setText("100");
+				assertFalse(generate.isDisabled());
+				assertTrue(useCandidate.isDisabled());
+
+				// Other configuration changes continue to invalidate candidates.
 				total.setText("2");
 				assertTrue(results.getText().isEmpty());
 				assertTrue(status.getText().startsWith("Configuration changed."));
