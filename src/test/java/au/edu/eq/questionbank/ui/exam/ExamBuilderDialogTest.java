@@ -334,6 +334,125 @@ class ExamBuilderDialogTest {
 	}
 
 	@Test
+	void assessmentYearResetReleasesFutureCohortOnly(FxRobot robot) throws Exception {
+		ManagedExamFixture fixture = createManagedExamFixture();
+		SqliteMockExamStore store = fixture.store();
+		var section = ExamBuilderDraft.Section.MULTIPLE_CHOICE;
+
+		// Establish an existing reservation for the actual calendar year.
+		ExamBuilderDraft current = new ExamBuilderDraft(fixture.subject());
+		assertTrue(current.add(section, fixture.first()));
+		store.finalise(current, new PrintableExamSettings(fixture.subject().getName(), 2026, 5, 90, 5, 90), true);
+		ExamBuilderDraft draft = new ExamBuilderDraft(fixture.subject());
+		AtomicInteger observedYear = new AtomicInteger();
+		AtomicReference<Set<Long>> observedLocks = new AtomicReference<>(Set.of());
+		ExamBuilderDialog dialog = createManagedExamDialog(robot, fixture, draft, true, (_, _, year, locked) -> {
+			observedYear.set(year);
+			observedLocks.set(locked);
+			return Optional.of(List.of(fixture.second()));
+		});
+		try {
+			robot.interact(dialog::show);
+			Button add = robot.lookup("#exam-builder-add").queryButton();
+			Button finalise = robot.lookup("#exam-builder-finalise").queryButton();
+			Button reset = robot.lookup("#exam-builder-reset-year").queryButton();
+			Button newExam = robot.lookup("#exam-builder-new").queryButton();
+			TextField year = robot.lookup("#exam-builder-year").queryAs(TextField.class);
+			Label status = robot.lookup("#exam-builder-status").queryAs(Label.class);
+			assertEquals(2026, store.currentYear());
+			assertEquals("2026", year.getText());
+			assertEquals("Reset assessment year...", reset.getText());
+
+			// Invalid assessment years must be rejected before confirmation.
+			for (String invalid : List.of("0", "not a year")) {
+				String expectedMessage = invalid.equals("0") ? "Assessment year must be positive."
+						: "Assessment year must be a whole number.";
+				robot.interact(() -> year.setText(invalid));
+				Platform.runLater(reset::fire);
+				WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+						() -> status.getText().equals("Cannot reset annual reservations: " + expectedMessage)
+								|| robot.lookup("#exam-builder-managed-confirmation").tryQuery().isPresent());
+				boolean confirmationShown = robot.lookup("#exam-builder-managed-confirmation").tryQuery().isPresent();
+
+				// Close an unexpected modal dialog before reporting failure.
+				if (confirmationShown) {
+					answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.CANCEL_CLOSE);
+				}
+				assertFalse(confirmationShown);
+				assertEquals("Cannot reset annual reservations: " + expectedMessage, status.getText());
+				assertEquals(Set.of(fixture.first().getId()), store.lockedQuestionIds(fixture.subject(), 2026));
+			}
+
+			// Prepare and finalise a future examination through the UI.
+			robot.interact(() -> year.setText("2027"));
+			robot.interact(add::fire);
+			assertEquals(2027, observedYear.get());
+			assertTrue(observedLocks.get().isEmpty());
+			assertEquals(1, draft.getTotalSelectedCount());
+			UUID futureExamId = draft.getExaminationId();
+			Platform.runLater(finalise::fire);
+			answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.OK_DONE);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS, () -> status.getText().startsWith("Examination finalised"));
+			assertTrue(draft.isFinalised());
+			assertEquals("2027", year.getText());
+			assertFalse(year.isEditable());
+			assertEquals(Set.of(fixture.second().getId()), store.lockedQuestionIds(fixture.subject(), 2027));
+
+			// Confirmation must identify the selected assessment year,
+			// rather than the calendar year.
+			Platform.runLater(reset::fire);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> robot.lookup("#exam-builder-managed-confirmation").tryQuery().isPresent());
+			DialogPane confirmation = robot.lookup("#exam-builder-managed-confirmation").queryAs(DialogPane.class);
+			String header = confirmation.getHeaderText();
+			answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.CANCEL_CLOSE);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> robot.lookup("#exam-builder-managed-confirmation").tryQuery().isEmpty());
+			assertEquals("Release " + fixture.subject().getName() + " reservations for 2027?", header);
+
+			// Cancellation must retain both years' reservations.
+			assertEquals(Set.of(fixture.first().getId()), store.lockedQuestionIds(fixture.subject(), 2026));
+			assertEquals(Set.of(fixture.second().getId()), store.lockedQuestionIds(fixture.subject(), 2027));
+
+			// Confirm the future-year reset.
+			Platform.runLater(reset::fire);
+			answerManagedDialog(robot, "exam-builder-managed-confirmation", ButtonBar.ButtonData.OK_DONE);
+			WaitForAsyncUtils.waitFor(10, TimeUnit.SECONDS,
+					() -> status.getText().startsWith("Annual reservations released"));
+			assertTrue(status.getText().contains("2027"));
+			assertTrue(store.lockedQuestionIds(fixture.subject(), 2027).isEmpty());
+			assertEquals(Set.of(fixture.first().getId()), store.lockedQuestionIds(fixture.subject(), 2026));
+
+			// Resetting reservations must not reopen a finalised examination.
+			assertTrue(draft.isFinalised());
+			assertTrue(add.isDisabled());
+			assertTrue(store.find(futureExamId, fixture.subject()).orElseThrow().draft().isFinalised());
+
+			// A new examination for 2027 must receive a fresh reservation
+			// snapshot and permit the previously reserved Question.
+			robot.interact(newExam::fire);
+			robot.interact(() -> year.setText("2027"));
+			robot.interact(add::fire);
+			assertNotEquals(futureExamId, draft.getExaminationId());
+			assertFalse(draft.isFinalised());
+			assertEquals(2027, observedYear.get());
+			assertTrue(observedLocks.get().isEmpty());
+			assertEquals(1, draft.getTotalSelectedCount());
+			assertEquals(fixture.second().getId(), draft.getQuestions(section).getFirst().getId());
+			fixture.database().verifyIntegrity();
+		} finally {
+			robot.interact(() -> {
+
+				// The regenerated draft deliberately contains unsaved
+				// changes. Do not open a discard confirmation during
+				// test cleanup or conceal an earlier assertion failure.
+				dialog.setOnCloseRequest(null);
+				dialog.close();
+			});
+		}
+	}
+
+	@Test
 	void defaultsBothPerusalTimesToFiveMinutes(FxRobot robot) {
 		ExamBuilderDraft draft = new ExamBuilderDraft(subject);
 		AtomicReference<ExamBuilderDialog> holder = new AtomicReference<>();

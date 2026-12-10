@@ -21,6 +21,7 @@ import java.util.function.Supplier;
 
 import au.edu.eq.questionbank.model.Exam;
 import au.edu.eq.questionbank.model.Question;
+import au.edu.eq.questionbank.model.Subject;
 import au.edu.eq.questionbank.pdf.PrintableAssessmentPlan;
 import au.edu.eq.questionbank.pdf.PrintableExamSettings;
 import au.edu.eq.questionbank.pdf.PrintableQuestionNumbering;
@@ -108,7 +109,7 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 	private boolean managedWritable;
 	private final Button newExamButton = new Button("New examination");
 	private final Button openManagedExamButton = new Button("Open saved...");
-	private final Button resetYearButton = new Button("Reset current year...");
+	private final Button resetYearButton = new Button("Reset assessment year...");
 	private final Button saveManagedExamButton = SaveShortcut.create("Save to Question Bank", getDialogPane(),
 			() -> this.managedStore != null && this.managedWritable, () -> !this.generating && !this.printing);
 	private final CheckBox includePaperTwoCheckBox = new CheckBox("Include Paper 2");
@@ -347,8 +348,9 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 				"Save this draft to the managed Question Bank. " + "No Questions are reserved until finalisation."));
 		finaliseButton.setTooltip(new Tooltip(
 				"Make the examination read-only and reserve its Questions " + "for the selected cohort year."));
-		resetYearButton.setTooltip(new Tooltip("Release this Subject's current calendar-year reservations. "
-				+ "Saved examinations and historical usage remain recorded."));
+		resetYearButton.setTooltip(
+				new Tooltip("Release this Subject's reservations for the year shown in the Assessment Year field. "
+						+ "Saved examinations and historical usage remain recorded."));
 		FlowPane fileActions = new FlowPane(8, 8, newExamButton, saveManagedExamButton, openManagedExamButton,
 				deleteManagedDraftButton);
 		fileActions.setAlignment(Pos.CENTER_LEFT);
@@ -1360,22 +1362,29 @@ public final class ExamBuilderDialog extends Dialog<Void> {
 		if (managedStore == null || !managedWritable || generating) {
 			return;
 		}
-		int currentYear = managedStore.currentYear();
-		if (!confirmManagedAction("Reset annual Question reservations",
-				"Release " + draft.getSubject().getName() + " reservations for " + currentYear + "?",
-				"Questions committed to examinations for this Subject and "
-						+ "calendar year will become eligible for reuse. "
-						+ "This may allow students to encounter Questions "
-						+ "they have previously seen. Finalised examinations "
-						+ "remain read-only and historical usage is retained. "
-						+ "Reservations for other years and Subjects are unchanged.",
-				"Reset annual reservations")) {
-			return;
-		}
 		try {
-			int released = managedStore.resetCurrentYear(draft.getSubject(), currentYear);
-			statusLabel.setText(released == 0 ? "No active reservations for " + currentYear + "."
-					: "Annual reservations released for " + currentYear + ". Historical examinations retained.");
+			int assessmentYear = readInteger(yearField, "Assessment year");
+			if (assessmentYear < 1) {
+				throw new IllegalArgumentException("Assessment year must be positive.");
+			}
+
+			// Capture the selected Subject and assessment year before
+			// confirmation so the confirmed scope is also the released scope.
+			Subject subject = draft.getSubject();
+			if (!confirmManagedAction("Reset annual Question reservations",
+					"Release " + subject.getName() + " reservations for " + assessmentYear + "?",
+					"Questions committed to examinations for this Subject and "
+							+ "assessment year will become eligible for reuse. "
+							+ "This may allow students to encounter Questions "
+							+ "they have previously seen. Finalised examinations "
+							+ "remain read-only and historical usage is retained. "
+							+ "Reservations for other years and Subjects are unchanged.",
+					"Reset annual reservations")) {
+				return;
+			}
+			int released = managedStore.resetAssessmentYear(subject, assessmentYear);
+			statusLabel.setText(released == 0 ? "No active reservations for " + assessmentYear + "."
+					: "Annual reservations released for " + assessmentYear + ". Historical examinations retained.");
 
 			// Each new selector obtains a fresh reservation snapshot.
 			// Do not alter the current examination or mark it editable.
